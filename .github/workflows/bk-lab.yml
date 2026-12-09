@@ -1,0 +1,43 @@
+# AArch64 kernel lab (lab/* branches only): core probes, kernel correctness
+# and timings on GitHub's ARM64 Linux and Apple Silicon runners.
+name: bk lab
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['lab/**']
+
+permissions:
+  contents: read
+
+jobs:
+  lab:
+    name: ${{ matrix.os }} ${{ matrix.cc }} ${{ matrix.n }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, cc: gcc, n: 1 }
+          - { os: ubuntu-24.04-arm, cc: gcc, n: 2 }
+          - { os: ubuntu-24.04-arm, cc: clang, n: 1 }
+          - { os: ubuntu-24.04-arm, cc: clang, n: 2 }
+          - { os: macos-26, cc: clang, n: 1 }
+          - { os: macos-15, cc: clang, n: 1 }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lab
+        env:
+          CC: ${{ matrix.cc }}
+          CFLAGS: -O2
+        run: bk/lab/run.sh | tee lab-out.txt
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat lab-out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.n }}
+          path: lab-out.txt

@@ -5,3 +5,5 @@ __pycache__/
 /build-error.log
 !/Makefile
 !/vectors/*.csv
+/lab/lab
+/lab/*.o

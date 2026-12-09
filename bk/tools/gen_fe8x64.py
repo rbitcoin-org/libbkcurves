@@ -661,8 +661,18 @@ def sim_arm64(prog, mem, ptrs, k=None):
             if op in ("subs", "sbcs"):
                 c = 1 if s >= 0 else 0
             reg[d] = s & M64
+        elif op == "sbc":
+            reg[d] = (val(args[1]) - val(args[2]) - (1 - c)) & M64
         elif op == "and":
             reg[d] = val(args[1]) & val(args[2])
+        elif op == "eor":
+            reg[d] = val(args[1]) ^ val(args[2])
+        elif op == "orr":
+            reg[d] = val(args[1]) | val(args[2])
+        elif op == "lsl":
+            reg[d] = (val(args[1]) << val(args[2])) & M64
+        elif op == "csetm":
+            reg[d] = M64 if (c if args[1] == "cs" else 1 - c) else 0
         elif op == "lsr":
             reg[d] = val(args[1]) >> val(args[2])
         elif op == "csel":
