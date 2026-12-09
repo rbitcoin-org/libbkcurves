@@ -39,11 +39,11 @@ $(B)/bk511.o: src/bk511.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(BKINC) -c src/bk511.c -o $@
 
 $(B)/secp256k1.o: $(B)/.dir
-	$(CC) $(CFLAGS) $(SECPFLAGS) -DECMULT_WINDOW_SIZE=15 -c ../src/secp256k1.c -o $@
+	$(CC) $(CFLAGS) $(WARN) $(SECPFLAGS) -DECMULT_WINDOW_SIZE=15 -c ../src/secp256k1.c -o $@
 $(B)/precomputed_ecmult.o: $(B)/.dir
-	$(CC) $(CFLAGS) $(SECPFLAGS) -DECMULT_WINDOW_SIZE=15 -c ../src/precomputed_ecmult.c -o $@
+	$(CC) $(CFLAGS) $(WARN) $(SECPFLAGS) -DECMULT_WINDOW_SIZE=15 -c ../src/precomputed_ecmult.c -o $@
 $(B)/precomputed_ecmult_gen.o: $(B)/.dir
-	$(CC) $(CFLAGS) $(SECPFLAGS) -c ../src/precomputed_ecmult_gen.c -o $@
+	$(CC) $(CFLAGS) $(WARN) $(SECPFLAGS) -c ../src/precomputed_ecmult_gen.c -o $@
 SECP_OBJS = $(B)/secp256k1.o $(B)/precomputed_ecmult.o $(B)/precomputed_ecmult_gen.o
 
 # ---- Tests -----------------------------------------------------------------

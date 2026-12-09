@@ -11,6 +11,9 @@ set the sigop weights in the BIP drafts.
 - A C compiler with `__int128`: gcc or clang. MSVC is not supported.
 - `make` and `git`. Python is not needed.
 
+So far it has only been tested with gcc 15 on x86-64 Linux. If it does not
+build on your machine, the error output is a useful result too: send it.
+
 ## Run it
 
 ```sh
