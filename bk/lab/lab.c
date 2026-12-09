@@ -12,6 +12,7 @@
 typedef unsigned __int128 uint128_t;
 #include "../src/curves/bk511_fe8x64_kernel.h"
 #include "variants.h"
+#include "variants_nxr.h"
 #include "probe.h"
 
 void lab_nxr_mul(void *r, const void *a, const void *b);
@@ -106,6 +107,28 @@ int main(void) {
         timeit("9x57 C mul", (fn3)lab_nxr_mul, 0, x9, y9, (size_t)lab_nxr_size());
         timeit("9x57 C sqr", (fn3)lab_nxr_sqr, 1, x9, y9, (size_t)lab_nxr_size());
         timeit("8x64 C mul", ref, 0, a, b, 64);
+        {   /* 9x57 asm: exact limbs against the compiled C, then timings */
+            unsigned char p9[128], q9[128];
+            int bad = 0, it;
+            for (it = 0; it < 20000; it++) {
+                uint64_t xa[9], xb[9], u[16], v[16];
+                int j;
+                for (j = 0; j < 9; j++) { xa[j] = rnd() >> (j == 8 ? 12 : 4); xb[j] = rnd() >> (j == 8 ? 12 : 4); }
+                if (it % 7 == 0) for (j = 0; j < 9; j++) xa[j] = j == 8 ? 0x0fffffffffffffffULL >> 4 : 0x0fffffffffffffffULL;
+                memset(u, 0, sizeof(u)); memset(v, 0, sizeof(v));
+                memcpy(p9, xa, 72); memcpy(q9, xb, 72);
+                lab_nxr_mul(u, p9, q9);
+                nxr_asm_mul(v, xa, xb);
+                if (memcmp(u, v, 72)) bad++;
+                lab_nxr_sqr(u, p9, p9);
+                nxr_asm_sqr(v, xa, xa);
+                if (memcmp(u, v, 72)) bad++;
+            }
+            printf("9x57 asm vs C, exact limbs: %s\n", bad ? "MISMATCH" : "ok");
+            if (bad) return 1;
+        }
+        timeit("9x57 asm mul", (fn3)nxr_asm_mul, 0, x9, y9, (size_t)lab_nxr_size());
+        timeit("9x57 asm sqr", (fn3)nxr_asm_sqr, 1, x9, y9, (size_t)lab_nxr_size());
         for (k = 0; k < (int)(sizeof(lab_variants) / sizeof(lab_variants[0])); k++)
             timeit(lab_variants[k].name, lab_variants[k].fn, lab_variants[k].sqr, a, b, 64);
     }

@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 CC=${CC:-cc}
 CFLAGS=${CFLAGS:--O2}
 python3 gen_lab_arm.py 200 >/dev/null
+python3 gen_nxr_arm.py variants_nxr.h
 $CC $CFLAGS -DBK_CURVE=511 -I../src -I../../src -c lab_nxr.c -o lab_nxr.o
 $CC $CFLAGS -c lab.c -o lab.o
 $CC $CFLAGS lab.o lab_nxr.o -o lab

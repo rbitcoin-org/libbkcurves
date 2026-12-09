@@ -849,7 +849,10 @@ def sim_arm64(prog, mem, ptrs, k=None):
         elif op == "eor":
             reg[d] = val(args[1]) ^ val(args[2])
         elif op == "orr":
-            reg[d] = val(args[1]) | val(args[2])
+            m2 = val(args[2])
+            if len(args) == 4:  # shifted register: orr d, n, m, lsl #k
+                m2 = (m2 << int(args[3].split("#")[1])) & M64
+            reg[d] = val(args[1]) | m2
         elif op == "lsl":
             reg[d] = (val(args[1]) << val(args[2])) & M64
         elif op == "csetm":
