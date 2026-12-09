@@ -696,7 +696,19 @@ def arm_rows_sqr(reduce=None):
     lo, hi = "x24", "x25"
     # Cross products a_i a_j (i < j), row by row. Each value is computed
     # just before the add that uses it; renaming makes lo/hi reuse free.
-    for i in range(N - 1):
+    # Row 0 lands in empty words: lo products go straight into w[1..7], and
+    # the hi chain ends in w[8] with an adc that cannot carry out.
+    for j in range(1, N):
+        R.w[j] = pool.get()
+        L.append("mul %s, %s, %s" % (R.w[j], A[0], A[j]))
+    for j in range(1, N):
+        L.append("umulh %s, %s, %s" % (hi, A[0], A[j]))
+        if j < N - 1:
+            L.append("%s %s, %s, %s" % ("adds" if j == 1 else "adcs", R.w[j + 1], R.w[j + 1], hi))
+        else:
+            R.w[N] = pool.get()
+            L.append("adc %s, %s, xzr" % (R.w[N], hi))
+    for i in range(1, N - 1):
         js = list(range(i + 1, N))
         # chain 1: lo words into w[i+j]
         k0 = i + js[0]

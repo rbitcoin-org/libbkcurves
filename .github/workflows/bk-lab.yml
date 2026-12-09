@@ -65,6 +65,13 @@ jobs:
           CC: ${{ matrix.cc }}
           BENCH_OUT_NAME: bench-out.txt
         run: ./bench.sh
+      - name: Bench again (baseline noise check)
+        working-directory: bk
+        env:
+          CC: ${{ matrix.cc }}
+          CFLAGS: -O2
+          BENCH_OUT_NAME: bench-out-2.txt
+        run: ./bench.sh
       - name: Bench, asm mul/sqr only (C small ops)
         working-directory: bk
         env:
