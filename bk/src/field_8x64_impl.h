@@ -194,7 +194,7 @@ SECP256K1_INLINE static void secp256k1_fe_impl_negate_unchecked(secp256k1_fe *r,
 }
 
 SECP256K1_INLINE static void secp256k1_fe_impl_mul_int_unchecked(secp256k1_fe *r, int a) {
-#ifdef BK_FE8_ASM
+#if defined(BK_FE8_ASM) && !defined(BK_FE8_NO_SMALL_ASM) /* lab knob: asm mul/sqr only */
     bk_fe8_mul_int_asm(r->n, (uint64_t)a);
 #else
     uint128_t acc = 0;
@@ -219,7 +219,7 @@ SECP256K1_INLINE static void secp256k1_fe_impl_add_int(secp256k1_fe *r, int a) {
 }
 
 SECP256K1_INLINE static void secp256k1_fe_impl_add(secp256k1_fe *r, const secp256k1_fe *a) {
-#ifdef BK_FE8_ASM
+#if defined(BK_FE8_ASM) && !defined(BK_FE8_NO_SMALL_ASM) /* lab knob: asm mul/sqr only */
     bk_fe8_add_asm(r->n, a->n);
 #else
     uint128_t acc = 0;
@@ -264,7 +264,7 @@ SECP256K1_INLINE static void secp256k1_fe_impl_cmov(secp256k1_fe *r, const secp2
 
 /* a/2: add p if a is odd (a + p < 2^513), then shift right through the carry. */
 static SECP256K1_INLINE void secp256k1_fe_impl_half(secp256k1_fe *r) {
-#ifdef BK_FE8_ASM
+#if defined(BK_FE8_ASM) && !defined(BK_FE8_NO_SMALL_ASM) /* lab knob: asm mul/sqr only */
     bk_fe8_half_asm(r->n);
 #else
     uint64_t mask = -(r->n[0] & 1), carry;

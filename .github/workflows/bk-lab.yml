@@ -64,13 +64,21 @@ jobs:
           CC: ${{ matrix.cc }}
           BENCH_OUT_NAME: bench-out.txt
         run: ./bench.sh
+      - name: Bench, asm mul/sqr only (C small ops)
+        working-directory: bk
+        env:
+          CC: ${{ matrix.cc }}
+          CFLAGS: -O2 -DBK_FE8_NO_SMALL_ASM
+          BENCH_OUT_NAME: bench-out-nosmall.txt
+        run: ./bench.sh
       - name: Summary
         if: always()
         working-directory: bk
         run: |
+          [ -f bench-out-nosmall.txt ] && { echo 'asm mul/sqr only:'; echo '```'; cat bench-out-nosmall.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
           [ -f bench-out.txt ] && { echo '```'; cat bench-out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: bench-${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.n }}
-          path: bk/bench-out.txt
+          path: bk/bench-out*.txt
