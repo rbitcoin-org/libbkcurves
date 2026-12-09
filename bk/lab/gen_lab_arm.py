@@ -438,6 +438,82 @@ def v_rows_sqr():
     return L
 
 
+def rows_block_steps(Bregs, pool, out_off, tmp, name):
+    """Generator of per-row instruction lists for a (8 x len(Bregs)) row
+    product a * B; finished low words go to t[out_off + i]. Returns (via
+    the final yield value list) the registers of the top len(Bregs)+?
+    words. Each row: load a_i, lo chain, hi chain."""
+    m = len(Bregs)
+    w = {}
+    for i in range(N):
+        L = []
+        ai = pool.get()
+        ld(L, ai, "a", i)
+        if i == 0:
+            for j in range(m):
+                w[j] = pool.get()
+                L.append("mul %s, %s, %s" % (w[j], ai, Bregs[j]))
+        else:
+            for j in range(m):
+                L.append("mul %s, %s, %s" % (tmp, ai, Bregs[j]))
+                L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", w[i + j], w[i + j], tmp))
+            w[i + m] = pool.get()
+            L.append("cset %s, cs" % w[i + m])
+        for j in range(m - 1):
+            L.append("umulh %s, %s, %s" % (tmp, ai, Bregs[j]))
+            L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", w[i + 1 + j], w[i + 1 + j], tmp))
+        L.append("umulh %s, %s, %s" % (tmp, ai, Bregs[m - 1]))
+        if i == 0:
+            w[m] = pool.get()
+            L.append("adc %s, %s, xzr" % (w[m], tmp))
+        else:
+            L.append("adc %s, %s, %s" % (w[i + m], w[i + m], tmp))
+        pool.put(ai)
+        st(L, w[i], "t", out_off + i)
+        pool.put(w[i])
+        del w[i]
+        yield L, None
+    yield [], [w[k] for k in range(N, N + m)]
+
+
+def v_split_mul():
+    """a*b = a*b_lo + 2^256 a*b_hi: two independent 8x4 row products,
+    interleaved row by row, then one 12-word carry chain."""
+    L = []
+    BL = ["x12", "x13", "x14", "x15"]
+    BH = ["x16", "x17", "x19", "x20"]
+    g.arm_load(L, BL + BH, "b")
+    pool = Pool(["x%d" % i for i in range(4, 12)] + ["x21", "x22", "x23", "x26", "x27", "x28", "x30"])
+    g0 = rows_block_steps(BL, pool, 0, "x24", "lo")
+    g1 = rows_block_steps(BH, pool, 16, "x25", "hi")
+    top0 = top1 = None
+    for (c0, r0), (c1, r1) in zip(g0, g1):
+        L.extend(c0)
+        L.extend(c1)
+        top0, top1 = r0 or top0, r1 or top1
+    # P0 words 0..7 at t[0..7], 8..11 in top0; P1 words 0..7 at t[16..23],
+    # 8..11 in top1. Result word k: P0[k] + P1[k-4].
+    tmp = "x24"
+    F = {}
+    for k in range(4, 8):  # words 4..7: P0 in t[k], P1[k-4] in t[16+k-4]
+        F[k] = pool.get() if k > 4 else "x25"
+        ld(L, F[k], "t", k)
+        ld(L, tmp, "t", 16 + k - 4)
+        L.append("%s %s, %s, %s" % ("adds" if k == 4 else "adcs", F[k], F[k], tmp))
+        st(L, F[k], "t", k)
+        if k > 4:
+            pool.put(F[k])
+    for k in range(8, 12):  # P0[k] (top0) + P1[k-4] (t[16+k-4])
+        ld(L, tmp, "t", 16 + k - 4)
+        L.append("adcs %s, %s, %s" % (top0[k - 8], top0[k - 8], tmp))
+    for k in range(12, 16):
+        L.append("adcs %s, %s, xzr" % (top1[k - 12], top1[k - 12]))
+    H = top0 + top1
+    pool2 = Pool([r for r in WORK if r not in H])
+    reduce_regs(L, H, "t", 0, pool2)
+    return L
+
+
 VARIANTS = [
     ("comba", "mul", v_comba_mul),
     ("comba", "sqr", v_comba_sqr),
@@ -445,6 +521,7 @@ VARIANTS = [
     ("comba2", "sqr", v_comba2_sqr),
     ("rows", "mul", v_rows_mul),
     ("rows", "sqr", v_rows_sqr),
+    ("split", "mul", v_split_mul),
     ("kara", "mul", v_kara_mul),
     ("kara", "sqr", v_kara_sqr),
 ]

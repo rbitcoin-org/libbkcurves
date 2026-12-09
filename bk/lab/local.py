@@ -100,25 +100,26 @@ def qemu_check(prog, sqr, trials, tmp):
             raise SystemExit("qemu MISMATCH at input %d" % i)
 
 
-def mca(prog, cpu):
+def mca(prog, cpu, iters=200):
     body = [ln.replace("%[r]", "x0").replace("%[a]", "x1").replace("%[b]", "x2").replace("%[t]", "x3") for ln in prog]
-    out = run([LLVM + "/llvm-mca", "-mtriple=aarch64", "-mcpu=" + cpu, "-iterations=200"],
+    out = run([LLVM + "/llvm-mca", "-mtriple=aarch64", "-mcpu=" + cpu, "-iterations=%d" % iters],
               input="\n".join(body).encode()).decode()
     m = re.search(r"Total Cycles:\s+(\d+)", out)
-    return int(m.group(1)) / 200.0
+    return int(m.group(1)) / float(iters)
 
 
 def main():
     only = sys.argv[1:]
     with tempfile.TemporaryDirectory() as tmp:
-        print("%-14s %-5s %s   %s" % ("variant", "kind", "qemu", "  ".join("%12s" % c for c in CPUS)))
+        print("llvm-mca cycles: throughput (200 back-to-back) / one call alone")
+        print("%-14s %-5s %s   %s" % ("variant", "kind", "qemu", "  ".join("%16s" % c for c in CPUS)))
         for name, kind, fn in lab.VARIANTS:
             if only and name not in only:
                 continue
             prog = fn()
             qemu_check(prog, kind == "sqr", 300, tmp)
-            est = [mca(prog, c) for c in CPUS]
-            print("%-14s %-5s ok     %s" % (name, kind, "  ".join("%12.0f" % e for e in est)))
+            est = ["%7.0f /%5.0f" % (mca(prog, c), mca(prog, c, 1)) for c in CPUS]
+            print("%-14s %-5s ok     %s" % (name, kind, "  ".join("%16s" % e for e in est)))
 
 
 if __name__ == "__main__":
