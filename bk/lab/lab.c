@@ -38,6 +38,32 @@ static void canon(uint64_t *r) {
 
 typedef void (*fn3)(uint64_t *, const uint64_t *, const uint64_t *);
 static double ghz;
+#define OPS_DECL(t) \
+    void lab_##t##_add(void *, const void *); void lab_##t##_negate(void *, const void *); \
+    void lab_##t##_half(void *, const void *); void lab_##t##_mul_int(void *, const void *); \
+    void lab_##t##_nweak(void *, const void *); void lab_##t##_set(void *, const unsigned char *); int lab_##t##_size(void);
+OPS_DECL(nxr)
+OPS_DECL(f8c)
+OPS_DECL(f8a)
+typedef void (*fn2)(void *, const void *);
+
+/* Small op timing: latency (r = op(r, a) chained), ns. */
+static void time_op(const char *name, fn2 f, void (*set)(void *, const unsigned char *)) {
+    unsigned char r[128], a[128], bytes[64];
+    double best = 1e30, t0;
+    int rep, i, n = 1000000;
+    for (i = 0; i < 64; i++) bytes[i] = (unsigned char)(0x21 + 5 * i);
+    bytes[0] = 0x1f;
+    set(a, bytes);
+    for (rep = 0; rep < 5; rep++) {
+        set(r, bytes);
+        t0 = now();
+        for (i = 0; i < n; i++) { f(r, a); if ((i & 3) == 3) f(r, a); }
+        t0 = (now() - t0) / (n + n / 4); if (t0 < best) best = t0;
+    }
+    printf("  %-22s %6.2f ns %5.0f cyc\n", name, best, best * ghz);
+}
+
 
 static void timeit(const char *name, fn3 f, int sqr, void *x0, void *b, size_t sz) {
     unsigned char buf[4][128];
@@ -132,5 +158,14 @@ int main(void) {
         for (k = 0; k < (int)(sizeof(lab_variants) / sizeof(lab_variants[0])); k++)
             timeit(lab_variants[k].name, lab_variants[k].fn, lab_variants[k].sqr, a, b, 64);
     }
+    printf("\nsmall ops (latency, through an out-of-line call each):\n");
+#define OPS_ROW(t, label) \
+    time_op(label " add", lab_##t##_add, lab_##t##_set); \
+    time_op(label " negate", lab_##t##_negate, lab_##t##_set); \
+    time_op(label " half", lab_##t##_half, lab_##t##_set); \
+    time_op(label " mul_int", lab_##t##_mul_int, lab_##t##_set);
+    OPS_ROW(nxr, "9x57 C")
+    OPS_ROW(f8c, "8x64 C")
+    OPS_ROW(f8a, "8x64 asm")
     return 0;
 }

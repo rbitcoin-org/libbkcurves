@@ -538,13 +538,7 @@ def reduce_regs(L, H, low_ptr, low_off, pool):
         else:
             L.append("adc %s, %s, %s" % (top, top, hi))
     L.append("mul %s, %s, %s" % (tmp, top, C2))
-    L.append("adds %s, %s, %s" % (R[0], R[0], tmp))
-    for j in range(1, N):
-        L.append("adcs %s, %s, xzr" % (R[j], R[j]))
-    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
-    L.append("add %s, %s, %s" % (R[0], R[0], tmp))
-    for j in range(0, N, 2):
-        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    arm_fold_store(L, R, tmp, C2, top)
 
 
 
@@ -664,6 +658,30 @@ def arm_rows_sqr():
     return L
 
 
+def arm_fold_store(L, R, addend, C2, tmp):
+    """R (8 registers) += addend at word 0, then store R to [r].
+
+    A carry out of word 0 is rare (addend < 2^55, so at most ~2^-9 of the
+    time), so it branches to an out-of-line ripple: the usual path has one
+    adds instead of eight flag operations. A carry out of the ripple wraps
+    to 2C at word 0, which then cannot carry. The inputs are public, so the
+    data-dependent branch leaks nothing secret."""
+    L.append("adds %s, %s, %s" % (R[0], R[0], addend))
+    L.append("b.cs 1f")
+    L.append("2:")
+    for j in range(0, N, 2):
+        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    L.append("b 3f")
+    L.append("1:")
+    L.append("adds %s, %s, #1" % (R[1], R[1]))
+    for j in range(2, N):
+        L.append("adcs %s, %s, xzr" % (R[j], R[j]))
+    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
+    L.append("add %s, %s, %s" % (R[0], R[0], tmp))
+    L.append("b 2b")
+    L.append("3:")
+
+
 def arm_add():
     L, R, X = [], A_REGS, B_REGS
     C2, tmp = "x21", "x22"
@@ -673,13 +691,7 @@ def arm_add():
     for j in range(N):
         L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j], R[j], X[j]))
     L.append("csel %s, %s, xzr, cs" % (tmp, C2))
-    L.append("adds %s, %s, %s" % (R[0], R[0], tmp))
-    for j in range(1, N):
-        L.append("adcs %s, %s, xzr" % (R[j], R[j]))
-    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
-    L.append("add %s, %s, %s" % (R[0], R[0], tmp))
-    for j in range(0, N, 2):
-        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    arm_fold_store(L, R, tmp, C2, "x23")
     return L
 
 
@@ -713,13 +725,7 @@ def arm_mul_int():
     L.append("adc %s, %s, xzr" % (top, H[N - 1]))
     L.extend(arm_const(C2, TWO_C))
     L.append("mul %s, %s, %s" % (tmp, top, C2))
-    L.append("adds %s, %s, %s" % (R[0], R[0], tmp))
-    for j in range(1, N):
-        L.append("adcs %s, %s, xzr" % (R[j], R[j]))
-    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
-    L.append("add %s, %s, %s" % (R[0], R[0], tmp))
-    for j in range(0, N, 2):
-        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    arm_fold_store(L, R, tmp, C2, top)
     return L
 
 
@@ -796,6 +802,13 @@ def emit_arm64(o):
 M64 = (1 << 64) - 1
 
 
+SIM_TAKEN = {}
+
+
+def _undef(ln):
+    raise AssertionError("branch on undefined flags: " + ln)
+
+
 def sim_arm64(prog, mem, ptrs, k=None):
     """Runs prog. mem: dict name -> list of words; ptrs: operand -> name."""
     import re
@@ -811,8 +824,25 @@ def sim_arm64(prog, mem, ptrs, k=None):
     def addr(m):
         mm = re.match(r"\[%\[(\w+)\], #(\d+)\]", m.strip())
         return ptrs[mm.group(1)], int(mm.group(2)) // 8
-    for ln in prog:
+    labels = {}
+    for i, ln in enumerate(prog):
+        if re.fullmatch(r"\d+:", ln):
+            labels.setdefault(ln[:-1], []).append(i)
+    pc = 0
+    while pc < len(prog):
+        ln = prog[pc]
+        pc += 1
+        if re.fullmatch(r"\d+:", ln):
+            continue
         op, rest = ln.split(" ", 1)
+        if op in ("b", "b.cs", "b.cc"):
+            take = op == "b" or (op == "b.cs") == bool(c if c is not None else _undef(ln))
+            if take:
+                n, d = rest[:-1], rest[-1]
+                cands = labels[n]
+                pc = (min(i for i in cands if i >= pc) if d == "f" else max(i for i in cands if i < pc)) + 1
+                SIM_TAKEN[ln] = SIM_TAKEN.get(ln, 0) + 1
+            continue
         if op in ("ldp", "stp"):
             r1, r2, m = re.match(r"(\w+), (\w+), (.*)", rest).groups()
             buf, i = addr(m)
@@ -902,6 +932,7 @@ def check_arm64(trials=3000):
     def val(w):
         return sum(x << (64 * i) for i, x in enumerate(w))
     progs = {k[0]: k[2]() for k in ARM_KERNELS}
+    slow = {}
     for t in range(trials):
         a, b = rnd_val(), rnd_val()
         if t % 7 == 0:
@@ -920,9 +951,14 @@ def check_arm64(trials=3000):
             ("bk_fe8_half_asm", {"r": words(a)}, a * pow(2, -1, P), None),
         ]
         for name, mem, want, kk in cases:
+            before = SIM_TAKEN.get("b.cs 1f", 0)
             sim_arm64(progs[name], mem, {x: x for x in mem}, kk)
+            slow[name] = slow.get(name, 0) + SIM_TAKEN.get("b.cs 1f", 0) - before
             got = val(mem["r"])
             assert got < 2**512 and (got - want) % P == 0, (name, hex(a), hex(b))
+    for name, prog in progs.items():
+        if "b.cs 1f" in prog:
+            assert slow.get(name, 0) > 0, "slow path never taken: " + name
     return trials
 
 
