@@ -407,6 +407,69 @@ def v_split_mul():
     return L
 
 
+def rows4(L, X, Y, off, sqr=False):
+    """4x4 product X*Y by rows into t[off..off+7] (X, Y: 4 registers each).
+    Uses x21-x23, x26-x28, x30 for the accumulator window, x24/x25 temps."""
+    pool = Pool(["x21", "x22", "x23", "x26", "x27", "x28", "x30"])
+    tmp = "x24"
+    w = {}
+    for i in range(4):
+        ai = X[i]
+        if i == 0:
+            for j in range(4):
+                w[j] = pool.get()
+                L.append("mul %s, %s, %s" % (w[j], ai, Y[j]))
+        else:
+            for j in range(4):
+                L.append("mul %s, %s, %s" % (tmp, ai, Y[j]))
+                L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", w[i + j], w[i + j], tmp))
+            w[i + 4] = pool.get()
+            L.append("cset %s, cs" % w[i + 4])
+        for j in range(3):
+            L.append("umulh %s, %s, %s" % (tmp, ai, Y[j]))
+            L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", w[i + 1 + j], w[i + 1 + j], tmp))
+        L.append("umulh %s, %s, %s" % (tmp, ai, Y[3]))
+        if i == 0:
+            w[4] = pool.get()
+            L.append("adc %s, %s, xzr" % (w[4], tmp))
+        else:
+            L.append("adc %s, %s, %s" % (w[i + 4], w[i + 4], tmp))
+        st(L, w[i], "t", off + i)
+        pool.put(w.pop(i))
+    for k in range(4, 8):
+        st(L, w[k], "t", off + k)
+
+
+def v_krows_mul():
+    L = []
+    A = ["x%d" % i for i in range(4, 12)]
+    B = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
+    g.arm_load(L, A, "a")
+    g.arm_load(L, B, "b")
+    D = ["x21", "x22", "x23", "x24"]
+    absdiff4(L, A[:4], A[4:], D, "x25")
+    for k in range(4):
+        st(L, D[k], "t", 16 + k)
+    st(L, "x25", "t", 41)
+    absdiff4(L, B[4:], B[:4], D, "x25")
+    for k in range(4):
+        st(L, D[k], "t", 20 + k)
+    ld(L, "x26", "t", 41)
+    L.append("eor x26, x26, x25")
+    st(L, "x26", "t", 41)
+    rows4(L, A[:4], B[:4], 0)
+    rows4(L, A[4:], B[4:], 8)
+    X, Y = ["x4", "x5", "x6", "x7"], ["x8", "x9", "x10", "x11"]
+    for k in range(4):
+        ld(L, X[k], "t", 16 + k)
+        ld(L, Y[k], "t", 20 + k)
+    rows4(L, X, Y, 24)
+    H = kara_combine(L)
+    pool = Pool([r for r in WORK if r not in H])
+    reduce_regs(L, H, "t", 0, pool)
+    return L
+
+
 VARIANTS = [
     ("comba", "mul", v_comba_mul),
     ("comba", "sqr", v_comba_sqr),
@@ -416,6 +479,7 @@ VARIANTS = [
     ("rows", "sqr", v_rows_sqr),
     ("split", "mul", v_split_mul),
     ("rowshb", "mul", lambda: g.arm_rows_mul_hb(4)),
+    ("krows", "mul", v_krows_mul),
     ("kara", "mul", v_kara_mul),
     ("kara", "sqr", v_kara_sqr),
 ]

@@ -5,7 +5,7 @@
 #include "field_impl.h"
 #define CAT2(a, b) a##b
 #define CAT(a, b) CAT2(a, b)
-#define F(name) CAT(CAT(lab_, TAG), name)
+#define F(name) CAT(CAT(ops_, TAG), name)
 
 void F(_add)(void *r, const void *a) { secp256k1_fe_add((secp256k1_fe *)r, (const secp256k1_fe *)a); }
 void F(_negate)(void *r, const void *a) { secp256k1_fe_negate((secp256k1_fe *)r, (const secp256k1_fe *)a, 1); }

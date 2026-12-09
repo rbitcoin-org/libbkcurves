@@ -39,9 +39,9 @@ static void canon(uint64_t *r) {
 typedef void (*fn3)(uint64_t *, const uint64_t *, const uint64_t *);
 static double ghz;
 #define OPS_DECL(t) \
-    void lab_##t##_add(void *, const void *); void lab_##t##_negate(void *, const void *); \
-    void lab_##t##_half(void *, const void *); void lab_##t##_mul_int(void *, const void *); \
-    void lab_##t##_nweak(void *, const void *); void lab_##t##_set(void *, const unsigned char *); int lab_##t##_size(void);
+    void ops_##t##_add(void *, const void *); void ops_##t##_negate(void *, const void *); \
+    void ops_##t##_half(void *, const void *); void ops_##t##_mul_int(void *, const void *); \
+    void ops_##t##_nweak(void *, const void *); void ops_##t##_set(void *, const unsigned char *); int ops_##t##_size(void);
 OPS_DECL(nxr)
 OPS_DECL(f8c)
 OPS_DECL(f8a)
@@ -160,10 +160,10 @@ int main(void) {
     }
     printf("\nsmall ops (latency, through an out-of-line call each):\n");
 #define OPS_ROW(t, label) \
-    time_op(label " add", lab_##t##_add, lab_##t##_set); \
-    time_op(label " negate", lab_##t##_negate, lab_##t##_set); \
-    time_op(label " half", lab_##t##_half, lab_##t##_set); \
-    time_op(label " mul_int", lab_##t##_mul_int, lab_##t##_set);
+    time_op(label " add", ops_##t##_add, ops_##t##_set); \
+    time_op(label " negate", ops_##t##_negate, ops_##t##_set); \
+    time_op(label " half", ops_##t##_half, ops_##t##_set); \
+    time_op(label " mul_int", ops_##t##_mul_int, ops_##t##_set);
     OPS_ROW(nxr, "9x57 C")
     OPS_ROW(f8c, "8x64 C")
     OPS_ROW(f8a, "8x64 asm")
