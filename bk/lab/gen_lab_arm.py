@@ -415,6 +415,7 @@ VARIANTS = [
     ("rows", "mul", v_rows_mul),
     ("rows", "sqr", v_rows_sqr),
     ("split", "mul", v_split_mul),
+    ("rowshb", "mul", lambda: g.arm_rows_mul_hb(4)),
     ("kara", "mul", v_kara_mul),
     ("kara", "sqr", v_kara_sqr),
 ]

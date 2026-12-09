@@ -582,6 +582,51 @@ def arm_rows_mul():
 
 
 
+def arm_rows_mul_hb(batch=4):
+    """rows mul, but each row's high products are issued `batch` at a time
+    into distinct registers ahead of the carry chain that consumes them
+    (lab variant: N2 measured umulh -> adcs at 1.72 cycles per pair)."""
+    L = []
+    Y = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
+    arm_load(L, Y, "b")
+    pool = Pool(["x%d" % i for i in range(4, 12)] + ["x21", "x22", "x23", "x26", "x27", "x28"])
+    HB = ["x24", "x25", "x30"] + [pool.free.pop() for _ in range(batch - 3)]
+    tmp = "x24"
+    w = {}
+    for i in range(N):
+        ai = pool.get()
+        ld(L, ai, "a", i)
+        if i == 0:
+            for j in range(N):
+                w[j] = pool.get()
+                L.append("mul %s, %s, %s" % (w[j], ai, Y[j]))
+        else:
+            for j in range(N):
+                L.append("mul %s, %s, %s" % (tmp, ai, Y[j]))
+                L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", w[i + j], w[i + j], tmp))
+            w[i + N] = pool.get()
+            L.append("cset %s, cs" % w[i + N])
+        for j0 in range(0, N, batch):
+            js = list(range(j0, min(N, j0 + batch)))
+            for n, j in enumerate(js):
+                L.append("umulh %s, %s, %s" % (HB[n], ai, Y[j]))
+            for n, j in enumerate(js):
+                if j < N - 1:
+                    L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", w[i + 1 + j], w[i + 1 + j], HB[n]))
+                elif i == 0:
+                    w[N] = pool.get()
+                    L.append("adc %s, %s, xzr" % (w[N], HB[n]))
+                else:
+                    L.append("adc %s, %s, %s" % (w[i + N], w[i + N], HB[n]))
+        pool.put(ai)
+        st(L, w[i], "t", i)
+        pool.put(w[i])
+    H = [w[k] for k in range(N, 2 * N)]
+    pool2 = Pool([r for r in WORK if r not in H])
+    reduce_regs(L, H, "t", 0, pool2)
+    return L
+
+
 def arm_rows_sqr():
     L = []
     A = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]

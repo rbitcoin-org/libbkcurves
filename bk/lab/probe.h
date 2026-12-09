@@ -43,6 +43,8 @@ PROBE(u_2adds_2adc, SETUP, REP16("mul x16, x8, x9\n umulh x17, x8, x9\n adds x10
 PROBE(u_adds_adc_2acc, SETUP, REP16("mul x16, x8, x9\n umulh x17, x8, x9\n adds x10, x10, x16\n adc x11, x11, x17\n mul x14, x8, x9\n umulh x15, x8, x9\n adds x12, x12, x14\n adc x13, x13, x15\n"), R8)
 PROBE(adds_adc_pairs, SETUP, REP16("adds x10, x10, x8\n adc x11, x11, x9\n adds x12, x12, x8\n adc x13, x13, x9\n"), R8)
 
+PROBE(umulh_batch4, SETUP, REP16("umulh x14, x8, x9\n umulh x15, x8, x9\n umulh x16, x8, x9\n umulh x17, x8, x9\n adcs x10, x10, x14\n adcs x11, x11, x15\n adcs x12, x12, x16\n adcs x13, x13, x17\n"), R8)
+
 static const struct { void (*fn)(long); const char *name; int per_iter; } probes[] = {
     {probe_add_lat, "add latency (chain)", 16},
     {probe_add_tp, "add throughput", 64},
@@ -74,4 +76,5 @@ static const struct { void (*fn)(long); const char *name; int per_iter; } probes
     {probe_u_2adds_2adc, "unit: mul,umulh,adds,adc,adds,adc", 16},
     {probe_u_adds_adc_2acc, "9x57-style, 2 accumulators, per unit", 32},
     {probe_adds_adc_pairs, "adds,adc pairs alone, per pair", 32},
+    {probe_umulh_batch4, "umulh x4 batched, then 4 adcs, per pair", 64},
 };
