@@ -174,7 +174,7 @@ static void secp256k1_fe_impl_get_bytes(unsigned char *r, const secp256k1_fe *a)
 /* -a = ~a - (2C - 1) (mod p), since ~a = 2^512 - 1 - a. If that borrows, the
  * result gained 2^512 = 2C, so take 2C from word 0 (which cannot borrow). */
 SECP256K1_INLINE static void secp256k1_fe_impl_negate_unchecked(secp256k1_fe *r, const secp256k1_fe *a, int m) {
-#ifdef BK_FE8_ASM
+#if defined(BK_FE8_ASM) && !defined(BK_FE8_NO_SMALL_ASM) /* lab knob: asm mul/sqr only */
     (void)m;
     bk_fe8_negate_asm(r->n, a->n);
 #else
