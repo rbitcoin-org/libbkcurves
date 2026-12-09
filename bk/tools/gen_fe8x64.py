@@ -746,29 +746,45 @@ def arm_half():
     return L
 
 
+# (name, args, generator, address operands, memory outputs, memory inputs,
+# needs t). The memory operands tell the compiler exactly what each kernel
+# reads and writes, so the asm is not volatile and has no "memory" clobber:
+# the compiler may keep other values in registers and overlap neighbouring
+# field operations. Every kernel reads all of its inputs before it stores r,
+# so r may alias an input.
+W8 = "(struct bk_fe8_w *)"
+CW8 = "(const struct bk_fe8_w *)"
 ARM_KERNELS = [
     ("bk_fe8_mul_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_rows_mul,
-     '[r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)', True),
+     '[r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)',
+     '"=m"(*%sr), "=m"(*%st)' % (W8, W8), '"m"(*%sa), "m"(*%sb)' % (CW8, CW8), True),
     ("bk_fe8_sqr_asm", "uint64_t *r, const uint64_t *a", arm_rows_sqr,
-     '[r] "r"(r), [a] "r"(a), [t] "r"(t)', True),
-    ("bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", arm_add, '[r] "r"(r), [a] "r"(a)', False),
-    ("bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", arm_negate, '[r] "r"(r), [a] "r"(a)', False),
-    ("bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", arm_mul_int, '[r] "r"(r), [k] "r"(k)', False),
-    ("bk_fe8_half_asm", "uint64_t *r", arm_half, '[r] "r"(r)', False),
+     '[r] "r"(r), [a] "r"(a), [t] "r"(t)',
+     '"=m"(*%sr), "=m"(*%st)' % (W8, W8), '"m"(*%sa)' % CW8, True),
+    ("bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", arm_add, '[r] "r"(r), [a] "r"(a)',
+     '"+m"(*%sr)' % W8, '"m"(*%sa)' % CW8, False),
+    ("bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", arm_negate, '[r] "r"(r), [a] "r"(a)',
+     '"=m"(*%sr)' % W8, '"m"(*%sa)' % CW8, False),
+    ("bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", arm_mul_int, '[r] "r"(r), [k] "r"(k)',
+     '"+m"(*%sr)' % W8, None, False),
+    ("bk_fe8_half_asm", "uint64_t *r", arm_half, '[r] "r"(r)', '"+m"(*%sr)' % W8, None, False),
 ]
 
 
 def emit_arm64(o):
-    for name, args, fn, operands, needs_t in ARM_KERNELS:
+    o.append("struct bk_fe8_w { uint64_t w[8]; };")
+    o.append("")
+    for name, args, fn, operands, mem_out, mem_in, needs_t in ARM_KERNELS:
         o.append("SECP256K1_INLINE static void %s(%s) {" % (name, args))
         if needs_t:
             o.append("    uint64_t t[8];")
-        o.append("    __asm__ __volatile__(")
+        o.append("    __asm__(")
         for ln in fn():
             o.append('        "%s\\n"' % ln)
-        o.append("        :")
-        o.append("        : %s" % operands)
-        o.append("        : %s);" % (ARM_ROWS_CLOBBER if needs_t else ARM_CLOBBER))
+        o.append("        : %s" % mem_out)
+        o.append("        : %s" % (operands + (", " + mem_in if mem_in else "")))
+        clob = ARM_ROWS_CLOBBER if needs_t else ARM_CLOBBER
+        o.append("        : %s);" % clob.replace(', "memory"', ""))
         o.append("}")
         o.append("")
 
@@ -883,7 +899,7 @@ def check_arm64(trials=3000):
         return [(v >> (64 * i)) & M64 for i in range(N)]
     def val(w):
         return sum(x << (64 * i) for i, x in enumerate(w))
-    progs = {name: fn() for name, _, fn, _, _ in ARM_KERNELS}
+    progs = {k[0]: k[2]() for k in ARM_KERNELS}
     for t in range(trials):
         a, b = rnd_val(), rnd_val()
         if t % 7 == 0:

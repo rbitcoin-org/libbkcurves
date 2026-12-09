@@ -44,7 +44,7 @@ jobs:
           path: lab-out.txt
 
   bench:
-    name: bench ${{ matrix.os }} ${{ matrix.cc }}
+    name: bench ${{ matrix.os }} ${{ matrix.cc }} ${{ matrix.n }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -53,7 +53,9 @@ jobs:
         include:
           - { os: ubuntu-24.04-arm, cc: gcc }
           - { os: ubuntu-24.04-arm, cc: clang }
+          - { os: ubuntu-24.04-arm, cc: gcc, n: 2 }
           - { os: macos-26, cc: clang }
+          - { os: macos-15, cc: clang }
     steps:
       - uses: actions/checkout@v4
       - name: Bench (tests first)
@@ -70,5 +72,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: bench-${{ matrix.os }}-${{ matrix.cc }}
+          name: bench-${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.n }}
           path: bk/bench-out.txt
