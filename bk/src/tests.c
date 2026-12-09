@@ -11,6 +11,9 @@
 
 #include "bk_curve.h"
 #include "field_impl.h"
+#if BK_CURVE != 256
+#include "scalar_impl.h"
+#endif
 
 #if BK_CURVE == 383
 #include "testdata/bk383.h"
@@ -145,8 +148,63 @@ static void test_field(void) {
     }
 }
 
+#if BK_CURVE != 256
+static void sc_load(secp256k1_scalar *r, const unsigned char *b) {
+    int over;
+    secp256k1_scalar_set_bytes(r, b, &over);
+    if (over) {
+        fprintf(stderr, "FAIL: scalar test input not below n\n");
+        failures++;
+    }
+}
+
+static int sc_is(const secp256k1_scalar *a, const unsigned char *want) {
+    unsigned char got[BK_FE_BYTES];
+    secp256k1_scalar_get_bytes(got, a);
+    return memcmp(got, want, BK_FE_BYTES) == 0;
+}
+
+static void test_scalar(void) {
+    int i;
+    for (i = 0; i < TD_SC_COUNT; i++) {
+        secp256k1_scalar a, b, r, r2;
+        int over;
+        sc_load(&a, td_sc_a[i]);
+        sc_load(&b, td_sc_b[i]);
+        CHECK_T(sc_is(&a, td_sc_a[i]), "scalar bytes roundtrip", i);
+        secp256k1_scalar_mul(&r, &a, &b);
+        CHECK_T(sc_is(&r, td_sc_mul[i]), "scalar mul", i);
+        over = secp256k1_scalar_add(&r, &a, &b);
+        CHECK_T(sc_is(&r, td_sc_add[i]), "scalar add", i);
+        CHECK_T(over == td_sc_add_over[i], "scalar add overflow", i);
+        secp256k1_scalar_negate(&r, &a);
+        CHECK_T(sc_is(&r, td_sc_neg[i]), "scalar negate", i);
+        CHECK_T(secp256k1_scalar_is_high(&a) == td_sc_is_high[i], "scalar is_high", i);
+        r = a;
+        secp256k1_scalar_cond_negate(&r, 1);
+        CHECK_T(sc_is(&r, td_sc_neg[i]), "scalar cond_negate", i);
+        secp256k1_scalar_split_lambda(&r, &r2, &a);
+        CHECK_T(sc_is(&r, td_sc_split1[i]), "split_lambda r1", i);
+        CHECK_T(sc_is(&r2, td_sc_split2[i]), "split_lambda r2", i);
+        secp256k1_scalar_split_half(&r, &r2, &a);
+        CHECK_T(sc_is(&r, td_sc_half_lo[i]), "split_half lo", i);
+        CHECK_T(sc_is(&r2, td_sc_half_hi[i]), "split_half hi", i);
+    }
+    for (i = 0; i < TD_SC_PARSE_COUNT; i++) {
+        secp256k1_scalar r;
+        int over;
+        secp256k1_scalar_set_bytes(&r, td_sc_parse_in[i], &over);
+        CHECK_T(over == td_sc_parse_over[i], "scalar parse overflow", i);
+        CHECK_T(sc_is(&r, td_sc_parse_out[i]), "scalar parse reduce", i);
+    }
+}
+#endif
+
 int main(void) {
     test_field();
+#if BK_CURVE != 256
+    test_scalar();
+#endif
     if (failures) {
         fprintf(stderr, "%s: %d failures\n", CURVE_NAME, failures);
         return 1;
