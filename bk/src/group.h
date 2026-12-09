@@ -9,9 +9,8 @@
 
 #include "field.h"
 
-/** A group element in affine coordinates on the secp256k1 curve,
- *  or occasionally on an isomorphic curve of the form y^2 = x^3 + 7*t^6.
- *  Note: For exhaustive test mode, secp256k1 is replaced by a small subgroup of a different curve.
+/** A group element in affine coordinates on the curve y^2 = x^3 + BK_B,
+ *  or occasionally on an isomorphic curve of the form y^2 = x^3 + BK_B*t^6.
  */
 typedef struct {
     secp256k1_fe x;
@@ -19,12 +18,8 @@ typedef struct {
     int infinity; /* whether this represents the point at infinity */
 } secp256k1_ge;
 
-#define SECP256K1_GE_CONST(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p) {SECP256K1_FE_CONST((a),(b),(c),(d),(e),(f),(g),(h)), SECP256K1_FE_CONST((i),(j),(k),(l),(m),(n),(o),(p)), 0}
-#define SECP256K1_GE_CONST_INFINITY {SECP256K1_FE_CONST(0, 0, 0, 0, 0, 0, 0, 0), SECP256K1_FE_CONST(0, 0, 0, 0, 0, 0, 0, 0), 1}
 
-/** A group element of the secp256k1 curve, in jacobian coordinates.
- *  Note: For exhastive test mode, secp256k1 is replaced by a small subgroup of a different curve.
- */
+/** A group element in jacobian coordinates. */
 typedef struct {
     secp256k1_fe x; /* actual X: x/z^2 */
     secp256k1_fe y; /* actual Y: y/z^3 */
@@ -32,17 +27,12 @@ typedef struct {
     int infinity; /* whether this represents the point at infinity */
 } secp256k1_gej;
 
-#define SECP256K1_GEJ_CONST(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p) {SECP256K1_FE_CONST((a),(b),(c),(d),(e),(f),(g),(h)), SECP256K1_FE_CONST((i),(j),(k),(l),(m),(n),(o),(p)), SECP256K1_FE_CONST(0, 0, 0, 0, 0, 0, 0, 1), 0}
-#define SECP256K1_GEJ_CONST_INFINITY {SECP256K1_FE_CONST(0, 0, 0, 0, 0, 0, 0, 0), SECP256K1_FE_CONST(0, 0, 0, 0, 0, 0, 0, 0), SECP256K1_FE_CONST(0, 0, 0, 0, 0, 0, 0, 0), 1}
 
 typedef struct {
     secp256k1_fe_storage x;
     secp256k1_fe_storage y;
 } secp256k1_ge_storage;
 
-#define SECP256K1_GE_STORAGE_CONST(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p) {SECP256K1_FE_STORAGE_CONST((a),(b),(c),(d),(e),(f),(g),(h)), SECP256K1_FE_STORAGE_CONST((i),(j),(k),(l),(m),(n),(o),(p))}
-
-#define SECP256K1_GE_STORAGE_CONST_GET(t) SECP256K1_FE_STORAGE_CONST_GET(t.x), SECP256K1_FE_STORAGE_CONST_GET(t.y)
 
 /** Maximum allowed magnitudes for group element coordinates
  *  in affine (x, y) and jacobian (x, y, z) representation. */
@@ -180,32 +170,10 @@ static void secp256k1_ge_storage_cmov(secp256k1_ge_storage *r, const secp256k1_g
 /** Rescale a jacobian point by b which must be non-zero. Constant-time. */
 static void secp256k1_gej_rescale(secp256k1_gej *r, const secp256k1_fe *b);
 
-/** Convert a group element that is not infinity to a 64-byte array. The output
- *  array is platform-dependent. */
-static void secp256k1_ge_to_bytes(unsigned char *buf, const secp256k1_ge *a);
 
-/** Convert a 64-byte array into group element. This function assumes that the
- *  provided buffer correctly encodes a group element. */
-static void secp256k1_ge_from_bytes(secp256k1_ge *r, const unsigned char *buf);
 
-/** Convert a group element (that is allowed to be infinity) to a 64-byte
- *  array. The output array is platform-dependent. */
-static void secp256k1_ge_to_bytes_ext(unsigned char *data, const secp256k1_ge *ge);
 
-/** Convert a 64-byte array into a group element. This function assumes that the
- *  provided buffer is the output of secp256k1_ge_to_bytes_ext. */
-static void secp256k1_ge_from_bytes_ext(secp256k1_ge *ge, const unsigned char *data);
 
-/** Determine if a point (which is assumed to be on the curve) is in the correct (sub)group of the curve.
- *
- * In normal mode, the used group is secp256k1, which has cofactor=1 meaning that every point on the curve is in the
- * group, and this function returns always true.
- *
- * When compiling in exhaustive test mode, a slightly different curve equation is used, leading to a group with a
- * (very) small subgroup, and that subgroup is what is used for all cryptographic operations. In that mode, this
- * function checks whether a point that is on the curve is in fact also in that subgroup.
- */
-static int secp256k1_ge_is_in_correct_subgroup(const secp256k1_ge* ge);
 
 /** Check invariants on an affine group element (no-op unless VERIFY is enabled). */
 static void secp256k1_ge_verify(const secp256k1_ge *a);
