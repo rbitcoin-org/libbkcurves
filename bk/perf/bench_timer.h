@@ -1,0 +1,25 @@
+/***********************************************************************
+ * Distributed under the MIT software license, see the accompanying    *
+ * file COPYING or https://www.opensource.org/licenses/mit-license.php.*
+ ***********************************************************************/
+
+#ifndef BK_BENCH_TIMER_H
+#define BK_BENCH_TIMER_H
+
+#include <stdint.h>
+#include <time.h>
+
+struct fe_bench_result {
+    double mul_ns, sqr_ns, inv_var_ns, sqrt_ns;
+    int sink;
+};
+
+static int64_t bench_now_ns(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static double bench_min(double a, double b) { return a < b ? a : b; }
+
+#endif

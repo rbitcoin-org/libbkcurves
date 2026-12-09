@@ -10,13 +10,7 @@
 #include "field.h"
 #include "util.h"
 
-#if defined(SECP256K1_WIDEMUL_INT128)
-#include "field_5x52_impl.h"
-#elif defined(SECP256K1_WIDEMUL_INT64)
-#include "field_10x26_impl.h"
-#else
-#error "Please select wide multiplication implementation"
-#endif
+#include "field_nxr_impl.h"
 
 SECP256K1_INLINE static void secp256k1_fe_clear(secp256k1_fe *a) {
     secp256k1_memclear_explicit(a, sizeof(secp256k1_fe));
@@ -38,97 +32,20 @@ static int secp256k1_fe_sqrt(secp256k1_fe * SECP256K1_RESTRICT r, const secp256k
     /** Given that p is congruent to 3 mod 4, we can compute the square root of
      *  a mod p as the (p+1)/4'th power of a.
      *
-     *  As (p+1)/4 is an even number, it will have the same result for a and for
-     *  (-a). Only one of these two numbers actually has a square root however,
-     *  so we test at the end by squaring and comparing to the input.
-     *  Also because (p+1)/4 is an even number, the computed square root is
-     *  itself always a square (a ** ((p+1)/4) is the square of a ** ((p+1)/8)).
+     *  If a is not a square, the result squares to -a instead, so we test at
+     *  the end by squaring and comparing to the input. (For bk383 and bk511,
+     *  p = 3 mod 8, so (p+1)/4 is odd and the result need not itself be a
+     *  square, unlike for secp256k1.)
      */
-    secp256k1_fe x2, x3, x6, x9, x11, x22, x44, x88, x176, x220, x223, t1;
-    int j, ret;
+    secp256k1_fe t1;
+    int ret;
 
     VERIFY_CHECK(r != a);
     SECP256K1_FE_VERIFY(a);
     SECP256K1_FE_VERIFY_MAGNITUDE(a, 8);
 
-    /** The binary representation of (p + 1)/4 has 3 blocks of 1s, with lengths in
-     *  { 2, 22, 223 }. Use an addition chain to calculate 2^n - 1 for each block:
-     *  1, [2], 3, 6, 9, 11, [22], 44, 88, 176, 220, [223]
-     */
-
-    secp256k1_fe_sqr(&x2, a);
-    secp256k1_fe_mul(&x2, &x2, a);
-
-    secp256k1_fe_sqr(&x3, &x2);
-    secp256k1_fe_mul(&x3, &x3, a);
-
-    x6 = x3;
-    for (j=0; j<3; j++) {
-        secp256k1_fe_sqr(&x6, &x6);
-    }
-    secp256k1_fe_mul(&x6, &x6, &x3);
-
-    x9 = x6;
-    for (j=0; j<3; j++) {
-        secp256k1_fe_sqr(&x9, &x9);
-    }
-    secp256k1_fe_mul(&x9, &x9, &x3);
-
-    x11 = x9;
-    for (j=0; j<2; j++) {
-        secp256k1_fe_sqr(&x11, &x11);
-    }
-    secp256k1_fe_mul(&x11, &x11, &x2);
-
-    x22 = x11;
-    for (j=0; j<11; j++) {
-        secp256k1_fe_sqr(&x22, &x22);
-    }
-    secp256k1_fe_mul(&x22, &x22, &x11);
-
-    x44 = x22;
-    for (j=0; j<22; j++) {
-        secp256k1_fe_sqr(&x44, &x44);
-    }
-    secp256k1_fe_mul(&x44, &x44, &x22);
-
-    x88 = x44;
-    for (j=0; j<44; j++) {
-        secp256k1_fe_sqr(&x88, &x88);
-    }
-    secp256k1_fe_mul(&x88, &x88, &x44);
-
-    x176 = x88;
-    for (j=0; j<88; j++) {
-        secp256k1_fe_sqr(&x176, &x176);
-    }
-    secp256k1_fe_mul(&x176, &x176, &x88);
-
-    x220 = x176;
-    for (j=0; j<44; j++) {
-        secp256k1_fe_sqr(&x220, &x220);
-    }
-    secp256k1_fe_mul(&x220, &x220, &x44);
-
-    x223 = x220;
-    for (j=0; j<3; j++) {
-        secp256k1_fe_sqr(&x223, &x223);
-    }
-    secp256k1_fe_mul(&x223, &x223, &x3);
-
-    /* The final result is then assembled using a sliding window over the blocks. */
-
-    t1 = x223;
-    for (j=0; j<23; j++) {
-        secp256k1_fe_sqr(&t1, &t1);
-    }
-    secp256k1_fe_mul(&t1, &t1, &x22);
-    for (j=0; j<6; j++) {
-        secp256k1_fe_sqr(&t1, &t1);
-    }
-    secp256k1_fe_mul(&t1, &t1, &x2);
-    secp256k1_fe_sqr(&t1, &t1);
-    secp256k1_fe_sqr(r, &t1);
+    /** (p+1)/4 = (2^ONES - 1) * 2^LOWBITS + LOW; see bk_fe_pow_schedule. */
+    bk_fe_pow_schedule(r, a, BK_FE_POW_SQRT_ONES, BK_FE_POW_SQRT_LOWBITS, BK_FE_POW_SQRT_LOW);
 
     /* Check that a square root was actually calculated */
 
@@ -262,18 +179,9 @@ SECP256K1_INLINE static int secp256k1_fe_cmp_var(const secp256k1_fe *a, const se
     return secp256k1_fe_impl_cmp_var(a, b);
 }
 
-static void secp256k1_fe_impl_set_b32_mod(secp256k1_fe *r, const unsigned char *a);
-SECP256K1_INLINE static void secp256k1_fe_set_b32_mod(secp256k1_fe *r, const unsigned char *a) {
-    secp256k1_fe_impl_set_b32_mod(r, a);
-    r->magnitude = 1;
-    r->normalized = 0;
-
-    SECP256K1_FE_VERIFY(r);
-}
-
-static int secp256k1_fe_impl_set_b32_limit(secp256k1_fe *r, const unsigned char *a);
-SECP256K1_INLINE static int secp256k1_fe_set_b32_limit(secp256k1_fe *r, const unsigned char *a) {
-    if (secp256k1_fe_impl_set_b32_limit(r, a)) {
+static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned char *a);
+SECP256K1_INLINE static int secp256k1_fe_set_bytes_limit(secp256k1_fe *r, const unsigned char *a) {
+    if (secp256k1_fe_impl_set_bytes_limit(r, a)) {
         r->magnitude = 1;
         r->normalized = 1;
         SECP256K1_FE_VERIFY(r);
@@ -285,12 +193,12 @@ SECP256K1_INLINE static int secp256k1_fe_set_b32_limit(secp256k1_fe *r, const un
     }
 }
 
-static void secp256k1_fe_impl_get_b32(unsigned char *r, const secp256k1_fe *a);
-SECP256K1_INLINE static void secp256k1_fe_get_b32(unsigned char *r, const secp256k1_fe *a) {
+static void secp256k1_fe_impl_get_bytes(unsigned char *r, const secp256k1_fe *a);
+SECP256K1_INLINE static void secp256k1_fe_get_bytes(unsigned char *r, const secp256k1_fe *a) {
     SECP256K1_FE_VERIFY(a);
     VERIFY_CHECK(a->normalized);
 
-    secp256k1_fe_impl_get_b32(r, a);
+    secp256k1_fe_impl_get_bytes(r, a);
 }
 
 static void secp256k1_fe_impl_negate_unchecked(secp256k1_fe *r, const secp256k1_fe *a, int m);
