@@ -9,7 +9,8 @@ hi * 2C into lo, then folding the small carry word again.
 Emits:
   bk_fe8_reduce(r, t)                     16 words -> 8 words below 2^512
   bk_fe8_mul_wide_c / bk_fe8_sqr_wide_c   portable C (unsigned __int128)
-and, only under BK_FE8_ASM, x86-64 assembly (BMI2 mulx, ADX adcx/adox):
+and, only under BK_FE8_ASM, assembly for x86-64 (BMI2 mulx, ADX adcx/adox)
+or AArch64 (mul/umulh, adds/adcs), with the same names:
   bk_fe8_mul_asm / bk_fe8_sqr_asm         product and reduction fused
   bk_fe8_add_asm / bk_fe8_negate_asm / bk_fe8_mul_int_asm / bk_fe8_half_asm
 All of it is constant time.
@@ -374,6 +375,345 @@ def emit_lines2(o, L):
         o.append('        "%s\\n"' % ln)
 
 
+# --- AArch64: mul/umulh product scanning, adds/adcs chains -------------------
+#
+# 24 work registers (x4-x17, x19-x28; x18 is reserved on Apple platforms).
+# Pointer operands get x0-x3. The kernels are lists of instructions, emitted
+# as inline asm and also run by sim_arm64() below against Python integers.
+
+A_REGS = ["x%d" % i for i in range(4, 12)]
+B_REGS = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
+ACC0 = ["x21", "x22", "x23"]
+LO_R, HI_R = "x24", "x25"
+ARM_CLOBBER = ", ".join('"%s"' % r for r in A_REGS + B_REGS + ACC0 + [LO_R, HI_R]) + ', "cc", "memory"'
+
+
+def arm_const(reg, v):
+    out = ["movz %s, #0x%x" % (reg, v & 0xffff)]
+    for sh in (16, 32, 48):
+        if (v >> sh) & 0xffff:
+            out.append("movk %s, #0x%x, lsl #%d" % (reg, (v >> sh) & 0xffff, sh))
+    return out
+
+
+def arm_columns(L, pairs_of, out_word):
+    """Product scanning: pairs_of(k) gives [(x, y, times)] for column k, and
+    out_word(k, reg) places the finished column word."""
+    acc = list(ACC0)
+    for r in acc:
+        L.append("mov %s, xzr" % r)
+    for k in range(2 * N - 1):
+        for x, y, times in pairs_of(k):
+            L.append("mul %s, %s, %s" % (LO_R, x, y))
+            L.append("umulh %s, %s, %s" % (HI_R, x, y))
+            for _ in range(times):
+                L.append("adds %s, %s, %s" % (acc[0], acc[0], LO_R))
+                L.append("adcs %s, %s, %s" % (acc[1], acc[1], HI_R))
+                L.append("adc %s, %s, xzr" % (acc[2], acc[2]))
+        out_word(k, acc[0])
+        acc = acc[1:] + acc[:1]
+        L.append("mov %s, xzr" % acc[2])
+    out_word(2 * N - 1, acc[0])
+
+
+def arm_reduce(L, H):
+    """Words 0..7 at [t], words 8..15 in registers H[0..7]; result to [r]."""
+    C2 = B_REGS[0]
+    R = B_REGS[1:] + ["x23"]
+    top, tmp = "x21", "x22"
+    L.extend(arm_const(C2, TWO_C))
+    for j in range(N):  # R = low + lo(h * 2C)
+        L.append("mul %s, %s, %s" % (LO_R, H[j], C2))
+        L.append("ldr %s, [%%[t], #%d]" % (R[j], 8 * j))
+        L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j], R[j], LO_R))
+    L.append("adc %s, xzr, xzr" % top)
+    for j in range(N):  # R += hi(h * 2C) << 64
+        L.append("umulh %s, %s, %s" % (HI_R, H[j], C2))
+        if j < N - 1:
+            L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j + 1], R[j + 1], HI_R))
+        else:
+            L.append("adc %s, %s, %s" % (top, top, HI_R))
+    # top < 2^28: fold top * 2C, then a carry out adds 2C to word 0 alone.
+    L.append("mul %s, %s, %s" % (tmp, top, C2))
+    L.append("adds %s, %s, %s" % (R[0], R[0], tmp))
+    for j in range(1, N):
+        L.append("adcs %s, %s, xzr" % (R[j], R[j]))
+    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
+    L.append("add %s, %s, %s" % (R[0], R[0], tmp))
+    for j in range(0, N, 2):
+        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+
+
+def arm_load(L, regs, ptr):
+    for j in range(0, N, 2):
+        L.append("ldp %s, %s, [%%[%s], #%d]" % (regs[j], regs[j + 1], ptr, 8 * j))
+
+
+def arm_mul():
+    L = []
+    arm_load(L, A_REGS, "a")
+    arm_load(L, B_REGS, "b")
+    def pairs(k):
+        return [(A_REGS[i], B_REGS[k - i], 1) for i in range(max(0, k - N + 1), min(k, N - 1) + 1)]
+    def out(k, reg):
+        if k < N:
+            L.append("str %s, [%%[t], #%d]" % (reg, 8 * k))
+        else:  # a[k-8] is no longer needed by any later column
+            L.append("mov %s, %s" % (A_REGS[k - N], reg))
+    arm_columns(L, pairs, out)
+    arm_reduce(L, A_REGS)
+    return L
+
+
+def arm_sqr():
+    L = []
+    arm_load(L, A_REGS, "a")
+    def pairs(k):
+        out = []
+        for i in range(max(0, k - N + 1), min(k, N - 1) + 1):
+            j = k - i
+            if i < j:
+                out.append((A_REGS[i], A_REGS[j], 2))
+            elif i == j:
+                out.append((A_REGS[i], A_REGS[i], 1))
+        return out
+    def out(k, reg):
+        if k < N:
+            L.append("str %s, [%%[t], #%d]" % (reg, 8 * k))
+        else:
+            L.append("mov %s, %s" % (A_REGS[k - N], reg))
+    arm_columns(L, pairs, out)
+    arm_reduce(L, A_REGS)
+    return L
+
+
+def arm_add():
+    L, R, X = [], A_REGS, B_REGS
+    C2, tmp = "x21", "x22"
+    arm_load(L, R, "r")
+    arm_load(L, X, "a")
+    L.extend(arm_const(C2, TWO_C))
+    for j in range(N):
+        L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j], R[j], X[j]))
+    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
+    L.append("adds %s, %s, %s" % (R[0], R[0], tmp))
+    for j in range(1, N):
+        L.append("adcs %s, %s, xzr" % (R[j], R[j]))
+    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
+    L.append("add %s, %s, %s" % (R[0], R[0], tmp))
+    for j in range(0, N, 2):
+        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    return L
+
+
+def arm_negate():
+    L, R = [], A_REGS
+    C2m1, C2, tmp = "x21", "x22", "x23"
+    arm_load(L, R, "a")
+    L.extend(arm_const(C2m1, TWO_C - 1))
+    L.append("add %s, %s, #1" % (C2, C2m1))
+    for j in range(N):
+        L.append("mvn %s, %s" % (R[j], R[j]))
+    L.append("subs %s, %s, %s" % (R[0], R[0], C2m1))
+    for j in range(1, N):
+        L.append("sbcs %s, %s, xzr" % (R[j], R[j]))
+    L.append("csel %s, %s, xzr, cc" % (tmp, C2))  # carry clear = borrow
+    L.append("sub %s, %s, %s" % (R[0], R[0], tmp))
+    for j in range(0, N, 2):
+        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    return L
+
+
+def arm_mul_int():
+    L, R, H = [], A_REGS, B_REGS
+    C2, top, tmp = "x21", "x22", "x23"
+    arm_load(L, R, "r")
+    for j in range(N):
+        L.append("umulh %s, %s, %%[k]" % (H[j], R[j]))
+        L.append("mul %s, %s, %%[k]" % (R[j], R[j]))
+    for j in range(1, N):
+        L.append("%s %s, %s, %s" % ("adds" if j == 1 else "adcs", R[j], R[j], H[j - 1]))
+    L.append("adc %s, %s, xzr" % (top, H[N - 1]))
+    L.extend(arm_const(C2, TWO_C))
+    L.append("mul %s, %s, %s" % (tmp, top, C2))
+    L.append("adds %s, %s, %s" % (R[0], R[0], tmp))
+    for j in range(1, N):
+        L.append("adcs %s, %s, xzr" % (R[j], R[j]))
+    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
+    L.append("add %s, %s, %s" % (R[0], R[0], tmp))
+    for j in range(0, N, 2):
+        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    return L
+
+
+def arm_half():
+    L, R = [], A_REGS
+    mask, p0, ptop, cy = "x21", "x22", "x23", "x24"
+    arm_load(L, R, "r")
+    L.append("and %s, %s, #1" % (mask, R[0]))
+    L.append("neg %s, %s" % (mask, mask))
+    L.extend(arm_const(p0, C))
+    L.append("neg %s, %s" % (p0, p0))  # p word 0 = 2^64 - C
+    L.append("and %s, %s, %s" % (p0, p0, mask))
+    L.append("lsr %s, %s, #1" % (ptop, mask))  # p word 7 = 2^63 - 1
+    L.append("adds %s, %s, %s" % (R[0], R[0], p0))
+    for j in range(1, N - 1):
+        L.append("adcs %s, %s, %s" % (R[j], R[j], mask))
+    L.append("adcs %s, %s, %s" % (R[N - 1], R[N - 1], ptop))
+    L.append("cset %s, cs" % cy)
+    for j in range(N - 1):
+        L.append("extr %s, %s, %s, #1" % (R[j], R[j + 1], R[j]))
+    L.append("extr %s, %s, %s, #1" % (R[N - 1], cy, R[N - 1]))
+    for j in range(0, N, 2):
+        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    return L
+
+
+ARM_KERNELS = [
+    ("bk_fe8_mul_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_mul,
+     '[r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)', True),
+    ("bk_fe8_sqr_asm", "uint64_t *r, const uint64_t *a", arm_sqr,
+     '[r] "r"(r), [a] "r"(a), [t] "r"(t)', True),
+    ("bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", arm_add, '[r] "r"(r), [a] "r"(a)', False),
+    ("bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", arm_negate, '[r] "r"(r), [a] "r"(a)', False),
+    ("bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", arm_mul_int, '[r] "r"(r), [k] "r"(k)', False),
+    ("bk_fe8_half_asm", "uint64_t *r", arm_half, '[r] "r"(r)', False),
+]
+
+
+def emit_arm64(o):
+    for name, args, fn, operands, needs_t in ARM_KERNELS:
+        o.append("SECP256K1_INLINE static void %s(%s) {" % (name, args))
+        if needs_t:
+            o.append("    uint64_t t[8];")
+        o.append("    __asm__ __volatile__(")
+        for ln in fn():
+            o.append('        "%s\\n"' % ln)
+        o.append("        :")
+        o.append("        : %s" % operands)
+        o.append("        : %s);" % ARM_CLOBBER)
+        o.append("}")
+        o.append("")
+
+
+# --- A small AArch64 simulator for the instructions above -------------------
+
+M64 = (1 << 64) - 1
+
+
+def sim_arm64(prog, mem, ptrs, k=None):
+    """Runs prog. mem: dict name -> list of words; ptrs: operand -> name."""
+    import re
+    reg = {"xzr": 0}
+    c = 0
+    def val(x):
+        x = x.strip()
+        if x == "%[k]":
+            return k
+        if x.startswith("#"):
+            return int(x[1:], 0)
+        return reg[x] if x != "xzr" else 0
+    def addr(m):
+        mm = re.match(r"\[%\[(\w+)\], #(\d+)\]", m.strip())
+        return ptrs[mm.group(1)], int(mm.group(2)) // 8
+    for ln in prog:
+        op, rest = ln.split(" ", 1)
+        if op in ("ldp", "stp"):
+            r1, r2, m = re.match(r"(\w+), (\w+), (.*)", rest).groups()
+            buf, i = addr(m)
+            if op == "ldp":
+                reg[r1], reg[r2] = mem[buf][i], mem[buf][i + 1]
+            else:
+                mem[buf][i], mem[buf][i + 1] = reg[r1], reg[r2]
+            continue
+        if op in ("ldr", "str"):
+            r1, m = re.match(r"(\w+), (.*)", rest).groups()
+            buf, i = addr(m)
+            if op == "ldr":
+                reg[r1] = mem[buf][i]
+            else:
+                mem[buf][i] = reg[r1]
+            continue
+        args = [x.strip() for x in rest.split(",")]
+        d = args[0]
+        if op == "movz":
+            reg[d] = int(args[1][1:], 0)
+        elif op == "movk":
+            sh = int(args[2].split("#")[1])
+            reg[d] = (reg[d] & ~(0xffff << sh) & M64) | (int(args[1][1:], 0) << sh)
+        elif op == "mov":
+            reg[d] = val(args[1])
+        elif op == "mvn":
+            reg[d] = ~val(args[1]) & M64
+        elif op == "neg":
+            reg[d] = -val(args[1]) & M64
+        elif op == "mul":
+            reg[d] = val(args[1]) * val(args[2]) & M64
+        elif op == "umulh":
+            reg[d] = val(args[1]) * val(args[2]) >> 64
+        elif op in ("adds", "adcs", "adc", "add"):
+            s = val(args[1]) + val(args[2]) + (c if op in ("adcs", "adc") else 0)
+            if op in ("adds", "adcs"):
+                c = s >> 64
+            reg[d] = s & M64
+        elif op in ("subs", "sbcs", "sub"):
+            s = val(args[1]) - val(args[2]) - ((1 - c) if op == "sbcs" else 0)
+            if op in ("subs", "sbcs"):
+                c = 1 if s >= 0 else 0
+            reg[d] = s & M64
+        elif op == "and":
+            reg[d] = val(args[1]) & val(args[2])
+        elif op == "lsr":
+            reg[d] = val(args[1]) >> val(args[2])
+        elif op == "csel":
+            reg[d] = val(args[1]) if (c if args[3] == "cs" else 1 - c) else val(args[2])
+        elif op == "cset":
+            reg[d] = c if args[1] == "cs" else 1 - c
+        elif op == "extr":
+            reg[d] = ((val(args[1]) << 64 | val(args[2])) >> val(args[3])) & M64
+        else:
+            raise ValueError(ln)
+        if d == "xzr":
+            reg["xzr"] = 0
+
+
+def check_arm64(trials=3000):
+    """The AArch64 kernels, simulated, against Python integers."""
+    import random
+    rng = random.Random(1)
+    P = 2**511 - C
+    edge = [0, 1, 1 << 63, M64]
+    def rnd_val():
+        return sum((rng.choice(edge) if rng.random() < 0.5 else rng.getrandbits(64)) << (64 * i) for i in range(N))
+    def words(v):
+        return [(v >> (64 * i)) & M64 for i in range(N)]
+    def val(w):
+        return sum(x << (64 * i) for i, x in enumerate(w))
+    progs = {name: fn() for name, _, fn, _, _ in ARM_KERNELS}
+    for t in range(trials):
+        a, b = rnd_val(), rnd_val()
+        if t % 7 == 0:
+            a = 2**512 - 1
+        if t % 11 == 0:
+            b = 2**512 - 1
+        if t % 13 == 0:  # second fold carries (see gen_testdata.sat_section)
+            a, b = 2**512 - 1, -(-((t % 5 + 1) * 2**512) // (TWO_C - 1))
+        k = rng.randrange(1, 33)
+        cases = [
+            ("bk_fe8_mul_asm", {"r": [0] * 8, "a": words(a), "b": words(b), "t": [0] * 8}, a * b, None),
+            ("bk_fe8_sqr_asm", {"r": [0] * 8, "a": words(a), "t": [0] * 8}, a * a, None),
+            ("bk_fe8_add_asm", {"r": words(a), "a": words(b)}, a + b, None),
+            ("bk_fe8_negate_asm", {"r": [0] * 8, "a": words(a)}, -a, None),
+            ("bk_fe8_mul_int_asm", {"r": words(a)}, a * k, k),
+            ("bk_fe8_half_asm", {"r": words(a)}, a * pow(2, -1, P), None),
+        ]
+        for name, mem, want, kk in cases:
+            sim_arm64(progs[name], mem, {x: x for x in mem}, kk)
+            got = val(mem["r"])
+            assert got < 2**512 and (got - want) % P == 0, (name, hex(a), hex(b))
+    return trials
+
+
 def main():
     o = ["/* Generated by bk/tools/gen_fe8x64.py. Do not edit. */",
          "#ifndef BK511_FE8X64_KERNEL_H",
@@ -384,16 +724,25 @@ def main():
     emit_reduce(o)
     emit_mul_c(o)
     o.append("#ifdef BK_FE8_ASM")
+    o.append("#if defined(__x86_64__)")
+    o.append("")
     emit_mul_asm(o)
     emit_sqr_asm(o)
     emit_small_asm(o)
     emit_half_asm(o)
+    o.append("#elif defined(__aarch64__)")
+    o.append("")
+    emit_arm64(o)
+    o.append("#else")
+    o.append('#error "BK_FE8_ASM needs x86-64 or AArch64"')
+    o.append("#endif")
     o.append("#endif")
     o.append("")
     o.append("#endif")
     with open(OUT, "w") as f:
         f.write("\n".join(o) + "\n")
     print("wrote", os.path.relpath(OUT))
+    print("AArch64 kernels, simulated: %d trials match Python" % check_arm64())
 
 
 if __name__ == "__main__":

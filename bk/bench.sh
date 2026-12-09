@@ -16,12 +16,17 @@ export CC CFLAGS
 host=$(uname -n 2>/dev/null | cut -d. -f1)
 out="bench-results-${host:-host}.txt"
 
-cpu=unknown
-if [ -r /proc/cpuinfo ]; then
-    cpu=$(grep -m1 -E 'model name|Model|Hardware' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')
-elif command -v sysctl >/dev/null 2>&1; then
-    cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo unknown)
+cpu=""
+if command -v sysctl >/dev/null 2>&1; then
+    cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
 fi
+if [ -z "$cpu" ] && command -v lscpu >/dev/null 2>&1; then
+    cpu=$(lscpu | grep -m1 -E '^Model name' | cut -d: -f2- | sed 's/^ *//')
+fi
+if [ -z "$cpu" ] && [ -r /proc/cpuinfo ]; then
+    cpu=$(grep -m1 -E 'model name|Model|Hardware' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')
+fi
+cpu=${cpu:-unknown}
 
 # Pin to one core on Linux when taskset is there; it steadies the numbers.
 pin=""
@@ -32,8 +37,8 @@ echo "building with $CC $CFLAGS ..."
 build="full"
 arch=""
 if ! make all >build.log 2>&1; then
-    # Most likely the x86-64 assembly: keep the error, then build without it.
-    echo "the full build failed; retrying without the x86-64 assembly ..."
+    # Most likely the assembly: keep the error, then build without it.
+    echo "the full build failed; retrying without the assembly ..."
     build="portable only (the full build failed; its error is at the end)"
     arch="ARCH=portable"
     make clean >/dev/null
@@ -70,3 +75,4 @@ rm -f build.log build-error.log
 cat "$out"
 echo
 echo "Saved to bk/$out. Please send that file back."
+if [ -n "$BENCH_OUT_NAME" ]; then cp "$out" "$BENCH_OUT_NAME"; fi

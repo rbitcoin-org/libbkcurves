@@ -3,7 +3,7 @@
  * file COPYING or https://www.opensource.org/licenses/mit-license.php.*
  ***********************************************************************/
 
-/* x86-64 only: the bk511 8x64 assembly against the portable C kernel, word
+/* x86-64 and AArch64: the bk511 8x64 assembly against the portable C kernel, word
  * for word, on inputs anywhere below 2^512 (not only below p). Limbs are drawn
  * from {0, 1, 2^63, 2^64 - 1} as well as at random, to reach the carry paths
  * that random values almost never hit. Also checks r aliasing an input. */

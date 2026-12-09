@@ -15,7 +15,7 @@ void bench_verify_secp256k1(struct verify_bench_result *out, int iters, int roun
 void bench_verify_bk383(struct verify_bench_result *out, int iters, int rounds);
 void bench_verify_bk511(struct verify_bench_result *out, int iters, int rounds);
 void bench_verify_bk511_8x64c(struct verify_bench_result *out, int iters, int rounds);
-#ifdef BENCH_X86_64_ASM
+#ifdef BENCH_FE8_ASM
 void bench_verify_bk511_8x64asm(struct verify_bench_result *out, int iters, int rounds);
 #endif
 
@@ -32,7 +32,7 @@ int main(int argc, char **argv) {
     bench_verify_bk383(&r[1], iters, rounds);
     bench_verify_bk511(&r[2], iters, rounds);
     bench_verify_bk511_8x64c(&r[3], iters, rounds);
-#ifdef BENCH_X86_64_ASM
+#ifdef BENCH_FE8_ASM
     bench_verify_bk511_8x64asm(&r[4], iters, rounds);
 #else
     r[4].ok = -2;
@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
             continue;
         }
         if (r[i].ok == -2) {
-            printf("%-22s skipped: not an x86-64 build\n", name[i]);
+            printf("%-22s skipped: no assembly for this architecture\n", name[i]);
             continue;
         }
         ratio = r[i].both_ns / r[0].both_ns;
@@ -64,6 +64,7 @@ int main(int argc, char **argv) {
     printf("\nratio = parse+verify relative to secp256k1; weight = 50 * ratio (the\n"
            "sigops budget a key of this kind would charge, vs 50 for BIP 340).\n"
            "bk511 rows are field backends: 9x57 C (portable, the default), 8x64 C\n"
-           "(portable reference for the assembly) and 8x64 asm (x86-64 BMI2/ADX).\n");
+           "(portable reference for the assembly) and 8x64 asm (x86-64 BMI2/ADX or\n"
+           "AArch64).\n");
     return 0;
 }

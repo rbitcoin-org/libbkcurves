@@ -20,14 +20,20 @@ DEFS = -DECMULT_WINDOW_SIZE=$(ECMULT_WINDOW_SIZE)
 BKINC = -Isrc -I../src
 SECPFLAGS = -DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SCHNORRSIG -I../include -I../src
 
-# x86-64: also build the bk511 8x64 assembly backend (it checks the CPU for
-# BMI2/ADX at run time), and build upstream with its x86-64 assembly, as its
-# own configure does by default.
+# x86-64 and AArch64: also build the bk511 8x64 assembly backend. On x86-64
+# it checks the CPU for BMI2/ADX at run time, and upstream is built with its
+# x86-64 assembly, as its own configure does by default. ARCH=portable (or
+# any other value) builds no assembly.
 ARCH := $(shell uname -m)
 ifneq ($(filter x86_64 amd64,$(ARCH)),)
-X86_64 = 1
+FE8_ASM = 1
 SECPFLAGS += -DUSE_ASM_X86_64
-BENCHDEFS = -DBENCH_X86_64_ASM
+endif
+ifneq ($(filter aarch64 arm64,$(ARCH)),)
+FE8_ASM = 1
+endif
+ifdef FE8_ASM
+BENCHDEFS = -DBENCH_FE8_ASM
 endif
 
 FE8 = -DBK_FE_8X64
@@ -40,7 +46,7 @@ TESTS = $(B)/test_field_383 $(B)/test_field_511 $(B)/test_field_256 \
         $(B)/test_verify_383_verify $(B)/test_verify_511_verify \
         $(B)/test_field_511c8 $(B)/test_field_511c8_verify \
         $(B)/test_verify_511c8 $(B)/test_verify_511c8_verify
-ifdef X86_64
+ifdef FE8_ASM
 TESTS += $(B)/test_field_511a8 $(B)/test_field_511a8_verify \
          $(B)/test_verify_511a8 $(B)/test_verify_511a8_verify \
          $(B)/test_fe8_kernel
@@ -132,7 +138,7 @@ $(B)/vb511c8.o: perf/verify_bench_one.c perf/bench_timer.h $(BK_DEPS) $(B)/.dir
 $(B)/vb511a8.o: perf/verify_bench_one.c perf/bench_timer.h $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) -DBK_CURVE=511 -DBENCH_PREFIX=bk511a8_ -DBENCH_ENTRY=bench_verify_bk511_8x64asm -c perf/verify_bench_one.c -o $@
 VB_OBJS = $(B)/vb383.o $(B)/vb511.o $(B)/vb511c8.o $(B)/vbsecp.o $(B)/bk383.o $(B)/bk511.o $(B)/bk511c8.o
-ifdef X86_64
+ifdef FE8_ASM
 VB_OBJS += $(B)/vb511a8.o $(B)/bk511a8.o
 endif
 $(B)/verify_bench: perf/verify_bench_main.c $(VB_OBJS) $(SECP_OBJS)
@@ -151,7 +157,7 @@ $(B)/fe_511c8.o: perf/fe_bench_one.c perf/bench_timer.h $(BK_DEPS) $(B)/.dir
 $(B)/fe_511a8.o: perf/fe_bench_one.c perf/bench_timer.h $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) -Wno-unused-function $(FE8ASM) -DBK_CURVE=511 -DBENCH_TAG=g511a8 $(BKINC) -c perf/fe_bench_one.c -o $@
 FE_OBJS = $(B)/fe_u.o $(B)/fe_256.o $(B)/fe_383.o $(B)/fe_511.o $(B)/fe_511c8.o
-ifdef X86_64
+ifdef FE8_ASM
 FE_OBJS += $(B)/fe_511a8.o
 endif
 $(B)/fe_bench: perf/fe_bench_main.c $(FE_OBJS)
