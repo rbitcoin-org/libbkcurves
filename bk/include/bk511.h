@@ -23,7 +23,9 @@ typedef struct {
 
 /** Build the precomputed tables. Call once before any other function; later
  *  calls do nothing. Not thread-safe: finish it before other threads verify.
- *  Returns 1. */
+ *  Returns 1, or 0 if this build needs CPU features the machine lacks (the
+ *  x86-64 assembly backend needs BMI2 and ADX); then nothing else may be
+ *  called. */
 int bk511_init(void);
 
 /** Decode a 64-byte public key (x with the y parity in the top bit).

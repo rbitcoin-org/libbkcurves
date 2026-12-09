@@ -23,7 +23,8 @@ static int64_t bench_now_ns(void) {
 /* Per-operation times for signature verification, in nanoseconds. */
 struct verify_bench_result {
     double parse_ns, verify_ns, both_ns;
-    int ok; /* every signature verified and every altered one failed */
+    int ok; /* 1: every signature verified and every altered one failed;
+             * 0: self-test failed; -1: skipped (CPU lacks needed instructions) */
 };
 
 static double bench_min(double a, double b) { return a < b ? a : b; }

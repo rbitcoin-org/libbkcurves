@@ -6,6 +6,7 @@
 /* Field micro-benchmark for one implementation. Compiled once per variant:
  *   -DBENCH_UPSTREAM          upstream libsecp256k1 field_5x52 (../../src)
  *   -DBK_CURVE=256|383|511    the generic bk field at that curve's layout
+ *   -DBK_CURVE=511 -DBK_FE_8X64 [-DBK_FE8_ASM]   the 8x64 backend, C or asm
  * and exports bench_fe_<BENCH_TAG>(). */
 
 #ifdef BENCH_UPSTREAM
@@ -35,6 +36,12 @@ void CAT(bench_fe_, BENCH_TAG)(struct fe_bench_result *out, int iters) {
         b2[i] = (unsigned char)(0x51 + 13 * i);
     }
     b1[0] = b2[0] = 0x1f;
+#ifndef BENCH_UPSTREAM
+    if (!bk_fe_cpu_supported()) {
+        out->mul_ns = -1;
+        return;
+    }
+#endif
     FE_SET(&x, b1);
     FE_SET(&y, b2);
 

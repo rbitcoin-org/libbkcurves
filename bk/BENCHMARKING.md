@@ -9,7 +9,7 @@ set the sigop weights in the BIP drafts.
 
 - A 64-bit machine: x86-64 or ARM64, on Linux, macOS or BSD.
 - A C compiler with `__int128`: gcc or clang. MSVC is not supported.
-- `make` and `git`. Python is not needed.
+- GNU `make` (`gmake` on the BSDs) and `git`. Python is not needed.
 
 So far it has only been tested with gcc 15 on x86-64 Linux. If it does not
 build on your machine, the error output is a useful result too: send it.
@@ -51,9 +51,11 @@ Each run overwrites the results file. Rename the file between runs.
 
 ```
                         key parse     verify parse+verify    ratio   weight
-secp256k1 (BIP 340)          3.64      23.37        26.91     1.00       50
-bk383                        7.96      61.01        69.36     2.58      129
-bk511                       13.80     116.09       129.92     4.83      241
+secp256k1 (BIP 340)          3.67      23.15        26.83     1.00       50
+bk383                        7.82      61.65        69.25     2.58      129
+bk511 9x57 C                13.46     113.50       127.96     4.77      238
+bk511 8x64 C                20.42     153.00       171.97     6.41      320
+bk511 8x64 asm              11.06      86.46        97.24     3.62      181
 ```
 
 - **key parse**: decoding a public key, which includes a square root.
@@ -63,8 +65,19 @@ bk511                       13.80     116.09       129.92     4.83      241
 - **ratio**: parse+verify relative to secp256k1.
 - **weight**: 50 × ratio. It is the sigops budget the key would charge,
   against 50 for BIP 340.
+- **bk511 rows** are three field implementations of the same curve:
+  - **9x57 C**: portable C, nine 57-bit limbs. This is the default.
+  - **8x64 C**: portable C, eight full 64-bit words. It is the readable
+    reference for the assembly, and is slower than 9x57.
+  - **8x64 asm**: x86-64 assembly using `mulx`/`adcx`/`adox`. It needs a CPU
+    with BMI2 and ADX: Intel from Broadwell (2014) on, AMD from Zen (2017) on.
+    The row says "skipped" on other CPUs, and it is not built on other
+    architectures.
 
 The table above was measured on an Intel Core Ultra 7 258V with gcc 15.3 at -O2.
+
+On x86-64, upstream libsecp256k1 is built with its own x86-64 assembly
+(`USE_ASM_X86_64`), as its configure script does by default.
 
 `fe_bench` times single field operations. It first runs the generic code at
 secp256k1's size, so you can see that the generic code matches upstream there.

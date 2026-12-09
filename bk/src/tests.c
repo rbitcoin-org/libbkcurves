@@ -18,6 +18,13 @@
 #if BK_CURVE == 383
 #include "testdata/bk383.h"
 #define CURVE_NAME "bk383"
+#elif BK_CURVE == 511 && defined(BK_FE_8X64)
+#include "testdata/bk511_8x64.h"
+#ifdef BK_FE8_ASM
+#define CURVE_NAME "bk511 (8x64 asm)"
+#else
+#define CURVE_NAME "bk511 (8x64 C)"
+#endif
 #elif BK_CURVE == 511
 #include "testdata/bk511.h"
 #define CURVE_NAME "bk511"
@@ -49,6 +56,50 @@ static int fe_is(secp256k1_fe *a, const unsigned char *want) {
     secp256k1_fe_get_bytes(got, a);
     return memcmp(got, want, BK_FE_BYTES) == 0;
 }
+
+#ifdef BK_FE_8X64
+/* Loads 64 big-endian bytes as raw words, without the < p check, as a
+ * non-normalized magnitude-1 value. */
+static void fe8_load_raw(secp256k1_fe *r, const unsigned char *b) {
+    int i, j;
+    for (i = 0; i < 8; i++) {
+        uint64_t v = 0;
+        for (j = 0; j < 8; j++) v = (v << 8) | b[8 * (7 - i) + j];
+        r->n[i] = v;
+    }
+#ifdef VERIFY
+    r->magnitude = 1;
+    r->normalized = 0;
+#endif
+}
+
+static void test_fe8_whitebox(void) {
+    unsigned char ones[64];
+    secp256k1_fe a, b, r, zero;
+    int i;
+    memset(ones, 0xff, 64);
+    secp256k1_fe_set_int(&zero, 0);
+    /* p and 2p are below 2^512 and must behave as zero. */
+    for (i = 0; i < 2; i++) {
+        fe8_load_raw(&a, td_fe8_zeros[i]);
+        CHECK_T(secp256k1_fe_normalizes_to_zero(&a), "p / 2p normalizes_to_zero", i);
+        CHECK_T(secp256k1_fe_normalizes_to_zero_var(&a), "p / 2p normalizes_to_zero_var", i);
+        CHECK_T(secp256k1_fe_equal(&a, &zero), "p / 2p equal to 0", i);
+        r = a;
+        secp256k1_fe_normalize(&r);
+        CHECK_T(secp256k1_fe_is_zero(&r), "p / 2p normalize", i);
+        secp256k1_fe_negate(&r, &a, 1);
+        CHECK_T(secp256k1_fe_normalizes_to_zero(&r), "negate p / 2p", i);
+    }
+    /* Reductions whose second fold carries. */
+    for (i = 0; i < TD_FE8_FOLD_COUNT; i++) {
+        fe8_load_raw(&a, ones);
+        fe8_load_raw(&b, td_fe8_fold_b[i]);
+        secp256k1_fe_mul(&r, &a, &b);
+        CHECK_T(fe_is(&r, td_fe8_fold_r[i]), "mul with a second fold carry", i);
+    }
+}
+#endif
 
 static void test_field(void) {
     int i;
@@ -138,7 +189,20 @@ static void test_field(void) {
         secp256k1_fe_get_bounds(&r, 8);
         secp256k1_fe_normalize_weak(&r);
         CHECK_T(fe_is(&r, td_fe_bounds[5]), "normalize_weak bounds(8)", 5);
+        secp256k1_fe_get_bounds(&r, 8);
+        secp256k1_fe_get_bounds(&a, 8);
+        secp256k1_fe_add(&r, &a);
+        CHECK_T(fe_is(&r, td_fe_bounds[6]), "bounds(8) + bounds(8)", 6);
+        secp256k1_fe_get_bounds(&r, 8);
+        secp256k1_fe_mul_int(&r, 4);
+        CHECK_T(fe_is(&r, td_fe_bounds[7]), "bounds(8) * 4", 7);
+        secp256k1_fe_get_bounds(&r, 8);
+        secp256k1_fe_add_int(&r, 7);
+        CHECK_T(fe_is(&r, td_fe_bounds[8]), "bounds(8) + 7", 8);
     }
+#ifdef BK_FE_8X64
+    test_fe8_whitebox();
+#endif
     {
         int i;
         for (i = 0; i < TD_FE_REJECT_COUNT; i++) {
@@ -201,6 +265,10 @@ static void test_scalar(void) {
 #endif
 
 int main(void) {
+    if (!bk_fe_cpu_supported()) {
+        printf("%s: skipped (this CPU lacks the BMI2/ADX instructions this build uses)\n", CURVE_NAME);
+        return 0;
+    }
     test_field();
 #if BK_CURVE != 256
     test_scalar();

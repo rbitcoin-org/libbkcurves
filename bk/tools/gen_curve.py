@@ -303,6 +303,7 @@ def gen(name, C, lay, glv):
     w("#define BK_FE_BYTES %d" % fe_bytes)
     w("#define BK_FE_WORDS %d" % fe_words)
     w("#define BK_FE_P_LIMBS %s" % c_array(P_limbs))
+    w("#define BK_FE_P_WORDS %s /* 64-bit words, for the 8x64 backend */" % c_array(words(p, fe_words)))
     for label, e in (("SQRT", (p + 1) // 4), ("INV", p - 2), ("LEGENDRE", (p - 1) // 2)):
         m, t, low = pow_schedule(e)
         w("#define BK_FE_POW_%s_ONES %d" % (label, m))
@@ -330,6 +331,9 @@ def gen(name, C, lay, glv):
         w("#define BK_GX_LIMBS %s" % c_array(fe_limbs(lay, C.gx)))
         w("#define BK_GY_LIMBS %s" % c_array(fe_limbs(lay, C.gy)))
         w("#define BK_BETA_LIMBS %s" % c_array(fe_limbs(lay, C.beta)))
+        w("#define BK_GX_WORDS %s" % c_array(words(C.gx, fe_words)))
+        w("#define BK_GY_WORDS %s" % c_array(words(C.gy, fe_words)))
+        w("#define BK_BETA_WORDS %s" % c_array(words(C.beta, fe_words)))
         w("")
         w("#define BK_SC_BITS %d" % Kn)
         w("#define BK_SC_WORDS %d" % sw)

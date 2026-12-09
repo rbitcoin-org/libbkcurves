@@ -10,7 +10,11 @@
 #include "field.h"
 #include "util.h"
 
+#ifdef BK_FE_8X64
+#include "field_8x64_impl.h"
+#else
 #include "field_nxr_impl.h"
+#endif
 
 SECP256K1_INLINE static void secp256k1_fe_clear(secp256k1_fe *a) {
     secp256k1_memclear_explicit(a, sizeof(secp256k1_fe));

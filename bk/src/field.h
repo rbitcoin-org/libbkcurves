@@ -41,7 +41,19 @@
 #if !defined(SECP256K1_WIDEMUL_INT128)
 #error "The bk field implementation requires 128-bit wide multiplication"
 #endif
+#ifdef BK_FE_8X64
+#include "field_8x64.h"
+/* Constants as 64-bit words. */
+#define BK_FE_GX_INIT BK_GX_WORDS
+#define BK_FE_GY_INIT BK_GY_WORDS
+#define BK_FE_BETA_INIT BK_BETA_WORDS
+#else
 #include "field_nxr.h"
+/* Constants as radix-2^R limbs. */
+#define BK_FE_GX_INIT BK_GX_LIMBS
+#define BK_FE_GY_INIT BK_GY_LIMBS
+#define BK_FE_BETA_INIT BK_BETA_LIMBS
+#endif
 
 #ifdef VERIFY
 /* Constants are given normalized, with magnitude 1. */
@@ -55,7 +67,7 @@
 
 static const secp256k1_fe secp256k1_fe_one = BK_FE_CONST({1});
 #ifdef BK_BETA_LIMBS
-static const secp256k1_fe secp256k1_const_beta = BK_FE_CONST(BK_BETA_LIMBS);
+static const secp256k1_fe secp256k1_const_beta = BK_FE_CONST(BK_FE_BETA_INIT);
 #endif
 
 #ifndef VERIFY

@@ -15,7 +15,7 @@
 
 /** The generator, from the curve header (bk/tools/gen_curve.py). */
 static const secp256k1_ge secp256k1_ge_const_g = {
-    {BK_GX_LIMBS BK_FE_VERIFY_CONST}, {BK_GY_LIMBS BK_FE_VERIFY_CONST}, 0
+    {BK_FE_GX_INIT BK_FE_VERIFY_CONST}, {BK_FE_GY_INIT BK_FE_VERIFY_CONST}, 0
 };
 #define SECP256K1_B BK_B
 
