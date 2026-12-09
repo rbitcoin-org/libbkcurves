@@ -427,7 +427,7 @@ static void lab_comba_mul(uint64_t *r, const uint64_t *a, const uint64_t *b) {
         "stp x20, x23, [%[r], #48]\n"
         :
         : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "cc", "memory");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc", "memory");
 }
 
 static void lab_comba_sqr(uint64_t *r, const uint64_t *a, const uint64_t *b) {
@@ -796,7 +796,7 @@ static void lab_comba_sqr(uint64_t *r, const uint64_t *a, const uint64_t *b) {
         "stp x20, x23, [%[r], #48]\n"
         :
         : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "cc", "memory");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc", "memory");
 }
 
 static void lab_comba2_mul(uint64_t *r, const uint64_t *a, const uint64_t *b) {
@@ -1303,7 +1303,7 @@ static void lab_comba2_mul(uint64_t *r, const uint64_t *a, const uint64_t *b) {
         "stp x20, x21, [%[r], #48]\n"
         :
         : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "cc", "memory");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc", "memory");
 }
 
 static void lab_comba2_sqr(uint64_t *r, const uint64_t *a, const uint64_t *b) {
@@ -1750,7 +1750,7 @@ static void lab_comba2_sqr(uint64_t *r, const uint64_t *a, const uint64_t *b) {
         "stp x20, x21, [%[r], #48]\n"
         :
         : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "cc", "memory");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc", "memory");
 }
 
 static void lab_rows_mul(uint64_t *r, const uint64_t *a, const uint64_t *b) {
@@ -2092,7 +2092,258 @@ static void lab_rows_mul(uint64_t *r, const uint64_t *a, const uint64_t *b) {
         "stp x16, x17, [%[r], #48]\n"
         :
         : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "cc", "memory");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc", "memory");
+}
+
+static void lab_rows_sqr(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+    uint64_t t[42];
+    (void)b;
+    __asm__ __volatile__(
+        "ldp x12, x13, [%[a], #0]\n"
+        "ldp x14, x15, [%[a], #16]\n"
+        "ldp x16, x17, [%[a], #32]\n"
+        "ldp x19, x20, [%[a], #48]\n"
+        "mul x24, x12, x13\n"
+        "adds x4, x24, xzr\n"
+        "mul x24, x12, x14\n"
+        "adcs x5, x24, xzr\n"
+        "mul x24, x12, x15\n"
+        "adcs x6, x24, xzr\n"
+        "mul x24, x12, x16\n"
+        "adcs x7, x24, xzr\n"
+        "mul x24, x12, x17\n"
+        "adcs x8, x24, xzr\n"
+        "mul x24, x12, x19\n"
+        "adcs x9, x24, xzr\n"
+        "mul x24, x12, x20\n"
+        "adcs x10, x24, xzr\n"
+        "cset x11, cs\n"
+        "umulh x25, x12, x13\n"
+        "adds x5, x5, x25\n"
+        "umulh x25, x12, x14\n"
+        "adcs x6, x6, x25\n"
+        "umulh x25, x12, x15\n"
+        "adcs x7, x7, x25\n"
+        "umulh x25, x12, x16\n"
+        "adcs x8, x8, x25\n"
+        "umulh x25, x12, x17\n"
+        "adcs x9, x9, x25\n"
+        "umulh x25, x12, x19\n"
+        "adcs x10, x10, x25\n"
+        "umulh x25, x12, x20\n"
+        "adcs x11, x11, x25\n"
+        "cset x21, cs\n"
+        "mul x24, x13, x14\n"
+        "adds x6, x6, x24\n"
+        "mul x24, x13, x15\n"
+        "adcs x7, x7, x24\n"
+        "mul x24, x13, x16\n"
+        "adcs x8, x8, x24\n"
+        "mul x24, x13, x17\n"
+        "adcs x9, x9, x24\n"
+        "mul x24, x13, x19\n"
+        "adcs x10, x10, x24\n"
+        "mul x24, x13, x20\n"
+        "adcs x11, x11, x24\n"
+        "adc x21, x21, xzr\n"
+        "umulh x25, x13, x14\n"
+        "adds x7, x7, x25\n"
+        "umulh x25, x13, x15\n"
+        "adcs x8, x8, x25\n"
+        "umulh x25, x13, x16\n"
+        "adcs x9, x9, x25\n"
+        "umulh x25, x13, x17\n"
+        "adcs x10, x10, x25\n"
+        "umulh x25, x13, x19\n"
+        "adcs x11, x11, x25\n"
+        "umulh x25, x13, x20\n"
+        "adcs x21, x21, x25\n"
+        "cset x22, cs\n"
+        "mul x24, x14, x15\n"
+        "adds x8, x8, x24\n"
+        "mul x24, x14, x16\n"
+        "adcs x9, x9, x24\n"
+        "mul x24, x14, x17\n"
+        "adcs x10, x10, x24\n"
+        "mul x24, x14, x19\n"
+        "adcs x11, x11, x24\n"
+        "mul x24, x14, x20\n"
+        "adcs x21, x21, x24\n"
+        "adc x22, x22, xzr\n"
+        "umulh x25, x14, x15\n"
+        "adds x9, x9, x25\n"
+        "umulh x25, x14, x16\n"
+        "adcs x10, x10, x25\n"
+        "umulh x25, x14, x17\n"
+        "adcs x11, x11, x25\n"
+        "umulh x25, x14, x19\n"
+        "adcs x21, x21, x25\n"
+        "umulh x25, x14, x20\n"
+        "adcs x22, x22, x25\n"
+        "cset x23, cs\n"
+        "mul x24, x15, x16\n"
+        "adds x10, x10, x24\n"
+        "mul x24, x15, x17\n"
+        "adcs x11, x11, x24\n"
+        "mul x24, x15, x19\n"
+        "adcs x21, x21, x24\n"
+        "mul x24, x15, x20\n"
+        "adcs x22, x22, x24\n"
+        "adc x23, x23, xzr\n"
+        "umulh x25, x15, x16\n"
+        "adds x11, x11, x25\n"
+        "umulh x25, x15, x17\n"
+        "adcs x21, x21, x25\n"
+        "umulh x25, x15, x19\n"
+        "adcs x22, x22, x25\n"
+        "umulh x25, x15, x20\n"
+        "adcs x23, x23, x25\n"
+        "cset x26, cs\n"
+        "mul x24, x16, x17\n"
+        "adds x21, x21, x24\n"
+        "mul x24, x16, x19\n"
+        "adcs x22, x22, x24\n"
+        "mul x24, x16, x20\n"
+        "adcs x23, x23, x24\n"
+        "adc x26, x26, xzr\n"
+        "umulh x25, x16, x17\n"
+        "adds x22, x22, x25\n"
+        "umulh x25, x16, x19\n"
+        "adcs x23, x23, x25\n"
+        "umulh x25, x16, x20\n"
+        "adcs x26, x26, x25\n"
+        "cset x27, cs\n"
+        "mul x24, x17, x19\n"
+        "adds x23, x23, x24\n"
+        "mul x24, x17, x20\n"
+        "adcs x26, x26, x24\n"
+        "adc x27, x27, xzr\n"
+        "umulh x25, x17, x19\n"
+        "adds x26, x26, x25\n"
+        "umulh x25, x17, x20\n"
+        "adcs x27, x27, x25\n"
+        "cset x28, cs\n"
+        "mul x24, x19, x20\n"
+        "adds x27, x27, x24\n"
+        "adc x28, x28, xzr\n"
+        "umulh x25, x19, x20\n"
+        "adds x28, x28, x25\n"
+        "cset x30, cs\n"
+        "extr x30, x30, x28, #63\n"
+        "extr x28, x28, x27, #63\n"
+        "extr x27, x27, x26, #63\n"
+        "extr x26, x26, x23, #63\n"
+        "extr x23, x23, x22, #63\n"
+        "extr x22, x22, x21, #63\n"
+        "extr x21, x21, x11, #63\n"
+        "extr x11, x11, x10, #63\n"
+        "extr x10, x10, x9, #63\n"
+        "extr x9, x9, x8, #63\n"
+        "extr x8, x8, x7, #63\n"
+        "extr x7, x7, x6, #63\n"
+        "extr x6, x6, x5, #63\n"
+        "extr x5, x5, x4, #63\n"
+        "lsl x4, x4, #1\n"
+        "mul x24, x12, x12\n"
+        "umulh x25, x12, x12\n"
+        "str x24, [%[t], #0]\n"
+        "adds x4, x4, x25\n"
+        "mul x24, x13, x13\n"
+        "umulh x25, x13, x13\n"
+        "adcs x5, x5, x24\n"
+        "adcs x6, x6, x25\n"
+        "mul x24, x14, x14\n"
+        "umulh x25, x14, x14\n"
+        "adcs x7, x7, x24\n"
+        "adcs x8, x8, x25\n"
+        "mul x24, x15, x15\n"
+        "umulh x25, x15, x15\n"
+        "adcs x9, x9, x24\n"
+        "adcs x10, x10, x25\n"
+        "mul x24, x16, x16\n"
+        "umulh x25, x16, x16\n"
+        "adcs x11, x11, x24\n"
+        "adcs x21, x21, x25\n"
+        "mul x24, x17, x17\n"
+        "umulh x25, x17, x17\n"
+        "adcs x22, x22, x24\n"
+        "adcs x23, x23, x25\n"
+        "mul x24, x19, x19\n"
+        "umulh x25, x19, x19\n"
+        "adcs x26, x26, x24\n"
+        "adcs x27, x27, x25\n"
+        "mul x24, x20, x20\n"
+        "umulh x25, x20, x20\n"
+        "adcs x28, x28, x24\n"
+        "adcs x30, x30, x25\n"
+        "str x4, [%[t], #8]\n"
+        "str x5, [%[t], #16]\n"
+        "str x6, [%[t], #24]\n"
+        "str x7, [%[t], #32]\n"
+        "str x8, [%[t], #40]\n"
+        "str x9, [%[t], #48]\n"
+        "str x10, [%[t], #56]\n"
+        "movz x4, #0x52ca\n"
+        "movk x4, #0x7ec, lsl #16\n"
+        "mul x16, x11, x4\n"
+        "ldr x5, [%[t], #0]\n"
+        "adds x5, x5, x16\n"
+        "mul x16, x21, x4\n"
+        "ldr x6, [%[t], #8]\n"
+        "adcs x6, x6, x16\n"
+        "mul x16, x22, x4\n"
+        "ldr x7, [%[t], #16]\n"
+        "adcs x7, x7, x16\n"
+        "mul x16, x23, x4\n"
+        "ldr x8, [%[t], #24]\n"
+        "adcs x8, x8, x16\n"
+        "mul x16, x26, x4\n"
+        "ldr x9, [%[t], #32]\n"
+        "adcs x9, x9, x16\n"
+        "mul x16, x27, x4\n"
+        "ldr x10, [%[t], #40]\n"
+        "adcs x10, x10, x16\n"
+        "mul x16, x28, x4\n"
+        "ldr x12, [%[t], #48]\n"
+        "adcs x12, x12, x16\n"
+        "mul x16, x30, x4\n"
+        "ldr x13, [%[t], #56]\n"
+        "adcs x13, x13, x16\n"
+        "adc x14, xzr, xzr\n"
+        "umulh x17, x11, x4\n"
+        "adds x6, x6, x17\n"
+        "umulh x17, x21, x4\n"
+        "adcs x7, x7, x17\n"
+        "umulh x17, x22, x4\n"
+        "adcs x8, x8, x17\n"
+        "umulh x17, x23, x4\n"
+        "adcs x9, x9, x17\n"
+        "umulh x17, x26, x4\n"
+        "adcs x10, x10, x17\n"
+        "umulh x17, x27, x4\n"
+        "adcs x12, x12, x17\n"
+        "umulh x17, x28, x4\n"
+        "adcs x13, x13, x17\n"
+        "umulh x17, x30, x4\n"
+        "adc x14, x14, x17\n"
+        "mul x15, x14, x4\n"
+        "adds x5, x5, x15\n"
+        "adcs x6, x6, xzr\n"
+        "adcs x7, x7, xzr\n"
+        "adcs x8, x8, xzr\n"
+        "adcs x9, x9, xzr\n"
+        "adcs x10, x10, xzr\n"
+        "adcs x12, x12, xzr\n"
+        "adcs x13, x13, xzr\n"
+        "csel x15, x4, xzr, cs\n"
+        "add x5, x5, x15\n"
+        "stp x5, x6, [%[r], #0]\n"
+        "stp x7, x8, [%[r], #16]\n"
+        "stp x9, x10, [%[r], #32]\n"
+        "stp x12, x13, [%[r], #48]\n"
+        :
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc", "memory");
 }
 
 static void lab_kara_mul(uint64_t *r, const uint64_t *a, const uint64_t *b) {
@@ -2623,7 +2874,7 @@ static void lab_kara_mul(uint64_t *r, const uint64_t *a, const uint64_t *b) {
         "stp x20, x21, [%[r], #48]\n"
         :
         : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "cc", "memory");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc", "memory");
 }
 
 static void lab_kara_sqr(uint64_t *r, const uint64_t *a, const uint64_t *b) {
@@ -3083,7 +3334,7 @@ static void lab_kara_sqr(uint64_t *r, const uint64_t *a, const uint64_t *b) {
         "stp x20, x21, [%[r], #48]\n"
         :
         : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "cc", "memory");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc", "memory");
 }
 
 typedef void (*lab_fn)(uint64_t *, const uint64_t *, const uint64_t *);
@@ -3093,6 +3344,7 @@ static const struct { lab_fn fn; const char *name; int sqr; } lab_variants[] = {
     {lab_comba2_mul, "comba2 mul", 0},
     {lab_comba2_sqr, "comba2 sqr", 1},
     {lab_rows_mul, "rows mul", 0},
+    {lab_rows_sqr, "rows sqr", 1},
     {lab_kara_mul, "kara mul", 0},
     {lab_kara_sqr, "kara sqr", 1},
 };

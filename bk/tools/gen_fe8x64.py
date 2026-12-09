@@ -605,7 +605,7 @@ def sim_arm64(prog, mem, ptrs, k=None):
     """Runs prog. mem: dict name -> list of words; ptrs: operand -> name."""
     import re
     reg = {"xzr": 0}
-    c = 0
+    c = None  # flags are undefined on entry: reading them first is a bug
     def val(x):
         x = x.strip()
         if x == "%[k]":
@@ -652,11 +652,15 @@ def sim_arm64(prog, mem, ptrs, k=None):
         elif op == "umulh":
             reg[d] = val(args[1]) * val(args[2]) >> 64
         elif op in ("adds", "adcs", "adc", "add"):
+            if op in ("adcs", "adc"):
+                assert c is not None, "carry read before any flag write: " + ln
             s = val(args[1]) + val(args[2]) + (c if op in ("adcs", "adc") else 0)
             if op in ("adds", "adcs"):
                 c = s >> 64
             reg[d] = s & M64
         elif op in ("subs", "sbcs", "sub"):
+            if op == "sbcs":
+                assert c is not None, "carry read before any flag write: " + ln
             s = val(args[1]) - val(args[2]) - ((1 - c) if op == "sbcs" else 0)
             if op in ("subs", "sbcs"):
                 c = 1 if s >= 0 else 0

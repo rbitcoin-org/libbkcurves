@@ -28,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Lab
+        shell: bash
         env:
           CC: ${{ matrix.cc }}
           CFLAGS: -O2

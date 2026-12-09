@@ -1,9 +1,9 @@
 /* Micro-probes of one AArch64 core: each loop body is 16 instructions. */
 #define REP16(x) x x x x x x x x x x x x x x x x
-#define PROBE(name, setup, body, clob) \
+#define PROBE(name, setup, body, ...) \
     static void probe_##name(long n) { \
         __asm__ __volatile__(setup "1:\n" body "subs %[n], %[n], #1\n b.ne 1b\n" \
-            : [n] "+r"(n) : : clob, "cc", "memory"); \
+            : [n] "+r"(n) : : __VA_ARGS__, "cc", "memory"); \
     }
 #define R8 "x8","x9","x10","x11","x12","x13","x14","x15","x16","x17"
 #define SETUP "mov x8, #3\n mov x9, #5\n mov x10, #7\n mov x11, #9\n mov x12, #11\n mov x13, #13\n mov x14, #15\n mov x15, #17\n mov x16, #19\n mov x17, #21\n"

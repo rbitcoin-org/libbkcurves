@@ -57,8 +57,8 @@ def as_function(prog, name="kernel"):
         body.append("    " + ln)
     pro = ["    .text", "    .globl %s" % name, "%s:" % name,
            "    stp x19, x20, [sp, #-96]!", "    stp x21, x22, [sp, #16]", "    stp x23, x24, [sp, #32]",
-           "    stp x25, x26, [sp, #48]", "    stp x27, x28, [sp, #64]", "    sub sp, sp, #352", "    mov x3, sp"]
-    epi = ["    add sp, sp, #352", "    ldp x27, x28, [sp, #64]", "    ldp x25, x26, [sp, #48]",
+           "    stp x25, x26, [sp, #48]", "    stp x27, x28, [sp, #64]", "    str x30, [sp, #80]", "    sub sp, sp, #352", "    mov x3, sp"]
+    epi = ["    add sp, sp, #352", "    ldr x30, [sp, #80]", "    ldp x27, x28, [sp, #64]", "    ldp x25, x26, [sp, #48]",
            "    ldp x23, x24, [sp, #32]", "    ldp x21, x22, [sp, #16]", "    ldp x19, x20, [sp], #96", "    ret"]
     return "\n".join(pro + body + epi) + "\n"
 

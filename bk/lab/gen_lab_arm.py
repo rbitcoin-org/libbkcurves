@@ -20,7 +20,7 @@ N = 8
 TWO_C = g.TWO_C
 P = 2**511 - g.C
 M64 = (1 << 64) - 1
-WORK = ["x%d" % i for i in range(4, 18)] + ["x%d" % i for i in range(19, 29)]  # 24 regs
+WORK = ["x%d" % i for i in range(4, 18)] + ["x%d" % i for i in range(19, 29)] + ["x30"]  # 25 regs
 CLOBBER = ", ".join('"%s"' % r for r in WORK) + ', "cc", "memory"'
 
 
@@ -327,12 +327,124 @@ def v_kara_sqr():
     return L
 
 
+class Rows:
+    """Operand-scanning accumulator: words w[k] live in registers from a pool.
+    add_chain(start, vals) adds vals into w[start..] in one carry chain and
+    puts the carry into the next word (no overflow there: the caller's sum
+    is bounded, and the simulator checks all-ones inputs)."""
+
+    def __init__(self, L, pool):
+        self.L, self.pool, self.w = L, pool, {}
+
+    def add_chain(self, start, vals):
+        L, w = self.L, self.w
+        first = True
+        for n, v in enumerate(vals):
+            k = start + n
+            if k not in w:
+                w[k] = self.pool.get()
+                L.append("%s %s, %s, xzr" % ("adds" if first else "adcs", w[k], v))
+            else:
+                L.append("%s %s, %s, %s" % ("adds" if first else "adcs", w[k], w[k], v))
+                first = False
+            first = False
+        k = start + len(vals)
+        if first:
+            return
+        if k in w:
+            L.append("adc %s, %s, xzr" % (w[k], w[k]))
+        else:
+            w[k] = self.pool.get()
+            L.append("cset %s, cs" % w[k])
+
+    def retire(self, k, ptr="t"):
+        st(self.L, self.w[k], ptr, k)
+        self.pool.put(self.w.pop(k))
+
+
+def v_rows_sqr():
+    L = []
+    A = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
+    g.arm_load(L, A, "a")
+    pool = Pool(["x%d" % i for i in range(4, 12)] + ["x21", "x22", "x23", "x26", "x27", "x28", "x30"])
+    R = Rows(L, pool)
+    lo, hi = "x24", "x25"
+    # Cross products a_i a_j (i < j), row by row. Each value is computed
+    # just before the add that uses it; renaming makes lo/hi reuse free.
+    for i in range(N - 1):
+        js = list(range(i + 1, N))
+        # chain 1: lo words into w[i+j]
+        k0 = i + js[0]
+        first = True
+        for n, j in enumerate(js):
+            L.append("mul %s, %s, %s" % (lo, A[i], A[j]))
+            k = i + j
+            if k not in R.w:
+                R.w[k] = pool.get()
+                L.append(("adds %s, %s, xzr" if first else "adcs %s, %s, xzr") % (R.w[k], lo))
+            else:
+                L.append("%s %s, %s, %s" % ("adds" if first else "adcs", R.w[k], R.w[k], lo))
+            first = False
+        k = i + N
+        if k in R.w:
+            L.append("adc %s, %s, xzr" % (R.w[k], R.w[k]))
+        else:
+            R.w[k] = pool.get()
+            L.append("cset %s, cs" % R.w[k])
+        # chain 2: hi words into w[i+j+1]
+        first = True
+        for n, j in enumerate(js):
+            L.append("umulh %s, %s, %s" % (hi, A[i], A[j]))
+            k = i + j + 1
+            if k not in R.w:
+                R.w[k] = pool.get()
+                L.append(("adds %s, %s, xzr" if first else "adcs %s, %s, xzr") % (R.w[k], hi))
+            else:
+                L.append("%s %s, %s, %s" % ("adds" if first else "adcs", R.w[k], R.w[k], hi))
+            first = False
+        k = i + N + 1
+        if k <= 2 * N - 1:
+            if k in R.w:
+                L.append("adc %s, %s, xzr" % (R.w[k], R.w[k]))
+            else:
+                R.w[k] = pool.get()
+                L.append("cset %s, cs" % R.w[k])
+    # w[1..14] hold the cross sum (w[15] may hold 0). Double it with extr,
+    # from the top down, into w'[1..15]; then add the squares.
+    w = R.w
+    if 15 in w:
+        L.append("extr %s, %s, %s, #63" % (w[15], w[15], w[14]))
+    else:
+        w[15] = pool.get()
+        L.append("lsr %s, %s, #63" % (w[15], w[14]))
+    for k in range(14, 1, -1):
+        L.append("extr %s, %s, %s, #63" % (w[k], w[k], w[k - 1]))
+    L.append("lsl %s, %s, #1" % (w[1], w[1]))
+    # squares: a_i^2 -> (lo at 2i, hi at 2i+1), one chain over 16 words
+    for i in range(N):
+        L.append("mul %s, %s, %s" % (lo, A[i], A[i]))
+        L.append("umulh %s, %s, %s" % (hi, A[i], A[i]))
+        if i == 0:
+            st(L, lo, "t", 0)
+            L.append("adds %s, %s, %s" % (w[1], w[1], hi))
+        else:
+            L.append("adcs %s, %s, %s" % (w[2 * i], w[2 * i], lo))
+            L.append("adcs %s, %s, %s" % (w[2 * i + 1], w[2 * i + 1], hi))
+    for k in range(1, N):
+        st(L, w[k], "t", k)
+    H = [w[k] for k in range(N, 2 * N)]
+    pool2 = Pool([r for r in WORK if r not in H])
+    reduce_regs(L, H, "t", 0, pool2)
+    return L
+
+
 VARIANTS = [
     ("comba", "mul", v_comba_mul),
     ("comba", "sqr", v_comba_sqr),
     ("comba2", "mul", v_comba2_mul),
     ("comba2", "sqr", v_comba2_sqr),
     ("rows", "mul", v_rows_mul),
+    ("rows", "sqr", v_rows_sqr),
     ("kara", "mul", v_kara_mul),
     ("kara", "sqr", v_kara_sqr),
 ]
