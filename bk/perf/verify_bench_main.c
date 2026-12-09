@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
     printf("Schnorr verification, microseconds per signature (best of %d rounds x %d x 64 signatures)\n\n", rounds, iters);
     printf("%-22s %10s %10s %12s %8s %8s\n", "", "key parse", "verify", "parse+verify", "ratio", "weight");
     for (i = 0; i < ROWS; i++) {
-        double ratio = r[i].both_ns / r[0].both_ns;
+        double ratio;
         if (r[i].ok == -1) {
             printf("%-22s skipped: this CPU lacks BMI2/ADX\n", name[i]);
             continue;
@@ -57,6 +57,7 @@ int main(int argc, char **argv) {
             printf("%-22s skipped: not an x86-64 build\n", name[i]);
             continue;
         }
+        ratio = r[i].both_ns / r[0].both_ns;
         printf("%-22s %10.2f %10.2f %12.2f %8.2f %8.0f\n", name[i], r[i].parse_ns / 1e3, r[i].verify_ns / 1e3,
                r[i].both_ns / 1e3, ratio, 50.0 * ratio);
     }

@@ -72,7 +72,9 @@ bk511 8x64 asm              11.06      86.46        97.24     3.62      181
   - **8x64 asm**: x86-64 assembly using `mulx`/`adcx`/`adox`. It needs a CPU
     with BMI2 and ADX: Intel from Broadwell (2014) on, AMD from Zen (2017) on.
     The row says "skipped" on other CPUs, and it is not built on other
-    architectures.
+    architectures. If the assembly does not compile with your toolchain,
+    `bench.sh` builds the portable code only, and puts the compiler error at
+    the end of the results file.
 
 The table above was measured on an Intel Core Ultra 7 258V with gcc 15.3 at -O2.
 

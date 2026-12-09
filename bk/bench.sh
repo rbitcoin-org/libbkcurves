@@ -29,9 +29,19 @@ if command -v taskset >/dev/null 2>&1 && taskset -c 1 true 2>/dev/null; then pin
 
 make clean >/dev/null
 echo "building with $CC $CFLAGS ..."
-make all >/dev/null
+build="full"
+arch=""
+if ! make all >build.log 2>&1; then
+    # Most likely the x86-64 assembly: keep the error, then build without it.
+    echo "the full build failed; retrying without the x86-64 assembly ..."
+    build="portable only (the full build failed; its error is at the end)"
+    arch="ARCH=portable"
+    make clean >/dev/null
+    tail -20 build.log > build-error.log
+    make $arch all >/dev/null
+fi
 echo "running tests ..."
-make check >/dev/null
+make $arch check >/dev/null
 
 {
     echo "libbkcurves benchmark"
@@ -42,6 +52,7 @@ make check >/dev/null
     echo "compiler: $($CC --version 2>/dev/null | head -1)"
     echo "flags:    $CFLAGS"
     echo "pinned:   ${pin:-no}"
+    echo "build:    $build"
     echo "tests:    passed"
     echo
     $pin ./build/verify_bench
@@ -49,7 +60,13 @@ make check >/dev/null
     echo "Field operations, nanoseconds (microbenchmark)"
     echo
     $pin ./build/fe_bench
+    if [ -s build-error.log ]; then
+        echo
+        echo "Error from the full build:"
+        cat build-error.log
+    fi
 } > "$out"
+rm -f build.log build-error.log
 cat "$out"
 echo
 echo "Saved to bk/$out. Please send that file back."

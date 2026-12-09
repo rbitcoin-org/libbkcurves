@@ -1,0 +1,121 @@
+/***********************************************************************
+ * Distributed under the MIT software license, see the accompanying    *
+ * file COPYING or https://www.opensource.org/licenses/mit-license.php.*
+ ***********************************************************************/
+
+/* x86-64 only: the bk511 8x64 assembly against the portable C kernel, word
+ * for word, on inputs anywhere below 2^512 (not only below p). Limbs are drawn
+ * from {0, 1, 2^63, 2^64 - 1} as well as at random, to reach the carry paths
+ * that random values almost never hit. Also checks r aliasing an input. */
+
+#include <stdio.h>
+#include <string.h>
+
+#define BK_CURVE 511
+#define BK_FE_8X64
+#define BK_FE8_ASM
+#include "bk_curve.h"
+#include "field_impl.h"
+
+static uint64_t rng_state = 0x9e3779b97f4a7c15ULL;
+static uint64_t rnd(void) {
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 7;
+    rng_state ^= rng_state << 17;
+    return rng_state;
+}
+static uint64_t pick(void) {
+    static const uint64_t edge[4] = {0, 1, 0x8000000000000000ULL, ~(uint64_t)0};
+    uint64_t r = rnd();
+    return (r & 3) ? edge[r >> 62] : rnd();
+}
+
+/* The C versions, as field_8x64_impl.h uses them without BK_FE8_ASM. */
+static void c_mul(uint64_t *r, const uint64_t *a, const uint64_t *b) { uint64_t t[16]; bk_fe8_mul_wide_c(t, a, b); bk_fe8_reduce(r, t); }
+static void c_sqr(uint64_t *r, const uint64_t *a) { uint64_t t[16]; bk_fe8_sqr_wide_c(t, a); bk_fe8_reduce(r, t); }
+static void c_add(uint64_t *r, const uint64_t *a) {
+    uint128_t acc = 0;
+    int i;
+    for (i = 0; i < 8; i++) { acc += (uint128_t)r[i] + a[i]; r[i] = (uint64_t)acc; acc >>= 64; }
+    bk_fe8_fold(r, (uint64_t)acc);
+}
+static void c_mul_int(uint64_t *r, uint64_t k) {
+    uint128_t acc = 0;
+    int i;
+    for (i = 0; i < 8; i++) { acc += (uint128_t)r[i] * k; r[i] = (uint64_t)acc; acc >>= 64; }
+    bk_fe8_fold(r, (uint64_t)acc);
+}
+static void c_negate(uint64_t *r, const uint64_t *a) {
+    uint128_t acc = (uint128_t)~a[0] - (BK_FE8_2C - 1);
+    uint64_t borrow;
+    int i;
+    r[0] = (uint64_t)acc;
+    for (i = 1; i < 8; i++) { acc = (uint128_t)~a[i] - (uint64_t)((acc >> 64) & 1); r[i] = (uint64_t)acc; }
+    borrow = (uint64_t)(acc >> 64) & 1;
+    r[0] -= BK_FE8_2C & -borrow;
+}
+static void c_half(uint64_t *r) {
+    uint64_t mask = -(r[0] & 1), carry;
+    uint128_t acc = 0;
+    int i;
+    for (i = 0; i < 8; i++) { acc += (uint128_t)r[i] + (bk_fe_p[i] & mask); r[i] = (uint64_t)acc; acc >>= 64; }
+    carry = (uint64_t)acc;
+    for (i = 0; i < 7; i++) r[i] = (r[i] >> 1) | (r[i + 1] << 63);
+    r[7] = (r[7] >> 1) | (carry << 63);
+}
+
+int main(void) {
+    int i, j, failures = 0;
+    if (!bk_fe_cpu_supported()) {
+        printf("bk511 8x64 kernel: skipped (this CPU lacks BMI2/ADX)\n");
+        return 0;
+    }
+    for (i = 0; i < 200000; i++) {
+        uint64_t a[8], b[8], x[8], y[8];
+        uint64_t k = 1 + (rnd() % 32);
+        for (j = 0; j < 8; j++) {
+            a[j] = (i & 1) ? pick() : rnd();
+            b[j] = (i & 2) ? pick() : rnd();
+        }
+        if (i % 7 == 0) for (j = 0; j < 8; j++) a[j] = ~(uint64_t)0;
+        if (i % 11 == 0) for (j = 0; j < 8; j++) b[j] = ~(uint64_t)0;
+
+        c_mul(x, a, b);
+        memcpy(y, a, sizeof(y));
+        bk_fe8_mul_asm(y, y, b); /* r aliases a */
+        if (memcmp(x, y, sizeof(x))) failures++;
+        memcpy(y, b, sizeof(y));
+        bk_fe8_mul_asm(y, a, y); /* r aliases b */
+        if (memcmp(x, y, sizeof(x))) failures++;
+
+        c_sqr(x, a);
+        memcpy(y, a, sizeof(y));
+        bk_fe8_sqr_asm(y, y);
+        if (memcmp(x, y, sizeof(x))) failures++;
+
+        memcpy(x, a, sizeof(x)); c_add(x, b);
+        memcpy(y, a, sizeof(y)); bk_fe8_add_asm(y, b);
+        if (memcmp(x, y, sizeof(x))) failures++;
+        memcpy(y, a, sizeof(y)); bk_fe8_add_asm(y, y); /* a + a */
+        memcpy(x, a, sizeof(x)); c_add(x, a);
+        if (memcmp(x, y, sizeof(x))) failures++;
+
+        c_negate(x, a);
+        memcpy(y, a, sizeof(y)); bk_fe8_negate_asm(y, y);
+        if (memcmp(x, y, sizeof(x))) failures++;
+
+        memcpy(x, a, sizeof(x)); c_mul_int(x, k);
+        memcpy(y, a, sizeof(y)); bk_fe8_mul_int_asm(y, k);
+        if (memcmp(x, y, sizeof(x))) failures++;
+
+        memcpy(x, a, sizeof(x)); c_half(x);
+        memcpy(y, a, sizeof(y)); bk_fe8_half_asm(y);
+        if (memcmp(x, y, sizeof(x))) failures++;
+    }
+    if (failures) {
+        printf("bk511 8x64 kernel: %d asm/C mismatches\n", failures);
+        return 1;
+    }
+    printf("bk511 8x64 kernel: asm matches C\n");
+    return 0;
+}

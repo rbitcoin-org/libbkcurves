@@ -42,7 +42,8 @@ TESTS = $(B)/test_field_383 $(B)/test_field_511 $(B)/test_field_256 \
         $(B)/test_verify_511c8 $(B)/test_verify_511c8_verify
 ifdef X86_64
 TESTS += $(B)/test_field_511a8 $(B)/test_field_511a8_verify \
-         $(B)/test_verify_511a8 $(B)/test_verify_511a8_verify
+         $(B)/test_verify_511a8 $(B)/test_verify_511a8_verify \
+         $(B)/test_fe8_kernel
 endif
 
 all: $(TESTS) $(B)/verify_bench $(B)/fe_bench
@@ -110,6 +111,9 @@ $(B)/test_verify_511a8: src/test_verify.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(FE8ASM) -DBK_CURVE=511 $(BKINC) src/test_verify.c -o $@
 $(B)/test_verify_511a8_verify: src/test_verify.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(FE8ASM) -DVERIFY -DBK_CURVE=511 $(BKINC) src/test_verify.c -o $@
+
+$(B)/test_fe8_kernel: src/test_fe8_kernel.c $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(BKINC) src/test_fe8_kernel.c -o $@
 
 check: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
