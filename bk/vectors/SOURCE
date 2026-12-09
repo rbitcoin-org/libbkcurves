@@ -1,0 +1,3 @@
+test-vectors.csv and ../tools/reference.py are copied unchanged from
+https://github.com/rbitcoin-org/bips at commit cf7282140bf7513fd04e41827b79518f05127f63
+(rbtc/bk/test-vectors.csv and rbtc/bk/reference.py).
