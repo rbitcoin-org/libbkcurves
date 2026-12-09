@@ -19,6 +19,7 @@ All of it is constant time.
 """
 
 import os
+import random
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -542,8 +543,66 @@ def reduce_regs(L, H, low_ptr, low_off, pool):
     arm_fold_store(L, R, tmp, C2, top)
 
 
+def reduce_regs_madd(L, H, low_ptr, low_off, pool):
+    """reduce_regs with one carry chain instead of two.
 
-def arm_rows_mul():
+    Column j of H*2C is lo(H_j*2C) + hi(H_{j-1}*2C), formed without flags
+    by madd. It wraps only when the sum passes 2^64, and then the wrapped
+    s_j is below hi(H_{j-1}*2C) < 2C < 2^27, so s_j >> 27 == 0 flags every
+    wrap (and, rarely, a harmless non-wrap). Flagged columns branch to the
+    exact two-chain reduce_regs; H is still intact there."""
+    free0 = list(pool.free)
+    C2 = pool.get()
+    S = [pool.get() for _ in range(N)]
+    u, chk, top, ldr = pool.get(), pool.get(), pool.get(), pool.get()
+    L.extend(arm_const(C2, TWO_C))
+    L.append("mul %s, %s, %s" % (S[0], H[0], C2))
+    for j in range(1, N):
+        L.append("umulh %s, %s, %s" % (u, H[j - 1], C2))
+        L.append("madd %s, %s, %s, %s" % (S[j], H[j], C2, u))
+        L.append("lsr %s, %s, #27" % (chk, S[j]))
+        L.append("cbz %s, 9f" % chk)
+    L.append("umulh %s, %s, %s" % (top, H[N - 1], C2))
+    for j in range(N):
+        ld(L, ldr, low_ptr, low_off + j)
+        L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", S[j], S[j], ldr))
+    L.append("adc %s, %s, xzr" % (top, top))
+    L.append("mul %s, %s, %s" % (u, top, C2))
+    arm_fold_store(L, S, u, C2, top)
+    L.append("b 8f")
+    L.append("9:")
+    reduce_regs(L, H, low_ptr, low_off, Pool(free0))
+    L.append("8:")
+
+
+def check_reduce(variant, trials=400):
+    """Directed check of a reduce_regs-shaped routine: H words chosen so that
+    lo(H_j*2C) sits just below 2^64 and the madd columns wrap."""
+    rng = random.Random(7)
+    Hr = ["x%d" % i for i in (4, 5, 6, 7, 8, 9, 10, 11)]
+    pool = [r for r in WORK if r not in Hr]
+    prog = []
+    arm_load(prog, Hr, "h")
+    variant(prog, Hr, "t", 0, Pool(pool))
+    for t in range(trials):
+        h = [rng.getrandbits(64) for _ in range(N)]
+        if t % 2:
+            for j in range(1, N):
+                if rng.random() < 0.5:
+                    m = rng.randrange(1, TWO_C)
+                    h[j] = (m * 2**64 - 1) // TWO_C
+                    h[j - 1] = M64 - rng.getrandbits(8)
+        low = [rng.getrandbits(64) for _ in range(N)]
+        mem = {"h": list(h), "t": list(low), "r": [0] * N}
+        sim_arm64(prog, mem, {x: x for x in mem})
+        want = (sum(w << (64 * i) for i, w in enumerate(low)) + (sum(w << (64 * i) for i, w in enumerate(h)) << 512)) % (2**511 - C)
+        got = sum(w << (64 * i) for i, w in enumerate(mem["r"]))
+        assert got < 2**512 and (got - want) % (2**511 - C) == 0, (variant.__name__, t)
+    return prog
+
+
+
+def arm_rows_mul(reduce=None):
     L = []
     Y = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
     arm_load(L, Y, "b")
@@ -577,7 +636,7 @@ def arm_rows_mul():
         pool.put(w[i])
     H = [w[k] for k in range(N, 2 * N)]
     pool2 = Pool([r for r in WORK if r not in H])
-    reduce_regs(L, H, "t", 0, pool2)
+    (reduce or reduce_regs)(L, H, "t", 0, pool2)
     return L
 
 
@@ -627,7 +686,7 @@ def arm_rows_mul_hb(batch=4):
     return L
 
 
-def arm_rows_sqr():
+def arm_rows_sqr(reduce=None):
     L = []
     A = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
     arm_load(L, A, "a")
@@ -700,7 +759,7 @@ def arm_rows_sqr():
         st(L, w[k], "t", k)
     H = [w[k] for k in range(N, 2 * N)]
     pool2 = Pool([r for r in WORK if r not in H])
-    reduce_regs(L, H, "t", 0, pool2)
+    (reduce or reduce_regs)(L, H, "t", 0, pool2)
     return L
 
 
@@ -886,6 +945,14 @@ def sim_arm64(prog, mem, ptrs, k=None):
         if re.fullmatch(r"\d+:", ln):
             continue
         op, rest = ln.split(" ", 1)
+        if op in ("cbz", "cbnz"):
+            rr, tgt = [x.strip() for x in rest.split(",")]
+            if (reg[rr] == 0) == (op == "cbz"):
+                n, d = tgt[:-1], tgt[-1]
+                cands = labels[n]
+                pc = (min(i for i in cands if i >= pc) if d == "f" else max(i for i in cands if i < pc)) + 1
+                SIM_TAKEN[ln] = SIM_TAKEN.get(ln, 0) + 1
+            continue
         if op in ("b", "b.cs", "b.cc"):
             take = op == "b" or (op == "b.cs") == bool(c if c is not None else _undef(ln))
             if take:
@@ -925,6 +992,8 @@ def sim_arm64(prog, mem, ptrs, k=None):
             reg[d] = -val(args[1]) & M64
         elif op == "mul":
             reg[d] = val(args[1]) * val(args[2]) & M64
+        elif op == "madd":
+            reg[args[0]] = (val(args[1]) * val(args[2]) + val(args[3])) & M64
         elif op == "umulh":
             reg[d] = val(args[1]) * val(args[2]) >> 64
         elif op in ("adds", "adcs", "adc", "add"):
