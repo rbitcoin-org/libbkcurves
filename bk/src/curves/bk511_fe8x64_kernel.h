@@ -1066,8 +1066,6 @@ SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {
 
 #elif defined(__aarch64__)
 
-struct bk_fe8_w { uint64_t w[8]; };
-
 SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
     uint64_t t[8];
     __asm__(
@@ -1404,8 +1402,8 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "stp x12, x13, [%[r], #16]\n"
         "stp x14, x15, [%[r], #32]\n"
         "stp x16, x17, [%[r], #48]\n"
-        : "=m"(*(struct bk_fe8_w *)r), "=m"(*(struct bk_fe8_w *)t)
-        : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t), "m"(*(const struct bk_fe8_w *)a), "m"(*(const struct bk_fe8_w *)b)
+        : "=m"(*(uint64_t (*)[8])r), "=m"(*(uint64_t (*)[8])t)
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t), "m"(*(const uint64_t (*)[8])a), "m"(*(const uint64_t (*)[8])b)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc");
 }
 
@@ -1654,8 +1652,8 @@ SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
         "stp x7, x8, [%[r], #16]\n"
         "stp x9, x10, [%[r], #32]\n"
         "stp x12, x13, [%[r], #48]\n"
-        : "=m"(*(struct bk_fe8_w *)r), "=m"(*(struct bk_fe8_w *)t)
-        : [r] "r"(r), [a] "r"(a), [t] "r"(t), "m"(*(const struct bk_fe8_w *)a)
+        : "=m"(*(uint64_t (*)[8])r), "=m"(*(uint64_t (*)[8])t)
+        : [r] "r"(r), [a] "r"(a), [t] "r"(t), "m"(*(const uint64_t (*)[8])a)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc");
 }
 
@@ -1694,8 +1692,8 @@ SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
         "stp x6, x7, [%[r], #16]\n"
         "stp x8, x9, [%[r], #32]\n"
         "stp x10, x11, [%[r], #48]\n"
-        : "+m"(*(struct bk_fe8_w *)r)
-        : [r] "r"(r), [a] "r"(a), "m"(*(const struct bk_fe8_w *)a)
+        : "+m"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "cc");
 }
 
@@ -1730,8 +1728,8 @@ SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {
         "stp x6, x7, [%[r], #16]\n"
         "stp x8, x9, [%[r], #32]\n"
         "stp x10, x11, [%[r], #48]\n"
-        : "=m"(*(struct bk_fe8_w *)r)
-        : [r] "r"(r), [a] "r"(a), "m"(*(const struct bk_fe8_w *)a)
+        : "=m"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "cc");
 }
 
@@ -1782,7 +1780,7 @@ SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
         "stp x6, x7, [%[r], #16]\n"
         "stp x8, x9, [%[r], #32]\n"
         "stp x10, x11, [%[r], #48]\n"
-        : "+m"(*(struct bk_fe8_w *)r)
+        : "+m"(*(uint64_t (*)[8])r)
         : [r] "r"(r), [k] "r"(k)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "cc");
 }
@@ -1821,7 +1819,7 @@ SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {
         "stp x6, x7, [%[r], #16]\n"
         "stp x8, x9, [%[r], #32]\n"
         "stp x10, x11, [%[r], #48]\n"
-        : "+m"(*(struct bk_fe8_w *)r)
+        : "+m"(*(uint64_t (*)[8])r)
         : [r] "r"(r)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "cc");
 }

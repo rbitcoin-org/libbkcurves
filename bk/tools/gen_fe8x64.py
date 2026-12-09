@@ -752,8 +752,12 @@ def arm_half():
 # the compiler may keep other values in registers and overlap neighbouring
 # field operations. Every kernel reads all of its inputs before it stores r,
 # so r may alias an input.
-W8 = "(struct bk_fe8_w *)"
-CW8 = "(const struct bk_fe8_w *)"
+# uint64_t[8], not a struct: an array of uint64_t aliases every uint64_t
+# access, so type-based alias analysis cannot separate the asm's memory
+# effect from the field code's reads (a struct type here miscompiled
+# under GCC and clang on Linux).
+W8 = "(uint64_t (*)[8])"
+CW8 = "(const uint64_t (*)[8])"
 ARM_KERNELS = [
     ("bk_fe8_mul_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_rows_mul,
      '[r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)',
@@ -772,8 +776,6 @@ ARM_KERNELS = [
 
 
 def emit_arm64(o):
-    o.append("struct bk_fe8_w { uint64_t w[8]; };")
-    o.append("")
     for name, args, fn, operands, mem_out, mem_in, needs_t in ARM_KERNELS:
         o.append("SECP256K1_INLINE static void %s(%s) {" % (name, args))
         if needs_t:
