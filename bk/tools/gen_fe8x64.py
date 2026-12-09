@@ -487,6 +487,183 @@ def arm_sqr():
     return L
 
 
+# --- AArch64 mul and sqr: operand scanning (rows) -----------------------------
+#
+# Measured on Neoverse-N2/V3 and Apple M1 (bk/lab), rows beat product
+# scanning by 25-45%: each product costs 2 multiplies and about 2.2 flag
+# operations instead of 3, and a row's 16 multiplies are independent.
+
+ARM_WORK = ["x%d" % i for i in range(4, 18)] + ["x%d" % i for i in range(19, 29)] + ["x30"]
+ARM_ROWS_CLOBBER = ", ".join('"%s"' % r for r in ARM_WORK) + ', "cc", "memory"'
+WORK = ARM_WORK
+
+
+class Pool:
+    def __init__(self, regs):
+        self.free = list(regs)
+
+    def get(self):
+        return self.free.pop(0)
+
+    def put(self, r):
+        assert r not in self.free
+        self.free.append(r)
+
+
+
+def ld(L, reg, ptr, i):
+    L.append("ldr %s, [%%[%s], #%d]" % (reg, ptr, 8 * i))
+
+
+def st(L, reg, ptr, i):
+    L.append("str %s, [%%[%s], #%d]" % (reg, ptr, 8 * i))
+
+
+def reduce_regs(L, H, low_ptr, low_off, pool):
+    """Words 0..7 at [low_ptr + low_off], words 8..15 in registers H; r =
+    the 512-bit fold. Same arithmetic as gen_fe8x64.arm_reduce."""
+    C2 = pool.get()
+    R = [pool.get() for _ in range(N)]
+    top, tmp, lo, hi = pool.get(), pool.get(), pool.get(), pool.get()
+    L.extend(arm_const(C2, TWO_C))
+    for j in range(N):
+        L.append("mul %s, %s, %s" % (lo, H[j], C2))
+        ld(L, R[j], low_ptr, low_off + j)
+        L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j], R[j], lo))
+    L.append("adc %s, xzr, xzr" % top)
+    for j in range(N):
+        L.append("umulh %s, %s, %s" % (hi, H[j], C2))
+        if j < N - 1:
+            L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j + 1], R[j + 1], hi))
+        else:
+            L.append("adc %s, %s, %s" % (top, top, hi))
+    L.append("mul %s, %s, %s" % (tmp, top, C2))
+    L.append("adds %s, %s, %s" % (R[0], R[0], tmp))
+    for j in range(1, N):
+        L.append("adcs %s, %s, xzr" % (R[j], R[j]))
+    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
+    L.append("add %s, %s, %s" % (R[0], R[0], tmp))
+    for j in range(0, N, 2):
+        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+
+
+
+def arm_rows_mul():
+    L = []
+    Y = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
+    arm_load(L, Y, "b")
+    pool = Pool(["x%d" % i for i in range(4, 12)] + ["x21", "x22", "x23", "x26", "x27", "x28"])
+    tmp = "x24"
+    w = {}
+    for i in range(N):
+        ai = pool.get()
+        ld(L, ai, "a", i)
+        if i == 0:
+            for j in range(N):
+                w[j] = pool.get()
+                L.append("mul %s, %s, %s" % (w[j], ai, Y[j]))
+        else:
+            for j in range(N):
+                L.append("mul %s, %s, %s" % (tmp, ai, Y[j]))
+                L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", w[i + j], w[i + j], tmp))
+            w[i + N] = pool.get()
+            L.append("cset %s, cs" % w[i + N])
+        for j in range(N - 1):
+            L.append("umulh %s, %s, %s" % (tmp, ai, Y[j]))
+            L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", w[i + 1 + j], w[i + 1 + j], tmp))
+        L.append("umulh %s, %s, %s" % (tmp, ai, Y[N - 1]))
+        if i == 0:
+            w[N] = pool.get()
+            L.append("adc %s, %s, xzr" % (w[N], tmp))
+        else:
+            L.append("adc %s, %s, %s" % (w[i + N], w[i + N], tmp))
+        pool.put(ai)
+        st(L, w[i], "t", i)
+        pool.put(w[i])
+    H = [w[k] for k in range(N, 2 * N)]
+    pool2 = Pool([r for r in WORK if r not in H])
+    reduce_regs(L, H, "t", 0, pool2)
+    return L
+
+
+
+def arm_rows_sqr():
+    L = []
+    A = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
+    arm_load(L, A, "a")
+    pool = Pool(["x%d" % i for i in range(4, 12)] + ["x21", "x22", "x23", "x26", "x27", "x28", "x30"])
+    R = type("Rows", (), {})()
+    R.w = {}
+    lo, hi = "x24", "x25"
+    # Cross products a_i a_j (i < j), row by row. Each value is computed
+    # just before the add that uses it; renaming makes lo/hi reuse free.
+    for i in range(N - 1):
+        js = list(range(i + 1, N))
+        # chain 1: lo words into w[i+j]
+        k0 = i + js[0]
+        first = True
+        for n, j in enumerate(js):
+            L.append("mul %s, %s, %s" % (lo, A[i], A[j]))
+            k = i + j
+            if k not in R.w:
+                R.w[k] = pool.get()
+                L.append(("adds %s, %s, xzr" if first else "adcs %s, %s, xzr") % (R.w[k], lo))
+            else:
+                L.append("%s %s, %s, %s" % ("adds" if first else "adcs", R.w[k], R.w[k], lo))
+            first = False
+        k = i + N
+        if k in R.w:
+            L.append("adc %s, %s, xzr" % (R.w[k], R.w[k]))
+        else:
+            R.w[k] = pool.get()
+            L.append("cset %s, cs" % R.w[k])
+        # chain 2: hi words into w[i+j+1]
+        first = True
+        for n, j in enumerate(js):
+            L.append("umulh %s, %s, %s" % (hi, A[i], A[j]))
+            k = i + j + 1
+            if k not in R.w:
+                R.w[k] = pool.get()
+                L.append(("adds %s, %s, xzr" if first else "adcs %s, %s, xzr") % (R.w[k], hi))
+            else:
+                L.append("%s %s, %s, %s" % ("adds" if first else "adcs", R.w[k], R.w[k], hi))
+            first = False
+        k = i + N + 1
+        if k <= 2 * N - 1:
+            if k in R.w:
+                L.append("adc %s, %s, xzr" % (R.w[k], R.w[k]))
+            else:
+                R.w[k] = pool.get()
+                L.append("cset %s, cs" % R.w[k])
+    # w[1..14] hold the cross sum (w[15] may hold 0). Double it with extr,
+    # from the top down, into w'[1..15]; then add the squares.
+    w = R.w
+    if 15 in w:
+        L.append("extr %s, %s, %s, #63" % (w[15], w[15], w[14]))
+    else:
+        w[15] = pool.get()
+        L.append("lsr %s, %s, #63" % (w[15], w[14]))
+    for k in range(14, 1, -1):
+        L.append("extr %s, %s, %s, #63" % (w[k], w[k], w[k - 1]))
+    L.append("lsl %s, %s, #1" % (w[1], w[1]))
+    # squares: a_i^2 -> (lo at 2i, hi at 2i+1), one chain over 16 words
+    for i in range(N):
+        L.append("mul %s, %s, %s" % (lo, A[i], A[i]))
+        L.append("umulh %s, %s, %s" % (hi, A[i], A[i]))
+        if i == 0:
+            st(L, lo, "t", 0)
+            L.append("adds %s, %s, %s" % (w[1], w[1], hi))
+        else:
+            L.append("adcs %s, %s, %s" % (w[2 * i], w[2 * i], lo))
+            L.append("adcs %s, %s, %s" % (w[2 * i + 1], w[2 * i + 1], hi))
+    for k in range(1, N):
+        st(L, w[k], "t", k)
+    H = [w[k] for k in range(N, 2 * N)]
+    pool2 = Pool([r for r in WORK if r not in H])
+    reduce_regs(L, H, "t", 0, pool2)
+    return L
+
+
 def arm_add():
     L, R, X = [], A_REGS, B_REGS
     C2, tmp = "x21", "x22"
@@ -570,9 +747,9 @@ def arm_half():
 
 
 ARM_KERNELS = [
-    ("bk_fe8_mul_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_mul,
+    ("bk_fe8_mul_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_rows_mul,
      '[r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)', True),
-    ("bk_fe8_sqr_asm", "uint64_t *r, const uint64_t *a", arm_sqr,
+    ("bk_fe8_sqr_asm", "uint64_t *r, const uint64_t *a", arm_rows_sqr,
      '[r] "r"(r), [a] "r"(a), [t] "r"(t)', True),
     ("bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", arm_add, '[r] "r"(r), [a] "r"(a)', False),
     ("bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", arm_negate, '[r] "r"(r), [a] "r"(a)', False),
@@ -591,7 +768,7 @@ def emit_arm64(o):
             o.append('        "%s\\n"' % ln)
         o.append("        :")
         o.append("        : %s" % operands)
-        o.append("        : %s);" % ARM_CLOBBER)
+        o.append("        : %s);" % (ARM_ROWS_CLOBBER if needs_t else ARM_CLOBBER))
         o.append("}")
         o.append("")
 

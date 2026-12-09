@@ -38,6 +38,11 @@ PROBE(cmp_cinc, SETUP, REP16("add x10, x10, x16\n cmp x10, x16\n cinc x11, x11, 
 PROBE(umaddl_tp, SETUP, REP16("umaddl x10, w8, w9, x10\n umaddl x11, w8, w9, x11\n umaddl x12, w8, w9, x12\n umaddl x13, w8, w9, x13\n"), R8)
 PROBE(madd_tp, SETUP, REP16("madd x10, x8, x9, x10\n madd x11, x8, x9, x11\n madd x12, x8, x9, x12\n madd x13, x8, x9, x13\n"), R8)
 
+PROBE(u_adds_adc, SETUP, REP16("mul x16, x8, x9\n umulh x17, x8, x9\n adds x10, x10, x16\n adc x11, x11, x17\n"), R8)
+PROBE(u_2adds_2adc, SETUP, REP16("mul x16, x8, x9\n umulh x17, x8, x9\n adds x10, x10, x16\n adc x11, x11, xzr\n adds x12, x12, x17\n adc x13, x13, xzr\n"), R8)
+PROBE(u_adds_adc_2acc, SETUP, REP16("mul x16, x8, x9\n umulh x17, x8, x9\n adds x10, x10, x16\n adc x11, x11, x17\n mul x14, x8, x9\n umulh x15, x8, x9\n adds x12, x12, x14\n adc x13, x13, x15\n"), R8)
+PROBE(adds_adc_pairs, SETUP, REP16("adds x10, x10, x8\n adc x11, x11, x9\n adds x12, x12, x8\n adc x13, x13, x9\n"), R8)
+
 static const struct { void (*fn)(long); const char *name; int per_iter; } probes[] = {
     {probe_add_lat, "add latency (chain)", 16},
     {probe_add_tp, "add throughput", 64},
@@ -65,4 +70,8 @@ static const struct { void (*fn)(long); const char *name; int per_iter; } probes
     {probe_cmp_cinc, "add,cmp,cinc carry, per triple", 32},
     {probe_umaddl_tp, "umaddl 32x32+64 accumulate, per insn", 64},
     {probe_madd_tp, "madd 64-bit accumulate, per insn", 64},
+    {probe_u_adds_adc, "unit 9x57-style: mul,umulh,adds,adc", 16},
+    {probe_u_2adds_2adc, "unit: mul,umulh,adds,adc,adds,adc", 16},
+    {probe_u_adds_adc_2acc, "9x57-style, 2 accumulators, per unit", 32},
+    {probe_adds_adc_pairs, "adds,adc pairs alone, per pair", 32},
 };

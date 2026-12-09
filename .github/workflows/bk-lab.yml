@@ -42,3 +42,33 @@ jobs:
         with:
           name: lab-${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.n }}
           path: lab-out.txt
+
+  bench:
+    name: bench ${{ matrix.os }} ${{ matrix.cc }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, cc: gcc }
+          - { os: ubuntu-24.04-arm, cc: clang }
+          - { os: macos-26, cc: clang }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bench (tests first)
+        working-directory: bk
+        env:
+          CC: ${{ matrix.cc }}
+          BENCH_OUT_NAME: bench-out.txt
+        run: ./bench.sh
+      - name: Summary
+        if: always()
+        working-directory: bk
+        run: |
+          [ -f bench-out.txt ] && { echo '```'; cat bench-out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ matrix.os }}-${{ matrix.cc }}
+          path: bk/bench-out.txt
