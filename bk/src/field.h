@@ -212,7 +212,7 @@ static void secp256k1_fe_negate_unchecked(secp256k1_fe *r, const secp256k1_fe *a
  * b's magnitude must not exceed m, an integer constant expression in [0,31], and
  * a's magnitude plus m+1 must not exceed 32. Performs {r = a - b}; r may alias a or b.
  * On output, r will not be normalized, and will have magnitude a's magnitude + m + 1,
- * as negating b and adding a would give.
+ * as negating b and adding a would give. One pass, where negate and add are two.
  */
 #define secp256k1_fe_sub(r, a, b, m) ASSERT_INT_CONST_AND_DO(m, secp256k1_fe_sub_unchecked(r, a, b, m))
 

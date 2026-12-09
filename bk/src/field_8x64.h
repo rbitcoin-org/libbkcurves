@@ -25,10 +25,6 @@ typedef struct {
     SECP256K1_FE_VERIFY_FIELDS
 } secp256k1_fe;
 
-/* This backend subtracts directly (secp256k1_fe_sub), instead of negating
- * and adding: each of those carries and folds through all eight words. */
-#define SECP256K1_FE_IMPL_HAS_SUB 1
-
 typedef struct {
     uint64_t n[8];
 } secp256k1_fe_storage;

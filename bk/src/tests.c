@@ -132,6 +132,28 @@ static void test_field(void) {
         CHECK_T(fe_is(&r, td_fe_sqrt[i]), "sqrt value", i);
         CHECK_T(secp256k1_fe_is_square_var(&a) == td_fe_is_square[i], "is_square_var", i);
 
+        /* sub agrees with negate and add, in both orders and aliased. */
+        {
+            secp256k1_fe u, v;
+            unsigned char x1[BK_FE_BYTES], x2[BK_FE_BYTES];
+            secp256k1_fe_negate(&u, &b, 1);
+            secp256k1_fe_add(&u, &a);
+            secp256k1_fe_sub(&v, &a, &b, 1);
+            secp256k1_fe_normalize(&u);
+            secp256k1_fe_normalize(&v);
+            secp256k1_fe_get_bytes(x1, &u);
+            secp256k1_fe_get_bytes(x2, &v);
+            CHECK_T(memcmp(x1, x2, BK_FE_BYTES) == 0, "sub a - b", i);
+            v = b;
+            secp256k1_fe_sub(&v, &a, &v, 1);
+            secp256k1_fe_normalize(&v);
+            secp256k1_fe_get_bytes(x2, &v);
+            CHECK_T(memcmp(x1, x2, BK_FE_BYTES) == 0, "sub a - b, r aliases b", i);
+            v = a;
+            secp256k1_fe_sub(&v, &v, &a, 1);
+            CHECK_T(secp256k1_fe_normalizes_to_zero(&v), "sub a - a", i);
+        }
+
         /* normalizes_to_zero on a + (-a), at magnitude 2. */
         secp256k1_fe_negate(&t, &a, 1);
         secp256k1_fe_add(&t, &a);
@@ -183,6 +205,22 @@ static void test_field(void) {
         secp256k1_fe_get_bounds(&a, 31);
         secp256k1_fe_negate(&r, &a, 31);
         CHECK_T(fe_is(&r, td_fe_bounds[3]), "negate bounds(31)", 3);
+        /* sub at its magnitude bound: 0 - bounds(30), against negate and
+         * add. A small a leaves no slack to hide a short multiple of p. */
+        {
+            secp256k1_fe u, v, w;
+            unsigned char x1[BK_FE_BYTES], x2[BK_FE_BYTES];
+            secp256k1_fe_set_int(&u, 0);
+            secp256k1_fe_get_bounds(&w, 30);
+            secp256k1_fe_sub(&v, &u, &w, 30);
+            secp256k1_fe_negate(&w, &w, 30);
+            secp256k1_fe_add(&w, &u);
+            secp256k1_fe_normalize(&v);
+            secp256k1_fe_normalize(&w);
+            secp256k1_fe_get_bytes(x1, &v);
+            secp256k1_fe_get_bytes(x2, &w);
+            CHECK_T(memcmp(x1, x2, BK_FE_BYTES) == 0, "sub 0 - bounds(30)", 0);
+        }
         secp256k1_fe_get_bounds(&r, 31);
         secp256k1_fe_half(&r);
         CHECK_T(fe_is(&r, td_fe_bounds[4]), "half bounds(31)", 4);

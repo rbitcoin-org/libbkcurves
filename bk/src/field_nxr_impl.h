@@ -217,6 +217,12 @@ SECP256K1_INLINE static void secp256k1_fe_impl_negate_unchecked(secp256k1_fe *r,
     for (i = 0; i < BK_FE_N; i++) r->n[i] = 2 * (uint64_t)(m + 1) * bk_fe_p[i] - a->n[i];
 }
 
+/* a - b as a + (-b), in one pass: see negate. */
+SECP256K1_INLINE static void secp256k1_fe_impl_sub(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m) {
+    int i;
+    for (i = 0; i < BK_FE_N; i++) r->n[i] = a->n[i] + (2 * (uint64_t)(m + 1) * bk_fe_p[i] - b->n[i]);
+}
+
 SECP256K1_INLINE static void secp256k1_fe_impl_mul_int_unchecked(secp256k1_fe *r, int a) {
     int i;
     for (i = 0; i < BK_FE_N; i++) r->n[i] *= a;
