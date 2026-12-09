@@ -19,6 +19,7 @@ All of it is constant time.
 """
 
 import os
+import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "src", "curves", "bk511_fe8x64_kernel.h")
@@ -396,26 +397,6 @@ def arm_const(reg, v):
     return out
 
 
-def arm_columns(L, pairs_of, out_word):
-    """Product scanning: pairs_of(k) gives [(x, y, times)] for column k, and
-    out_word(k, reg) places the finished column word."""
-    acc = list(ACC0)
-    for r in acc:
-        L.append("mov %s, xzr" % r)
-    for k in range(2 * N - 1):
-        for x, y, times in pairs_of(k):
-            L.append("mul %s, %s, %s" % (LO_R, x, y))
-            L.append("umulh %s, %s, %s" % (HI_R, x, y))
-            for _ in range(times):
-                L.append("adds %s, %s, %s" % (acc[0], acc[0], LO_R))
-                L.append("adcs %s, %s, %s" % (acc[1], acc[1], HI_R))
-                L.append("adc %s, %s, xzr" % (acc[2], acc[2]))
-        out_word(k, acc[0])
-        acc = acc[1:] + acc[:1]
-        L.append("mov %s, xzr" % acc[2])
-    out_word(2 * N - 1, acc[0])
-
-
 def arm_reduce(L, H):
     """Words 0..7 at [t], words 8..15 in registers H[0..7]; result to [r]."""
     C2 = B_REGS[0]
@@ -449,60 +430,217 @@ def arm_load(L, regs, ptr):
         L.append("ldp %s, %s, [%%[%s], #%d]" % (regs[j], regs[j + 1], ptr, 8 * j))
 
 
-def arm_mul():
-    L = []
-    arm_load(L, A_REGS, "a")
-    arm_load(L, B_REGS, "b")
-    def pairs(k):
-        return [(A_REGS[i], B_REGS[k - i], 1) for i in range(max(0, k - N + 1), min(k, N - 1) + 1)]
-    def out(k, reg):
-        if k < N:
-            L.append("str %s, [%%[t], #%d]" % (reg, 8 * k))
-        else:  # a[k-8] is no longer needed by any later column
-            L.append("mov %s, %s" % (A_REGS[k - N], reg))
-    arm_columns(L, pairs, out)
-    arm_reduce(L, A_REGS)
-    return L
+ARM_WORK = ["x%d" % i for i in range(4, 18)] + ["x%d" % i for i in range(19, 29)] + ["x30"]
+ARM_ROWS_CLOBBER = ", ".join('"%s"' % r for r in ARM_WORK) + ', "cc", "memory"'
+WORK = ARM_WORK
 
 
-def arm_sqr():
-    L = []
-    arm_load(L, A_REGS, "a")
-    def pairs(k):
-        out = []
-        for i in range(max(0, k - N + 1), min(k, N - 1) + 1):
-            j = k - i
-            if i < j:
-                out.append((A_REGS[i], A_REGS[j], 2))
-            elif i == j:
-                out.append((A_REGS[i], A_REGS[i], 1))
-        return out
-    def out(k, reg):
-        if k < N:
-            L.append("str %s, [%%[t], #%d]" % (reg, 8 * k))
-        else:
-            L.append("mov %s, %s" % (A_REGS[k - N], reg))
-    arm_columns(L, pairs, out)
-    arm_reduce(L, A_REGS)
-    return L
+class Pool:
+    def __init__(self, regs):
+        self.free = list(regs)
+
+    def get(self):
+        return self.free.pop(0)
+
+    def put(self, r):
+        assert r not in self.free
+        self.free.append(r)
 
 
-def arm_add():
-    L, R, X = [], A_REGS, B_REGS
-    C2, tmp = "x21", "x22"
-    arm_load(L, R, "r")
-    arm_load(L, X, "a")
+def ld(L, reg, ptr, i):
+    L.append("ldr %s, [%%[%s], #%d]" % (reg, ptr, 8 * i))
+
+
+def st(L, reg, ptr, i):
+    L.append("str %s, [%%[%s], #%d]" % (reg, ptr, 8 * i))
+
+
+def reduce_regs(L, H, low_ptr, low_off, pool):
+    """Words 0..7 at [low_ptr + low_off], words 8..15 in registers H; r =
+    the 512-bit fold. Same arithmetic as gen_fe8x64.arm_reduce."""
+    C2 = pool.get()
+    R = [pool.get() for _ in range(N)]
+    top, tmp, lo, hi = pool.get(), pool.get(), pool.get(), pool.get()
     L.extend(arm_const(C2, TWO_C))
     for j in range(N):
-        L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j], R[j], X[j]))
-    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
-    L.append("adds %s, %s, %s" % (R[0], R[0], tmp))
+        L.append("mul %s, %s, %s" % (lo, H[j], C2))
+        ld(L, R[j], low_ptr, low_off + j)
+        L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j], R[j], lo))
+    L.append("adc %s, xzr, xzr" % top)
+    for j in range(N):
+        L.append("umulh %s, %s, %s" % (hi, H[j], C2))
+        if j < N - 1:
+            L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j + 1], R[j + 1], hi))
+        else:
+            L.append("adc %s, %s, %s" % (top, top, hi))
+    L.append("mul %s, %s, %s" % (tmp, top, C2))
+    arm_fold_store(L, R, tmp, C2, top)
+
+
+def arm_rows_mul():
+    L = []
+    Y = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
+    arm_load(L, Y, "b")
+    pool = Pool(["x%d" % i for i in range(4, 12)] + ["x21", "x22", "x23", "x26", "x27", "x28"])
+    tmp = "x24"
+    w = {}
+    for i in range(N):
+        ai = pool.get()
+        ld(L, ai, "a", i)
+        if i == 0:
+            for j in range(N):
+                w[j] = pool.get()
+                L.append("mul %s, %s, %s" % (w[j], ai, Y[j]))
+        else:
+            for j in range(N):
+                L.append("mul %s, %s, %s" % (tmp, ai, Y[j]))
+                L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", w[i + j], w[i + j], tmp))
+            w[i + N] = pool.get()
+            L.append("cset %s, cs" % w[i + N])
+        for j in range(N - 1):
+            L.append("umulh %s, %s, %s" % (tmp, ai, Y[j]))
+            L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", w[i + 1 + j], w[i + 1 + j], tmp))
+        L.append("umulh %s, %s, %s" % (tmp, ai, Y[N - 1]))
+        if i == 0:
+            w[N] = pool.get()
+            L.append("adc %s, %s, xzr" % (w[N], tmp))
+        else:
+            L.append("adc %s, %s, %s" % (w[i + N], w[i + N], tmp))
+        pool.put(ai)
+        st(L, w[i], "t", i)
+        pool.put(w[i])
+    H = [w[k] for k in range(N, 2 * N)]
+    pool2 = Pool([r for r in WORK if r not in H])
+    reduce_regs(L, H, "t", 0, pool2)
+    return L
+
+
+def arm_rows_sqr():
+    L = []
+    A = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
+    arm_load(L, A, "a")
+    pool = Pool(["x%d" % i for i in range(4, 12)] + ["x21", "x22", "x23", "x26", "x27", "x28", "x30"])
+    R = type("Rows", (), {})()
+    R.w = {}
+    lo, hi = "x24", "x25"
+    # Cross products a_i a_j (i < j), row by row. Each value is computed
+    # just before the add that uses it; renaming makes lo/hi reuse free.
+    # Row 0 lands in empty words: lo products go straight into w[1..7], and
+    # the hi chain ends in w[8] with an adc that cannot carry out.
     for j in range(1, N):
+        R.w[j] = pool.get()
+        L.append("mul %s, %s, %s" % (R.w[j], A[0], A[j]))
+    for j in range(1, N):
+        L.append("umulh %s, %s, %s" % (hi, A[0], A[j]))
+        if j < N - 1:
+            L.append("%s %s, %s, %s" % ("adds" if j == 1 else "adcs", R.w[j + 1], R.w[j + 1], hi))
+        else:
+            R.w[N] = pool.get()
+            L.append("adc %s, %s, xzr" % (R.w[N], hi))
+    for i in range(1, N - 1):
+        js = list(range(i + 1, N))
+        # chain 1: lo words into w[i+j]
+        k0 = i + js[0]
+        first = True
+        for n, j in enumerate(js):
+            L.append("mul %s, %s, %s" % (lo, A[i], A[j]))
+            k = i + j
+            if k not in R.w:
+                R.w[k] = pool.get()
+                L.append(("adds %s, %s, xzr" if first else "adcs %s, %s, xzr") % (R.w[k], lo))
+            else:
+                L.append("%s %s, %s, %s" % ("adds" if first else "adcs", R.w[k], R.w[k], lo))
+            first = False
+        k = i + N
+        if k in R.w:
+            L.append("adc %s, %s, xzr" % (R.w[k], R.w[k]))
+        else:
+            R.w[k] = pool.get()
+            L.append("cset %s, cs" % R.w[k])
+        # chain 2: hi words into w[i+j+1]
+        first = True
+        for n, j in enumerate(js):
+            L.append("umulh %s, %s, %s" % (hi, A[i], A[j]))
+            k = i + j + 1
+            if k not in R.w:
+                R.w[k] = pool.get()
+                L.append(("adds %s, %s, xzr" if first else "adcs %s, %s, xzr") % (R.w[k], hi))
+            else:
+                L.append("%s %s, %s, %s" % ("adds" if first else "adcs", R.w[k], R.w[k], hi))
+            first = False
+        k = i + N + 1
+        if k <= 2 * N - 1:
+            if k in R.w:
+                L.append("adc %s, %s, xzr" % (R.w[k], R.w[k]))
+            else:
+                R.w[k] = pool.get()
+                L.append("cset %s, cs" % R.w[k])
+    # w[1..14] hold the cross sum (w[15] may hold 0). Double it with extr,
+    # from the top down, into w'[1..15]; then add the squares.
+    w = R.w
+    if 15 in w:
+        L.append("extr %s, %s, %s, #63" % (w[15], w[15], w[14]))
+    else:
+        w[15] = pool.get()
+        L.append("lsr %s, %s, #63" % (w[15], w[14]))
+    for k in range(14, 1, -1):
+        L.append("extr %s, %s, %s, #63" % (w[k], w[k], w[k - 1]))
+    L.append("lsl %s, %s, #1" % (w[1], w[1]))
+    # squares: a_i^2 -> (lo at 2i, hi at 2i+1), one chain over 16 words
+    for i in range(N):
+        L.append("mul %s, %s, %s" % (lo, A[i], A[i]))
+        L.append("umulh %s, %s, %s" % (hi, A[i], A[i]))
+        if i == 0:
+            st(L, lo, "t", 0)
+            L.append("adds %s, %s, %s" % (w[1], w[1], hi))
+        else:
+            L.append("adcs %s, %s, %s" % (w[2 * i], w[2 * i], lo))
+            L.append("adcs %s, %s, %s" % (w[2 * i + 1], w[2 * i + 1], hi))
+    for k in range(1, N):
+        st(L, w[k], "t", k)
+    H = [w[k] for k in range(N, 2 * N)]
+    pool2 = Pool([r for r in WORK if r not in H])
+    reduce_regs(L, H, "t", 0, pool2)
+    return L
+
+
+def arm_fold_store(L, R, addend, C2, tmp):
+    """R (8 registers) += addend at word 0, then store R to [r].
+
+    A carry out of word 0 is rare (addend < 2^55, so at most ~2^-9 of the
+    time), so it branches to an out-of-line ripple: the usual path has one
+    adds instead of eight flag operations. A carry out of the ripple wraps
+    to 2C at word 0, which then cannot carry. The inputs are public, so the
+    data-dependent branch leaks nothing secret."""
+    L.append("adds %s, %s, %s" % (R[0], R[0], addend))
+    L.append("b.cs 1f")
+    L.append("2:")
+    for j in range(0, N, 2):
+        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    L.append("b 3f")
+    L.append("1:")
+    L.append("adds %s, %s, #1" % (R[1], R[1]))
+    for j in range(2, N):
         L.append("adcs %s, %s, xzr" % (R[j], R[j]))
     L.append("csel %s, %s, xzr, cs" % (tmp, C2))
     L.append("add %s, %s, %s" % (R[0], R[0], tmp))
-    for j in range(0, N, 2):
-        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    L.append("b 2b")
+    L.append("3:")
+
+
+def arm_add():
+    """r += a. a streams through two registers, so the kernel uses 13."""
+    L, R = [], A_REGS
+    X = ["x12", "x13"]
+    C2, tmp = "x14", "x15"
+    arm_load(L, R, "r")
+    L.extend(arm_const(C2, TWO_C))
+    for j in range(N):
+        if j % 2 == 0:
+            L.append("ldp %s, %s, [%%[a], #%d]" % (X[0], X[1], 8 * j))
+        L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j], R[j], X[j % 2]))
+    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
+    arm_fold_store(L, R, tmp, C2, "x16")
     return L
 
 
@@ -536,13 +674,7 @@ def arm_mul_int():
     L.append("adc %s, %s, xzr" % (top, H[N - 1]))
     L.extend(arm_const(C2, TWO_C))
     L.append("mul %s, %s, %s" % (tmp, top, C2))
-    L.append("adds %s, %s, %s" % (R[0], R[0], tmp))
-    for j in range(1, N):
-        L.append("adcs %s, %s, xzr" % (R[j], R[j]))
-    L.append("csel %s, %s, xzr, cs" % (tmp, C2))
-    L.append("add %s, %s, %s" % (R[0], R[0], tmp))
-    for j in range(0, N, 2):
-        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    arm_fold_store(L, R, tmp, C2, top)
     return L
 
 
@@ -569,29 +701,49 @@ def arm_half():
     return L
 
 
+# (name, args, generator, address operands, memory outputs, memory inputs,
+# needs t). The memory operands tell the compiler exactly what each kernel
+# reads and writes, so the asm is not volatile and has no "memory" clobber:
+# the compiler may keep other values in registers and overlap neighbouring
+# field operations. Every kernel reads all of its inputs before it stores r,
+# so r may alias an input.
+# uint64_t[8], not a struct: an array of uint64_t aliases every uint64_t
+# access, so type-based alias analysis cannot separate the asm's memory
+# effect from the field code's reads (a struct type here miscompiled
+# under GCC and clang on Linux).
+W8 = "(uint64_t (*)[8])"
+CW8 = "(const uint64_t (*)[8])"
 ARM_KERNELS = [
-    ("bk_fe8_mul_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_mul,
-     '[r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)', True),
-    ("bk_fe8_sqr_asm", "uint64_t *r, const uint64_t *a", arm_sqr,
-     '[r] "r"(r), [a] "r"(a), [t] "r"(t)', True),
-    ("bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", arm_add, '[r] "r"(r), [a] "r"(a)', False),
-    ("bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", arm_negate, '[r] "r"(r), [a] "r"(a)', False),
-    ("bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", arm_mul_int, '[r] "r"(r), [k] "r"(k)', False),
-    ("bk_fe8_half_asm", "uint64_t *r", arm_half, '[r] "r"(r)', False),
+    ("bk_fe8_mul_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_rows_mul,
+     '[r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)',
+     '"=m"(*%sr), "=m"(*%st)' % (W8, W8), '"m"(*%sa), "m"(*%sb)' % (CW8, CW8), True),
+    ("bk_fe8_sqr_asm", "uint64_t *r, const uint64_t *a", arm_rows_sqr,
+     '[r] "r"(r), [a] "r"(a), [t] "r"(t)',
+     '"=m"(*%sr), "=m"(*%st)' % (W8, W8), '"m"(*%sa)' % CW8, True),
+    ("bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", arm_add, '[r] "r"(r), [a] "r"(a)',
+     '"+m"(*%sr)' % W8, '"m"(*%sa)' % CW8, False),
+    ("bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", arm_negate, '[r] "r"(r), [a] "r"(a)',
+     '"=m"(*%sr)' % W8, '"m"(*%sa)' % CW8, False),
+    ("bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", arm_mul_int, '[r] "r"(r), [k] "r"(k)',
+     '"+m"(*%sr)' % W8, None, False),
+    ("bk_fe8_half_asm", "uint64_t *r", arm_half, '[r] "r"(r)', '"+m"(*%sr)' % W8, None, False),
 ]
 
 
 def emit_arm64(o):
-    for name, args, fn, operands, needs_t in ARM_KERNELS:
+    for name, args, fn, operands, mem_out, mem_in, needs_t in ARM_KERNELS:
         o.append("SECP256K1_INLINE static void %s(%s) {" % (name, args))
         if needs_t:
             o.append("    uint64_t t[8];")
-        o.append("    __asm__ __volatile__(")
-        for ln in fn():
+        o.append("    __asm__(")
+        prog = fn()
+        for ln in prog:
             o.append('        "%s\\n"' % ln)
-        o.append("        :")
-        o.append("        : %s" % operands)
-        o.append("        : %s);" % ARM_CLOBBER)
+        o.append("        : %s" % mem_out)
+        o.append("        : %s" % (operands + (", " + mem_in if mem_in else "")))
+        # Clobber exactly the registers the kernel writes or reads.
+        used = sorted({r for ln in prog for r in re.findall(r"\bx(\d+)\b", ln)}, key=int)
+        o.append("        : %s, \"cc\");" % ", ".join('"x%s"' % r for r in used))
         o.append("}")
         o.append("")
 
@@ -601,11 +753,18 @@ def emit_arm64(o):
 M64 = (1 << 64) - 1
 
 
+SIM_TAKEN = {}
+
+
+def _undef(ln):
+    raise AssertionError("branch on undefined flags: " + ln)
+
+
 def sim_arm64(prog, mem, ptrs, k=None):
     """Runs prog. mem: dict name -> list of words; ptrs: operand -> name."""
     import re
     reg = {"xzr": 0}
-    c = 0
+    c = None  # flags are undefined on entry: reading them first is a bug
     def val(x):
         x = x.strip()
         if x == "%[k]":
@@ -616,8 +775,25 @@ def sim_arm64(prog, mem, ptrs, k=None):
     def addr(m):
         mm = re.match(r"\[%\[(\w+)\], #(\d+)\]", m.strip())
         return ptrs[mm.group(1)], int(mm.group(2)) // 8
-    for ln in prog:
+    labels = {}
+    for i, ln in enumerate(prog):
+        if re.fullmatch(r"\d+:", ln):
+            labels.setdefault(ln[:-1], []).append(i)
+    pc = 0
+    while pc < len(prog):
+        ln = prog[pc]
+        pc += 1
+        if re.fullmatch(r"\d+:", ln):
+            continue
         op, rest = ln.split(" ", 1)
+        if op in ("b", "b.cs", "b.cc"):
+            take = op == "b" or (op == "b.cs") == bool(c if c is not None else _undef(ln))
+            if take:
+                n, d = rest[:-1], rest[-1]
+                cands = labels[n]
+                pc = (min(i for i in cands if i >= pc) if d == "f" else max(i for i in cands if i < pc)) + 1
+                SIM_TAKEN[ln] = SIM_TAKEN.get(ln, 0) + 1
+            continue
         if op in ("ldp", "stp"):
             r1, r2, m = re.match(r"(\w+), (\w+), (.*)", rest).groups()
             buf, i = addr(m)
@@ -652,17 +828,34 @@ def sim_arm64(prog, mem, ptrs, k=None):
         elif op == "umulh":
             reg[d] = val(args[1]) * val(args[2]) >> 64
         elif op in ("adds", "adcs", "adc", "add"):
+            if op in ("adcs", "adc"):
+                assert c is not None, "carry read before any flag write: " + ln
             s = val(args[1]) + val(args[2]) + (c if op in ("adcs", "adc") else 0)
             if op in ("adds", "adcs"):
                 c = s >> 64
             reg[d] = s & M64
         elif op in ("subs", "sbcs", "sub"):
+            if op == "sbcs":
+                assert c is not None, "carry read before any flag write: " + ln
             s = val(args[1]) - val(args[2]) - ((1 - c) if op == "sbcs" else 0)
             if op in ("subs", "sbcs"):
                 c = 1 if s >= 0 else 0
             reg[d] = s & M64
+        elif op == "sbc":
+            reg[d] = (val(args[1]) - val(args[2]) - (1 - c)) & M64
         elif op == "and":
             reg[d] = val(args[1]) & val(args[2])
+        elif op == "eor":
+            reg[d] = val(args[1]) ^ val(args[2])
+        elif op == "orr":
+            m2 = val(args[2])
+            if len(args) == 4:  # shifted register: orr d, n, m, lsl #k
+                m2 = (m2 << int(args[3].split("#")[1])) & M64
+            reg[d] = val(args[1]) | m2
+        elif op == "lsl":
+            reg[d] = (val(args[1]) << val(args[2])) & M64
+        elif op == "csetm":
+            reg[d] = M64 if (c if args[1] == "cs" else 1 - c) else 0
         elif op == "lsr":
             reg[d] = val(args[1]) >> val(args[2])
         elif op == "csel":
@@ -689,7 +882,8 @@ def check_arm64(trials=3000):
         return [(v >> (64 * i)) & M64 for i in range(N)]
     def val(w):
         return sum(x << (64 * i) for i, x in enumerate(w))
-    progs = {name: fn() for name, _, fn, _, _ in ARM_KERNELS}
+    progs = {k[0]: k[2]() for k in ARM_KERNELS}
+    slow = {}
     for t in range(trials):
         a, b = rnd_val(), rnd_val()
         if t % 7 == 0:
@@ -708,9 +902,14 @@ def check_arm64(trials=3000):
             ("bk_fe8_half_asm", {"r": words(a)}, a * pow(2, -1, P), None),
         ]
         for name, mem, want, kk in cases:
+            before = SIM_TAKEN.get("b.cs 1f", 0)
             sim_arm64(progs[name], mem, {x: x for x in mem}, kk)
+            slow[name] = slow.get(name, 0) + SIM_TAKEN.get("b.cs 1f", 0) - before
             got = val(mem["r"])
             assert got < 2**512 and (got - want) % P == 0, (name, hex(a), hex(b))
+    for name, prog in progs.items():
+        if "b.cs 1f" in prog:
+            assert slow.get(name, 0) > 0, "slow path never taken: " + name
     return trials
 
 

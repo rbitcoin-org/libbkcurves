@@ -6,7 +6,8 @@
 /* x86-64 and AArch64: the bk511 8x64 assembly against the portable C kernel, word
  * for word, on inputs anywhere below 2^512 (not only below p). Limbs are drawn
  * from {0, 1, 2^63, 2^64 - 1} as well as at random, to reach the carry paths
- * that random values almost never hit. Also checks r aliasing an input. */
+ * that random values almost never hit, and from directed() for the rare
+ * branches of the reductions. Also checks r aliasing an input. */
 
 #include <stdio.h>
 #include <string.h>
@@ -64,6 +65,26 @@ static void c_half(uint64_t *r) {
     r[7] = (r[7] >> 1) | (carry << 63);
 }
 
+/* A limb s with lo(s * 2C) just below 2^64, so folding it carries out of
+ * word 0 (the fold ripple) and, in a one-chain reduction, wraps a column. */
+static uint64_t near_wrap(void) {
+    uint64_t m = 1 + rnd() % (BK_FE8_2C - 1);
+    return (uint64_t)((((uint128_t)m << 64) - 1) / BK_FE8_2C);
+}
+
+/* Inputs that reach the rare branches of the reductions: a mixes near_wrap
+ * limbs with all-ones and random limbs, b is one small word (a shift of a). */
+static void directed(uint64_t *a, uint64_t *b) {
+    static const uint64_t small[4] = {1, 2, 3, ~(uint64_t)0};
+    int j;
+    for (j = 0; j < 8; j++) {
+        uint64_t r = rnd() & 3;
+        a[j] = r == 0 ? near_wrap() : r == 1 ? ~(uint64_t)0 : rnd();
+        b[j] = 0;
+    }
+    b[rnd() % 8] = small[rnd() & 3];
+}
+
 int main(void) {
     int i, j, failures = 0;
     if (!bk_fe_cpu_supported()) {
@@ -77,6 +98,7 @@ int main(void) {
             a[j] = (i & 1) ? pick() : rnd();
             b[j] = (i & 2) ? pick() : rnd();
         }
+        if (i % 3 == 2) directed(a, b);
         if (i % 7 == 0) for (j = 0; j < 8; j++) a[j] = ~(uint64_t)0;
         if (i % 11 == 0) for (j = 0; j < 8; j++) b[j] = ~(uint64_t)0;
 
