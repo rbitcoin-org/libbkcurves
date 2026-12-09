@@ -40,7 +40,7 @@ typedef void (*fn3)(uint64_t *, const uint64_t *, const uint64_t *);
 static double ghz;
 #define OPS_DECL(t) \
     void ops_##t##_add(void *, const void *); void ops_##t##_negate(void *, const void *); \
-    void ops_##t##_half(void *, const void *); void ops_##t##_mul_int(void *, const void *); \
+    void ops_##t##_half(void *, const void *); void ops_##t##_sub(void *, const void *); void ops_##t##_negadd(void *, const void *); void ops_##t##_mul_int(void *, const void *); \
     void ops_##t##_nweak(void *, const void *); void ops_##t##_set(void *, const unsigned char *); int ops_##t##_size(void);
 OPS_DECL(nxr)
 OPS_DECL(f8c)
@@ -163,6 +163,8 @@ int main(void) {
     time_op(label " add", ops_##t##_add, ops_##t##_set); \
     time_op(label " negate", ops_##t##_negate, ops_##t##_set); \
     time_op(label " half", ops_##t##_half, ops_##t##_set); \
+    time_op(label " sub", ops_##t##_sub, ops_##t##_set); \
+    time_op(label " negate+add", ops_##t##_negadd, ops_##t##_set); \
     time_op(label " mul_int", ops_##t##_mul_int, ops_##t##_set);
     OPS_ROW(nxr, "9x57 C")
     OPS_ROW(f8c, "8x64 C")

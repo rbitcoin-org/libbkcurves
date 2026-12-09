@@ -193,6 +193,33 @@ SECP256K1_INLINE static void secp256k1_fe_impl_negate_unchecked(secp256k1_fe *r,
 #endif
 }
 
+/* a - b: a borrow out of word 7 means the result gained 2^512 = 2C, so take
+ * 2C from word 0; if that borrows through all eight words, the same again
+ * (word 0 is then near 2^64 and cannot borrow). */
+SECP256K1_INLINE static void secp256k1_fe_impl_sub(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
+#if defined(BK_FE8_ASM) && !defined(BK_FE8_NO_SMALL_ASM) /* lab knob: asm mul/sqr only */
+    bk_fe8_sub_asm(r->n, a->n, b->n);
+#else
+    uint64_t borrow = 0, d, t[8];
+    int i;
+    for (i = 0; i < 8; i++) {
+        d = a->n[i] - b->n[i];
+        t[i] = d - borrow;
+        borrow = (a->n[i] < b->n[i]) | (d < borrow);
+    }
+    d = BK_FE8_2C & -borrow;
+    borrow = t[0] < d;
+    t[0] -= d;
+    for (i = 1; i < 8; i++) {
+        d = t[i] < borrow;
+        t[i] -= borrow;
+        borrow = d;
+    }
+    t[0] -= BK_FE8_2C & -borrow;
+    for (i = 0; i < 8; i++) r->n[i] = t[i];
+#endif
+}
+
 SECP256K1_INLINE static void secp256k1_fe_impl_mul_int_unchecked(secp256k1_fe *r, int a) {
 #if defined(BK_FE8_ASM) && !defined(BK_FE8_NO_SMALL_ASM) /* lab knob: asm mul/sqr only */
     bk_fe8_mul_int_asm(r->n, (uint64_t)a);

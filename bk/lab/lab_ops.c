@@ -9,6 +9,8 @@
 
 void F(_add)(void *r, const void *a) { secp256k1_fe_add((secp256k1_fe *)r, (const secp256k1_fe *)a); }
 void F(_negate)(void *r, const void *a) { secp256k1_fe_negate((secp256k1_fe *)r, (const secp256k1_fe *)a, 1); }
+void F(_sub)(void *r, const void *a) { secp256k1_fe_sub((secp256k1_fe *)r, (const secp256k1_fe *)r, (const secp256k1_fe *)a, 1); }
+void F(_negadd)(void *r, const void *a) { secp256k1_fe t; secp256k1_fe_negate(&t, (const secp256k1_fe *)a, 1); secp256k1_fe_add((secp256k1_fe *)r, &t); }
 void F(_half)(void *r, const void *a) { (void)a; secp256k1_fe_half((secp256k1_fe *)r); }
 void F(_mul_int)(void *r, const void *a) { (void)a; secp256k1_fe_mul_int((secp256k1_fe *)r, 3); }
 void F(_nweak)(void *r, const void *a) { (void)a; secp256k1_fe_normalize_weak((secp256k1_fe *)r); }

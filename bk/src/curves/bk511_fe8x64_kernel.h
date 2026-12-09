@@ -972,6 +972,50 @@ SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {
         : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
 }
 
+SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+    __asm__ __volatile__(
+        "movq 0(%[a]), %%r8\n"
+        "movq 8(%[a]), %%r9\n"
+        "movq 16(%[a]), %%r10\n"
+        "movq 24(%[a]), %%r11\n"
+        "movq 32(%[a]), %%r12\n"
+        "movq 40(%[a]), %%r13\n"
+        "movq 48(%[a]), %%r14\n"
+        "movq 56(%[a]), %%r15\n"
+        "subq 0(%[b]), %%r8\n"
+        "sbbq 8(%[b]), %%r9\n"
+        "sbbq 16(%[b]), %%r10\n"
+        "sbbq 24(%[b]), %%r11\n"
+        "sbbq 32(%[b]), %%r12\n"
+        "sbbq 40(%[b]), %%r13\n"
+        "sbbq 48(%[b]), %%r14\n"
+        "sbbq 56(%[b]), %%r15\n"
+        "sbbq %%rax, %%rax\n"
+        "andq $0x7ec52ca, %%rax\n"
+        "subq %%rax, %%r8\n"
+        "sbbq $0, %%r9\n"
+        "sbbq $0, %%r10\n"
+        "sbbq $0, %%r11\n"
+        "sbbq $0, %%r12\n"
+        "sbbq $0, %%r13\n"
+        "sbbq $0, %%r14\n"
+        "sbbq $0, %%r15\n"
+        "sbbq %%rax, %%rax\n"
+        "andq $0x7ec52ca, %%rax\n"
+        "subq %%rax, %%r8\n"
+        "movq %%r8, 0(%[r])\n"
+        "movq %%r9, 8(%[r])\n"
+        "movq %%r10, 16(%[r])\n"
+        "movq %%r11, 24(%[r])\n"
+        "movq %%r12, 32(%[r])\n"
+        "movq %%r13, 40(%[r])\n"
+        "movq %%r14, 48(%[r])\n"
+        "movq %%r15, 56(%[r])\n"
+        :
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b)
+        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+}
+
 SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
     __asm__ __volatile__(
         "xorl %%eax, %%eax\n"
@@ -1703,6 +1747,52 @@ SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
         "3:\n"
         : "+m"(*(uint64_t (*)[8])r)
         : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "cc");
+}
+
+SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+    __asm__(
+        "ldp x4, x5, [%[a], #0]\n"
+        "ldp x6, x7, [%[a], #16]\n"
+        "ldp x8, x9, [%[a], #32]\n"
+        "ldp x10, x11, [%[a], #48]\n"
+        "movz x14, #0x52ca\n"
+        "movk x14, #0x7ec, lsl #16\n"
+        "ldp x12, x13, [%[b], #0]\n"
+        "subs x4, x4, x12\n"
+        "sbcs x5, x5, x13\n"
+        "ldp x12, x13, [%[b], #16]\n"
+        "sbcs x6, x6, x12\n"
+        "sbcs x7, x7, x13\n"
+        "ldp x12, x13, [%[b], #32]\n"
+        "sbcs x8, x8, x12\n"
+        "sbcs x9, x9, x13\n"
+        "ldp x12, x13, [%[b], #48]\n"
+        "sbcs x10, x10, x12\n"
+        "sbcs x11, x11, x13\n"
+        "csel x15, x14, xzr, cc\n"
+        "subs x4, x4, x15\n"
+        "b.cc 1f\n"
+        "2:\n"
+        "stp x4, x5, [%[r], #0]\n"
+        "stp x6, x7, [%[r], #16]\n"
+        "stp x8, x9, [%[r], #32]\n"
+        "stp x10, x11, [%[r], #48]\n"
+        "b 3f\n"
+        "1:\n"
+        "subs x5, x5, #1\n"
+        "sbcs x6, x6, xzr\n"
+        "sbcs x7, x7, xzr\n"
+        "sbcs x8, x8, xzr\n"
+        "sbcs x9, x9, xzr\n"
+        "sbcs x10, x10, xzr\n"
+        "sbcs x11, x11, xzr\n"
+        "csel x16, x14, xzr, cc\n"
+        "sub x4, x4, x16\n"
+        "b 2b\n"
+        "3:\n"
+        : "=m"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "m"(*(const uint64_t (*)[8])a), "m"(*(const uint64_t (*)[8])b)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "cc");
 }
 

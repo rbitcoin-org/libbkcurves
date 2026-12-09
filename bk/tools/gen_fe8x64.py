@@ -306,6 +306,33 @@ def emit_small_asm(o):
     o.append("}")
     o.append("")
 
+    # r = a - b; a borrow means the result gained 2^512 = 2C, so take 2C
+    # from word 0, and once more if that borrows through all eight words.
+    o.append("SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {")
+    o.append("    __asm__ __volatile__(")
+    L = []
+    for k in range(N):
+        L.append("movq %d(%%[a]), %s" % (8 * k, W[k]))
+    L.append("subq 0(%%[b]), %s" % W[0])
+    for k in range(1, N):
+        L.append("sbbq %d(%%[b]), %s" % (8 * k, W[k]))
+    L.append("sbbq %rax, %rax")
+    L.append("andq $0x%x, %%rax" % TWO_C)
+    L.append("subq %%rax, %s" % W[0])
+    for k in range(1, N):
+        L.append("sbbq $0, %s" % W[k])
+    L.append("sbbq %rax, %rax")
+    L.append("andq $0x%x, %%rax" % TWO_C)
+    L.append("subq %%rax, %s" % W[0])
+    for k in range(N):
+        L.append("movq %s, %d(%%[r])" % (W[k], 8 * k))
+    emit_lines2(o, L)
+    o.append("        :")
+    o.append('        : [r] "r"(r), [a] "r"(a), [b] "r"(b)')
+    o.append('        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");')
+    o.append("}")
+    o.append("")
+
     # r *= k (k small): mulx row, top word below 2^6, fold top*2C.
     o.append("SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {")
     o.append("    __asm__ __volatile__(")
@@ -373,7 +400,7 @@ def emit_half_asm(o):
 
 def emit_lines2(o, L):
     for ln in L:
-        ln = ln.replace("%", "%%").replace("%%[r]", "%[r]").replace("%%[a]", "%[a]")
+        ln = re.sub(r"%%\[(\w+)\]", r"%[\1]", ln.replace("%", "%%"))
         o.append('        "%s\\n"' % ln)
 
 
@@ -815,6 +842,45 @@ def arm_add():
     return L
 
 
+def arm_fold_sub_store(L, R, sub, C2, tmp):
+    """R -= sub at word 0 (sub is 0 or 2C), then store R to [r]. A borrow
+    out of word 0 is rare (~2^-37), so it branches to an out-of-line ripple;
+    a borrow out of the ripple wrapped by 2^512 = 2C, so take 2C once more
+    from word 0, which then cannot borrow."""
+    L.append("subs %s, %s, %s" % (R[0], R[0], sub))
+    L.append("b.cc 1f")
+    L.append("2:")
+    for j in range(0, N, 2):
+        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    L.append("b 3f")
+    L.append("1:")
+    L.append("subs %s, %s, #1" % (R[1], R[1]))
+    for j in range(2, N):
+        L.append("sbcs %s, %s, xzr" % (R[j], R[j]))
+    L.append("csel %s, %s, xzr, cc" % (tmp, C2))
+    L.append("sub %s, %s, %s" % (R[0], R[0], tmp))
+    L.append("b 2b")
+    L.append("3:")
+
+
+def arm_sub():
+    """r = a - b. A borrow out of the chain means the result gained 2^512,
+    which is 2C mod p, so 2C comes off word 0. b streams through two
+    registers."""
+    L, R = [], A_REGS
+    X = ["x12", "x13"]
+    C2, tmp = "x14", "x15"
+    arm_load(L, R, "a")
+    L.extend(arm_const(C2, TWO_C))
+    for j in range(N):
+        if j % 2 == 0:
+            L.append("ldp %s, %s, [%%[b], #%d]" % (X[0], X[1], 8 * j))
+        L.append("%s %s, %s, %s" % ("subs" if j == 0 else "sbcs", R[j], R[j], X[j % 2]))
+    L.append("csel %s, %s, xzr, cc" % (tmp, C2))
+    arm_fold_sub_store(L, R, tmp, C2, "x16")
+    return L
+
+
 def arm_negate():
     L, R = [], A_REGS
     C2m1, C2, tmp = "x21", "x22", "x23"
@@ -893,6 +959,9 @@ ARM_KERNELS = [
      '"=m"(*%sr), "=m"(*%st)' % (W8, W8), '"m"(*%sa)' % CW8, True),
     ("bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", arm_add, '[r] "r"(r), [a] "r"(a)',
      '"+m"(*%sr)' % W8, '"m"(*%sa)' % CW8, False),
+    ("bk_fe8_sub_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_sub,
+     '[r] "r"(r), [a] "r"(a), [b] "r"(b)',
+     '"=m"(*%sr)' % W8, '"m"(*%sa), "m"(*%sb)' % (CW8, CW8), False),
     ("bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", arm_negate, '[r] "r"(r), [a] "r"(a)',
      '"=m"(*%sr)' % W8, '"m"(*%sa)' % CW8, False),
     ("bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", arm_mul_int, '[r] "r"(r), [k] "r"(k)',
@@ -1079,17 +1148,19 @@ def check_arm64(trials=3000):
             ("bk_fe8_sqr_asm", {"r": [0] * 8, "a": words(a), "t": [0] * 8}, a * a, None),
             ("bk_fe8_add_asm", {"r": words(a), "a": words(b)}, a + b, None),
             ("bk_fe8_negate_asm", {"r": [0] * 8, "a": words(a)}, -a, None),
+            ("bk_fe8_sub_asm", {"r": [0] * 8, "a": words(a), "b": words(b)}, a - b, None),
+            ("bk_fe8_sub_asm", {"r": [0] * 8, "a": words(b), "b": words(a)}, b - a, None),
             ("bk_fe8_mul_int_asm", {"r": words(a)}, a * k, k),
             ("bk_fe8_half_asm", {"r": words(a)}, a * pow(2, -1, P), None),
         ]
         for name, mem, want, kk in cases:
-            before = SIM_TAKEN.get("b.cs 1f", 0)
+            before = SIM_TAKEN.get("b.cs 1f", 0) + SIM_TAKEN.get("b.cc 1f", 0)
             sim_arm64(progs[name], mem, {x: x for x in mem}, kk)
-            slow[name] = slow.get(name, 0) + SIM_TAKEN.get("b.cs 1f", 0) - before
+            slow[name] = slow.get(name, 0) + SIM_TAKEN.get("b.cs 1f", 0) + SIM_TAKEN.get("b.cc 1f", 0) - before
             got = val(mem["r"])
             assert got < 2**512 and (got - want) % P == 0, (name, hex(a), hex(b))
     for name, prog in progs.items():
-        if "b.cs 1f" in prog:
+        if "b.cs 1f" in prog or "b.cc 1f" in prog:
             assert slow.get(name, 0) > 0, "slow path never taken: " + name
     return trials
 

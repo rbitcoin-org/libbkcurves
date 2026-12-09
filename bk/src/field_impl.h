@@ -366,4 +366,33 @@ SECP256K1_INLINE static void secp256k1_fe_half(secp256k1_fe *r) {
 
 #endif /* defined(VERIFY) */
 
+/* A backend with its own subtraction defines SECP256K1_FE_IMPL_HAS_SUB and
+ * secp256k1_fe_impl_sub; every other backend negates and adds. */
+#ifdef SECP256K1_FE_IMPL_HAS_SUB
+static void secp256k1_fe_impl_sub(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b);
+#endif
+SECP256K1_INLINE static void secp256k1_fe_sub_unchecked(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m) {
+#ifdef SECP256K1_FE_IMPL_HAS_SUB
+#ifdef VERIFY
+    int mag = a->magnitude + m + 1;
+    SECP256K1_FE_VERIFY(a);
+    SECP256K1_FE_VERIFY(b);
+    VERIFY_CHECK(m >= 0 && m <= 31);
+    SECP256K1_FE_VERIFY_MAGNITUDE(b, m);
+    VERIFY_CHECK(mag <= 32);
+#endif
+    secp256k1_fe_impl_sub(r, a, b);
+#ifdef VERIFY
+    r->magnitude = mag;
+    r->normalized = 0;
+    SECP256K1_FE_VERIFY(r);
+#endif
+#else
+    secp256k1_fe t;
+    secp256k1_fe_negate_unchecked(&t, b, m);
+    secp256k1_fe_add(&t, a);
+    *r = t;
+#endif
+}
+
 #endif /* SECP256K1_FIELD_IMPL_H */
