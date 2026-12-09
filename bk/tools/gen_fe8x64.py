@@ -19,6 +19,7 @@ All of it is constant time.
 """
 
 import os
+import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "src", "curves", "bk511_fe8x64_kernel.h")
@@ -683,15 +684,18 @@ def arm_fold_store(L, R, addend, C2, tmp):
 
 
 def arm_add():
-    L, R, X = [], A_REGS, B_REGS
-    C2, tmp = "x21", "x22"
+    """r += a. a streams through two registers, so the kernel uses 13."""
+    L, R = [], A_REGS
+    X = ["x12", "x13"]
+    C2, tmp = "x14", "x15"
     arm_load(L, R, "r")
-    arm_load(L, X, "a")
     L.extend(arm_const(C2, TWO_C))
     for j in range(N):
-        L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j], R[j], X[j]))
+        if j % 2 == 0:
+            L.append("ldp %s, %s, [%%[a], #%d]" % (X[0], X[1], 8 * j))
+        L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j], R[j], X[j % 2]))
     L.append("csel %s, %s, xzr, cs" % (tmp, C2))
-    arm_fold_store(L, R, tmp, C2, "x23")
+    arm_fold_store(L, R, tmp, C2, "x16")
     return L
 
 
@@ -787,12 +791,14 @@ def emit_arm64(o):
         if needs_t:
             o.append("    uint64_t t[8];")
         o.append("    __asm__(")
-        for ln in fn():
+        prog = fn()
+        for ln in prog:
             o.append('        "%s\\n"' % ln)
         o.append("        : %s" % mem_out)
         o.append("        : %s" % (operands + (", " + mem_in if mem_in else "")))
-        clob = ARM_ROWS_CLOBBER if needs_t else ARM_CLOBBER
-        o.append("        : %s);" % clob.replace(', "memory"', ""))
+        # Clobber exactly the registers the kernel writes or reads.
+        used = sorted({r for ln in prog for r in re.findall(r"\bx(\d+)\b", ln)}, key=int)
+        o.append("        : %s, \"cc\");" % ", ".join('"x%s"' % r for r in used))
         o.append("}")
         o.append("")
 

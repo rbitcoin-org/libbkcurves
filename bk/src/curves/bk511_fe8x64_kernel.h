@@ -1410,7 +1410,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "3:\n"
         : "=m"(*(uint64_t (*)[8])r), "=m"(*(uint64_t (*)[8])t)
         : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t), "m"(*(const uint64_t (*)[8])a), "m"(*(const uint64_t (*)[8])b)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x26", "x27", "x28", "cc");
 }
 
 SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
@@ -1675,22 +1675,22 @@ SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
         "ldp x6, x7, [%[r], #16]\n"
         "ldp x8, x9, [%[r], #32]\n"
         "ldp x10, x11, [%[r], #48]\n"
+        "movz x14, #0x52ca\n"
+        "movk x14, #0x7ec, lsl #16\n"
         "ldp x12, x13, [%[a], #0]\n"
-        "ldp x14, x15, [%[a], #16]\n"
-        "ldp x16, x17, [%[a], #32]\n"
-        "ldp x19, x20, [%[a], #48]\n"
-        "movz x21, #0x52ca\n"
-        "movk x21, #0x7ec, lsl #16\n"
         "adds x4, x4, x12\n"
         "adcs x5, x5, x13\n"
-        "adcs x6, x6, x14\n"
-        "adcs x7, x7, x15\n"
-        "adcs x8, x8, x16\n"
-        "adcs x9, x9, x17\n"
-        "adcs x10, x10, x19\n"
-        "adcs x11, x11, x20\n"
-        "csel x22, x21, xzr, cs\n"
-        "adds x4, x4, x22\n"
+        "ldp x12, x13, [%[a], #16]\n"
+        "adcs x6, x6, x12\n"
+        "adcs x7, x7, x13\n"
+        "ldp x12, x13, [%[a], #32]\n"
+        "adcs x8, x8, x12\n"
+        "adcs x9, x9, x13\n"
+        "ldp x12, x13, [%[a], #48]\n"
+        "adcs x10, x10, x12\n"
+        "adcs x11, x11, x13\n"
+        "csel x15, x14, xzr, cs\n"
+        "adds x4, x4, x15\n"
         "b.cs 1f\n"
         "2:\n"
         "stp x4, x5, [%[r], #0]\n"
@@ -1706,13 +1706,13 @@ SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
         "adcs x9, x9, xzr\n"
         "adcs x10, x10, xzr\n"
         "adcs x11, x11, xzr\n"
-        "csel x23, x21, xzr, cs\n"
-        "add x4, x4, x23\n"
+        "csel x16, x14, xzr, cs\n"
+        "add x4, x4, x16\n"
         "b 2b\n"
         "3:\n"
         : "+m"(*(uint64_t (*)[8])r)
         : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "cc");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "cc");
 }
 
 SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {
@@ -1748,7 +1748,7 @@ SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {
         "stp x10, x11, [%[r], #48]\n"
         : "=m"(*(uint64_t (*)[8])r)
         : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "cc");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x21", "x22", "x23", "cc");
 }
 
 SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
@@ -1806,7 +1806,7 @@ SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
         "3:\n"
         : "+m"(*(uint64_t (*)[8])r)
         : [r] "r"(r), [k] "r"(k)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "cc");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "cc");
 }
 
 SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {
@@ -1845,7 +1845,7 @@ SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {
         "stp x10, x11, [%[r], #48]\n"
         : "+m"(*(uint64_t (*)[8])r)
         : [r] "r"(r)
-        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "cc");
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x21", "x22", "x23", "x24", "cc");
 }
 
 #else
