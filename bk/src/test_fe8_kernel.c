@@ -109,6 +109,30 @@ int main(void) {
         printf("bk511 8x64 kernel: skipped (this CPU lacks BMI2/ADX)\n");
         return 0;
     }
+    {
+        /* The portable sqr against mul. A doubled cross product's high word
+         * can be 2^64 - 1, and the carry into it once wrapped (found by the
+         * AArch64 sqr_n check): this value reached that case. */
+        static const uint64_t s[8] = {0x2f89f0bdULL, 0x17c4f85cULL, 0xfffffffffffffffeULL, 0xc000000000000002ULL,
+                                      0x11d3ba48ULL, 0x17c4f85eULL, 0x7ec52c7ULL, 0x8000000000000001ULL};
+        uint64_t x[8], y[8];
+        c_sqr(x, s); c_mul(y, s, s);
+        if (memcmp(x, y, sizeof(x))) failures++;
+        memcpy(y, s, sizeof(y)); bk_fe8_sqr_asm(y, y);
+        if (memcmp(x, y, sizeof(x))) failures++;
+    }
+    /* Chains of squares (as in sqrt and inversion) reach values that
+     * independent random inputs do not: asm against C, step by step. */
+    for (i = 0; i < 2000; i++) {
+        uint64_t x[8], y[8];
+        for (j = 0; j < 8; j++) x[j] = (i & 1) ? pick() : rnd();
+        memcpy(y, x, sizeof(y));
+        for (j = 0; j < 64; j++) {
+            c_sqr(x, x);
+            bk_fe8_sqr_asm(y, y);
+            if (memcmp(x, y, sizeof(x))) { failures++; memcpy(y, x, sizeof(y)); }
+        }
+    }
     for (i = 0; i < 200000; i++) {
         uint64_t a[8], b[8], x[8], y[8];
         uint64_t k = 1 + (rnd() % 32);
@@ -129,6 +153,8 @@ int main(void) {
         if (memcmp(x, y, sizeof(x))) failures++;
 
         c_sqr(x, a);
+        c_mul(y, a, a); /* the portable sqr against the portable mul */
+        if (memcmp(x, y, sizeof(x))) failures++;
         memcpy(y, a, sizeof(y));
         bk_fe8_sqr_asm(y, y);
         if (memcmp(x, y, sizeof(x))) failures++;
@@ -163,10 +189,18 @@ int main(void) {
         memcpy(y, a, sizeof(y)); bk_fe8_mul_int_asm(y, k);
         if (memcmp(x, y, sizeof(x))) failures++;
 
-#if defined(__aarch64__)
         memcpy(x, a, sizeof(x)); c_mul_int(x, 3); c_half(x);
         memcpy(y, a, sizeof(y)); bk_fe8_mul3half_asm(y);
         if (memcmp(x, y, sizeof(x))) failures++;
+
+#if defined(__aarch64__)
+        {
+            int n = 1 + (int)(rnd() % 24);
+            memcpy(x, a, sizeof(x));
+            for (j = 0; j < n; j++) c_sqr(x, x);
+            memcpy(y, a, sizeof(y)); bk_fe8_sqr_n_asm(y, y, (uint64_t)n);
+            if (memcmp(x, y, sizeof(x))) failures++;
+        }
 #endif
 
         memcpy(x, a, sizeof(x)); c_half(x);

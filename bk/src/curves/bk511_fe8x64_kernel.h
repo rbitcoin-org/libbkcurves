@@ -209,112 +209,112 @@ SECP256K1_INLINE static void bk_fe8_sqr_wide_c(uint64_t *t, const uint64_t *a) {
     t[0] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[0] * a[1]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     t[1] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[0] * a[2]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[1] * a[1]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
     t[2] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[0] * a[3]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[1] * a[2]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     t[3] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[0] * a[4]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[1] * a[3]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[2] * a[2]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
     t[4] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[0] * a[5]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[1] * a[4]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[2] * a[3]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     t[5] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[0] * a[6]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[1] * a[5]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[2] * a[4]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[3] * a[3]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
     t[6] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[0] * a[7]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[1] * a[6]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[2] * a[5]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[3] * a[4]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     t[7] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[1] * a[7]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[2] * a[6]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[3] * a[5]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[4] * a[4]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
     t[8] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[2] * a[7]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[3] * a[6]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[4] * a[5]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     t[9] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[3] * a[7]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[4] * a[6]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[5] * a[5]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
     t[10] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[4] * a[7]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[5] * a[6]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     t[11] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[5] * a[7]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     p = (uint128_t)a[6] * a[6]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
     t[12] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[6] * a[7]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;
-    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
+    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);
     t[13] = c0; c0 = c1; c1 = c2; c2 = 0;
     p = (uint128_t)a[7] * a[7]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);
     c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);
@@ -323,10 +323,14 @@ SECP256K1_INLINE static void bk_fe8_sqr_wide_c(uint64_t *t, const uint64_t *a) {
 }
 
 #ifdef BK_FE8_ASM
+/* Kernels inlined at every call: out of line, each call saves and
+ * restores the callee-saved registers they clobber (r12-r15, x19-x28),
+ * and compilers judge the asm too large to inline on their own. */
+#define BK_FE8_ALWAYS_INLINE __attribute__((always_inline)) SECP256K1_INLINE
 #if defined(__x86_64__)
 
 /* r = a * b, reduced below 2^512. r may alias a or b. */
-SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+BK_FE8_ALWAYS_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
     uint64_t t[8];
     const uint64_t *ap = a, *bp = b;
     __asm__ __volatile__(
@@ -590,6 +594,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "adcx %%rsi, %%rcx\n"
         "imulq %%rdx, %%rcx\n"
         "addq %%rcx, %%r8\n"
+        "jnc 2f\n"
         "adcq $0, %%r9\n"
         "adcq $0, %%r10\n"
         "adcq $0, %%r11\n"
@@ -600,6 +605,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "sbbq %%rcx, %%rcx\n"
         "andq %%rdx, %%rcx\n"
         "addq %%rcx, %%r8\n"
+        "2:\n"
         "movq %[rp], %%rsi\n"
         "movq %%r8, 0(%%rsi)\n"
         "movq %%r9, 8(%%rsi)\n"
@@ -615,7 +621,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
 }
 
 /* r = a^2, reduced below 2^512. r may alias a. */
-SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
+BK_FE8_ALWAYS_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
     uint64_t t[16];
     const uint64_t *ap = a;
     __asm__ __volatile__(
@@ -862,6 +868,7 @@ SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
         "adcx %%rsi, %%rcx\n"
         "imulq %%rdx, %%rcx\n"
         "addq %%rcx, %%r8\n"
+        "jnc 2f\n"
         "adcq $0, %%r9\n"
         "adcq $0, %%r10\n"
         "adcq $0, %%r11\n"
@@ -872,6 +879,7 @@ SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
         "sbbq %%rcx, %%rcx\n"
         "andq %%rdx, %%rcx\n"
         "addq %%rcx, %%r8\n"
+        "2:\n"
         "movq %[rp], %%rsi\n"
         "movq %%r8, 0(%%rsi)\n"
         "movq %%r9, 8(%%rsi)\n"
@@ -887,7 +895,11 @@ SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
 }
 
 SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
+#ifdef __OPTIMIZE__
+    __asm__(
+#else
     __asm__ __volatile__(
+#endif
         "movq 0(%[r]), %%r8\n"
         "movq 8(%[r]), %%r9\n"
         "movq 16(%[r]), %%r10\n"
@@ -907,6 +919,7 @@ SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
         "sbbq %%rax, %%rax\n"
         "andq $0x7ec52ca, %%rax\n"
         "addq %%rax, %%r8\n"
+        "jnc 2f\n"
         "adcq $0, %%r9\n"
         "adcq $0, %%r10\n"
         "adcq $0, %%r11\n"
@@ -917,6 +930,7 @@ SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
         "sbbq %%rax, %%rax\n"
         "andq $0x7ec52ca, %%rax\n"
         "addq %%rax, %%r8\n"
+        "2:\n"
         "movq %%r8, 0(%[r])\n"
         "movq %%r9, 8(%[r])\n"
         "movq %%r10, 16(%[r])\n"
@@ -925,13 +939,23 @@ SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
-        :
+#ifdef __OPTIMIZE__
+        : "+m"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
+        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : 
         : [r] "r"(r), [a] "r"(a)
         : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {
+#ifdef __OPTIMIZE__
+    __asm__(
+#else
     __asm__ __volatile__(
+#endif
         "movq 0(%[a]), %%r8\n"
         "notq %%r8\n"
         "movq 8(%[a]), %%r9\n"
@@ -967,13 +991,23 @@ SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
-        :
+#ifdef __OPTIMIZE__
+        : "=m"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
+        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : 
         : [r] "r"(r), [a] "r"(a)
         : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+#ifdef __OPTIMIZE__
+    __asm__(
+#else
     __asm__ __volatile__(
+#endif
         "movq 0(%[a]), %%r8\n"
         "movq 8(%[a]), %%r9\n"
         "movq 16(%[a]), %%r10\n"
@@ -993,6 +1027,7 @@ SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, cons
         "sbbq %%rax, %%rax\n"
         "andq $0x7ec52ca, %%rax\n"
         "subq %%rax, %%r8\n"
+        "jnc 2f\n"
         "sbbq $0, %%r9\n"
         "sbbq $0, %%r10\n"
         "sbbq $0, %%r11\n"
@@ -1003,6 +1038,7 @@ SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, cons
         "sbbq %%rax, %%rax\n"
         "andq $0x7ec52ca, %%rax\n"
         "subq %%rax, %%r8\n"
+        "2:\n"
         "movq %%r8, 0(%[r])\n"
         "movq %%r9, 8(%[r])\n"
         "movq %%r10, 16(%[r])\n"
@@ -1011,14 +1047,23 @@ SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, cons
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
-        :
+#ifdef __OPTIMIZE__
+        : "=m"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "m"(*(const uint64_t (*)[8])a), "m"(*(const uint64_t (*)[8])b)
+        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : 
         : [r] "r"(r), [a] "r"(a), [b] "r"(b)
         : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
-    uint64_t scratch_a, scratch_c;
+#ifdef __OPTIMIZE__
+    __asm__(
+#else
     __asm__ __volatile__(
+#endif
         "movq 0(%[a]), %%r8\n"
         "movq 8(%[a]), %%r9\n"
         "movq 16(%[a]), %%r10\n"
@@ -1027,6 +1072,8 @@ SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, con
         "movq 40(%[a]), %%r13\n"
         "movq 48(%[a]), %%r14\n"
         "movq 56(%[a]), %%r15\n"
+        "xorl %%eax, %%eax\n"
+        "xorl %%ecx, %%ecx\n"
         "subq 0(%[b]), %%r8\n"
         "sbbq 8(%[b]), %%r9\n"
         "sbbq 16(%[b]), %%r10\n"
@@ -1049,6 +1096,7 @@ SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, con
         "negq %%rax\n"
         "imulq $0x7ec52ca, %%rax, %%rax\n"
         "subq %%rax, %%r8\n"
+        "jnc 2f\n"
         "sbbq $0, %%r9\n"
         "sbbq $0, %%r10\n"
         "sbbq $0, %%r11\n"
@@ -1059,6 +1107,7 @@ SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, con
         "sbbq %%rax, %%rax\n"
         "andq $0x7ec52ca, %%rax\n"
         "subq %%rax, %%r8\n"
+        "2:\n"
         "movq %%r8, 0(%[r])\n"
         "movq %%r9, 8(%[r])\n"
         "movq %%r10, 16(%[r])\n"
@@ -1067,15 +1116,23 @@ SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, con
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
-        : "=&a"(scratch_a), "=&c"(scratch_c)
-        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "0"((uint64_t)0), "1"((uint64_t)0)
-        : "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
-    (void)scratch_a;
-    (void)scratch_c;
+#ifdef __OPTIMIZE__
+        : "=m"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "m"(*(const uint64_t (*)[8])a), "m"(*(const uint64_t (*)[8])b)
+        : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b)
+        : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
+#ifdef __OPTIMIZE__
+    __asm__(
+#else
     __asm__ __volatile__(
+#endif
         "xorl %%eax, %%eax\n"
         "mulx 0(%[r]), %%r8, %%r9\n"
         "mulx 8(%[r]), %%rax, %%r10\n"
@@ -1096,6 +1153,7 @@ SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
         "adcx %%rax, %%rcx\n"
         "imulq $0x7ec52ca, %%rcx, %%rcx\n"
         "addq %%rcx, %%r8\n"
+        "jnc 2f\n"
         "adcq $0, %%r9\n"
         "adcq $0, %%r10\n"
         "adcq $0, %%r11\n"
@@ -1106,6 +1164,7 @@ SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
         "sbbq %%rcx, %%rcx\n"
         "andq $0x7ec52ca, %%rcx\n"
         "addq %%rcx, %%r8\n"
+        "2:\n"
         "movq %%r8, 0(%[r])\n"
         "movq %%r9, 8(%[r])\n"
         "movq %%r10, 16(%[r])\n"
@@ -1114,13 +1173,23 @@ SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
+#ifdef __OPTIMIZE__
+        : "+d"(k), "+m"(*(uint64_t (*)[8])r)
+        : [r] "r"(r)
+        : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
         : "+d"(k)
         : [r] "r"(r)
         : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {
+#ifdef __OPTIMIZE__
+    __asm__(
+#else
     __asm__ __volatile__(
+#endif
         "movq 0(%[r]), %%r8\n"
         "movq 8(%[r]), %%r9\n"
         "movq 16(%[r]), %%r10\n"
@@ -1161,16 +1230,107 @@ SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
-        :
+#ifdef __OPTIMIZE__
+        : "+m"(*(uint64_t (*)[8])r)
+        : [r] "r"(r)
+        : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : 
         : [r] "r"(r)
         : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
+}
+
+SECP256K1_INLINE static void bk_fe8_mul3half_asm(uint64_t *r) {
+    uint64_t k = 3;
+#ifdef __OPTIMIZE__
+    __asm__(
+#else
+    __asm__ __volatile__(
+#endif
+        "xorl %%eax, %%eax\n"
+        "mulx 0(%[r]), %%r8, %%r9\n"
+        "mulx 8(%[r]), %%rax, %%r10\n"
+        "adcx %%rax, %%r9\n"
+        "mulx 16(%[r]), %%rax, %%r11\n"
+        "adcx %%rax, %%r10\n"
+        "mulx 24(%[r]), %%rax, %%r12\n"
+        "adcx %%rax, %%r11\n"
+        "mulx 32(%[r]), %%rax, %%r13\n"
+        "adcx %%rax, %%r12\n"
+        "mulx 40(%[r]), %%rax, %%r14\n"
+        "adcx %%rax, %%r13\n"
+        "mulx 48(%[r]), %%rax, %%r15\n"
+        "adcx %%rax, %%r14\n"
+        "mulx 56(%[r]), %%rax, %%rcx\n"
+        "adcx %%rax, %%r15\n"
+        "movl $0, %%eax\n"
+        "adcx %%rax, %%rcx\n"
+        "imulq $0x7ec52ca, %%rcx, %%rcx\n"
+        "addq %%rcx, %%r8\n"
+        "jnc 2f\n"
+        "adcq $0, %%r9\n"
+        "adcq $0, %%r10\n"
+        "adcq $0, %%r11\n"
+        "adcq $0, %%r12\n"
+        "adcq $0, %%r13\n"
+        "adcq $0, %%r14\n"
+        "adcq $0, %%r15\n"
+        "sbbq %%rcx, %%rcx\n"
+        "andq $0x7ec52ca, %%rcx\n"
+        "addq %%rcx, %%r8\n"
+        "2:\n"
+        "movq %%r8, %%rax\n"
+        "andl $1, %%eax\n"
+        "negq %%rax\n"
+        "movq %%rax, %%rdx\n"
+        "shrq $1, %%rdx\n"
+        "movq $0xfffffffffc09d69b, %%rcx\n"
+        "andq %%rax, %%rcx\n"
+        "addq %%rcx, %%r8\n"
+        "adcq %%rax, %%r9\n"
+        "adcq %%rax, %%r10\n"
+        "adcq %%rax, %%r11\n"
+        "adcq %%rax, %%r12\n"
+        "adcq %%rax, %%r13\n"
+        "adcq %%rax, %%r14\n"
+        "adcq %%rdx, %%r15\n"
+        "sbbq %%rcx, %%rcx\n"
+        "shrdq $1, %%r9, %%r8\n"
+        "shrdq $1, %%r10, %%r9\n"
+        "shrdq $1, %%r11, %%r10\n"
+        "shrdq $1, %%r12, %%r11\n"
+        "shrdq $1, %%r13, %%r12\n"
+        "shrdq $1, %%r14, %%r13\n"
+        "shrdq $1, %%r15, %%r14\n"
+        "shrdq $1, %%rcx, %%r15\n"
+        "movq %%r8, 0(%[r])\n"
+        "movq %%r9, 8(%[r])\n"
+        "movq %%r10, 16(%[r])\n"
+        "movq %%r11, 24(%[r])\n"
+        "movq %%r12, 32(%[r])\n"
+        "movq %%r13, 40(%[r])\n"
+        "movq %%r14, 48(%[r])\n"
+        "movq %%r15, 56(%[r])\n"
+#ifdef __OPTIMIZE__
+        : "+d"(k), "+m"(*(uint64_t (*)[8])r)
+        : [r] "r"(r)
+        : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : "+d"(k)
+        : [r] "r"(r)
+        : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 #elif defined(__aarch64__)
 
-SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
-    uint64_t t[8];
+BK_FE8_ALWAYS_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "ldp x12, x13, [%[b], #0]\n"
         "ldp x14, x15, [%[b], #16]\n"
         "ldp x16, x17, [%[b], #32]\n"
@@ -1200,7 +1360,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "adcs x21, x21, x24\n"
         "umulh x24, x4, x20\n"
         "adc x22, x24, xzr\n"
-        "str x5, [%[t], #0]\n"
+        "str x5, [%[r], #0]\n"
         "ldr x23, [%[a], #8]\n"
         "mul x24, x23, x12\n"
         "adds x6, x6, x24\n"
@@ -1235,7 +1395,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "adcs x22, x22, x24\n"
         "umulh x24, x23, x20\n"
         "adc x26, x26, x24\n"
-        "str x6, [%[t], #8]\n"
+        "str x6, [%[r], #8]\n"
         "ldr x27, [%[a], #16]\n"
         "mul x24, x27, x12\n"
         "adds x7, x7, x24\n"
@@ -1270,7 +1430,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "adcs x26, x26, x24\n"
         "umulh x24, x27, x20\n"
         "adc x28, x28, x24\n"
-        "str x7, [%[t], #16]\n"
+        "str x7, [%[r], #16]\n"
         "ldr x4, [%[a], #24]\n"
         "mul x24, x4, x12\n"
         "adds x8, x8, x24\n"
@@ -1305,7 +1465,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "adcs x28, x28, x24\n"
         "umulh x24, x4, x20\n"
         "adc x5, x5, x24\n"
-        "str x8, [%[t], #24]\n"
+        "str x8, [%[r], #24]\n"
         "ldr x23, [%[a], #32]\n"
         "mul x24, x23, x12\n"
         "adds x9, x9, x24\n"
@@ -1340,7 +1500,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "adcs x5, x5, x24\n"
         "umulh x24, x23, x20\n"
         "adc x6, x6, x24\n"
-        "str x9, [%[t], #32]\n"
+        "str x9, [%[r], #32]\n"
         "ldr x27, [%[a], #40]\n"
         "mul x24, x27, x12\n"
         "adds x10, x10, x24\n"
@@ -1375,7 +1535,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "adcs x6, x6, x24\n"
         "umulh x24, x27, x20\n"
         "adc x7, x7, x24\n"
-        "str x10, [%[t], #40]\n"
+        "str x10, [%[r], #40]\n"
         "ldr x4, [%[a], #48]\n"
         "mul x24, x4, x12\n"
         "adds x11, x11, x24\n"
@@ -1410,7 +1570,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "adcs x7, x7, x24\n"
         "umulh x24, x4, x20\n"
         "adc x8, x8, x24\n"
-        "str x11, [%[t], #48]\n"
+        "str x11, [%[r], #48]\n"
         "ldr x23, [%[a], #56]\n"
         "mul x24, x23, x12\n"
         "adds x21, x21, x24\n"
@@ -1445,32 +1605,32 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "adcs x8, x8, x24\n"
         "umulh x24, x23, x20\n"
         "adc x9, x9, x24\n"
-        "str x21, [%[t], #56]\n"
+        "str x21, [%[r], #56]\n"
         "movz x4, #0x52ca\n"
         "movk x4, #0x7ec, lsl #16\n"
         "mul x21, x22, x4\n"
-        "ldr x10, [%[t], #0]\n"
+        "ldr x10, [%[r], #0]\n"
         "adds x10, x10, x21\n"
         "mul x21, x26, x4\n"
-        "ldr x11, [%[t], #8]\n"
+        "ldr x11, [%[r], #8]\n"
         "adcs x11, x11, x21\n"
         "mul x21, x28, x4\n"
-        "ldr x12, [%[t], #16]\n"
+        "ldr x12, [%[r], #16]\n"
         "adcs x12, x12, x21\n"
         "mul x21, x5, x4\n"
-        "ldr x13, [%[t], #24]\n"
+        "ldr x13, [%[r], #24]\n"
         "adcs x13, x13, x21\n"
         "mul x21, x6, x4\n"
-        "ldr x14, [%[t], #32]\n"
+        "ldr x14, [%[r], #32]\n"
         "adcs x14, x14, x21\n"
         "mul x21, x7, x4\n"
-        "ldr x15, [%[t], #40]\n"
+        "ldr x15, [%[r], #40]\n"
         "adcs x15, x15, x21\n"
         "mul x21, x8, x4\n"
-        "ldr x16, [%[t], #48]\n"
+        "ldr x16, [%[r], #48]\n"
         "adcs x16, x16, x21\n"
         "mul x21, x9, x4\n"
-        "ldr x17, [%[t], #56]\n"
+        "ldr x17, [%[r], #56]\n"
         "adcs x17, x17, x21\n"
         "adc x19, xzr, xzr\n"
         "umulh x23, x22, x4\n"
@@ -1510,14 +1670,23 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         "add x10, x10, x19\n"
         "b 2b\n"
         "3:\n"
-        : "=m"(*(uint64_t (*)[8])r), "=m"(*(uint64_t (*)[8])t)
-        : [r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t), "m"(*(const uint64_t (*)[8])a), "m"(*(const uint64_t (*)[8])b)
+#ifdef __OPTIMIZE__
+        : "=Q"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "Q"(*(const uint64_t (*)[8])a), "Q"(*(const uint64_t (*)[8])b)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x26", "x27", "x28", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x26", "x27", "x28", "cc", "memory");
+#endif
 }
 
-SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
-    uint64_t t[8];
+BK_FE8_ALWAYS_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "ldp x12, x13, [%[a], #0]\n"
         "ldp x14, x15, [%[a], #16]\n"
         "ldp x16, x17, [%[a], #32]\n"
@@ -1656,7 +1825,7 @@ SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
         "lsl x4, x4, #1\n"
         "mul x24, x12, x12\n"
         "umulh x25, x12, x12\n"
-        "str x24, [%[t], #0]\n"
+        "str x24, [%[r], #0]\n"
         "adds x4, x4, x25\n"
         "mul x24, x13, x13\n"
         "umulh x25, x13, x13\n"
@@ -1686,38 +1855,38 @@ SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
         "umulh x25, x20, x20\n"
         "adcs x28, x28, x24\n"
         "adcs x30, x30, x25\n"
-        "str x4, [%[t], #8]\n"
-        "str x5, [%[t], #16]\n"
-        "str x6, [%[t], #24]\n"
-        "str x7, [%[t], #32]\n"
-        "str x8, [%[t], #40]\n"
-        "str x9, [%[t], #48]\n"
-        "str x10, [%[t], #56]\n"
+        "str x4, [%[r], #8]\n"
+        "str x5, [%[r], #16]\n"
+        "str x6, [%[r], #24]\n"
+        "str x7, [%[r], #32]\n"
+        "str x8, [%[r], #40]\n"
+        "str x9, [%[r], #48]\n"
+        "str x10, [%[r], #56]\n"
         "movz x4, #0x52ca\n"
         "movk x4, #0x7ec, lsl #16\n"
         "mul x16, x11, x4\n"
-        "ldr x5, [%[t], #0]\n"
+        "ldr x5, [%[r], #0]\n"
         "adds x5, x5, x16\n"
         "mul x16, x21, x4\n"
-        "ldr x6, [%[t], #8]\n"
+        "ldr x6, [%[r], #8]\n"
         "adcs x6, x6, x16\n"
         "mul x16, x22, x4\n"
-        "ldr x7, [%[t], #16]\n"
+        "ldr x7, [%[r], #16]\n"
         "adcs x7, x7, x16\n"
         "mul x16, x23, x4\n"
-        "ldr x8, [%[t], #24]\n"
+        "ldr x8, [%[r], #24]\n"
         "adcs x8, x8, x16\n"
         "mul x16, x26, x4\n"
-        "ldr x9, [%[t], #32]\n"
+        "ldr x9, [%[r], #32]\n"
         "adcs x9, x9, x16\n"
         "mul x16, x27, x4\n"
-        "ldr x10, [%[t], #40]\n"
+        "ldr x10, [%[r], #40]\n"
         "adcs x10, x10, x16\n"
         "mul x16, x28, x4\n"
-        "ldr x12, [%[t], #48]\n"
+        "ldr x12, [%[r], #48]\n"
         "adcs x12, x12, x16\n"
         "mul x16, x30, x4\n"
-        "ldr x13, [%[t], #56]\n"
+        "ldr x13, [%[r], #56]\n"
         "adcs x13, x13, x16\n"
         "adc x14, xzr, xzr\n"
         "umulh x17, x11, x4\n"
@@ -1757,13 +1926,282 @@ SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
         "add x5, x5, x14\n"
         "b 2b\n"
         "3:\n"
-        : "=m"(*(uint64_t (*)[8])r), "=m"(*(uint64_t (*)[8])t)
-        : [r] "r"(r), [a] "r"(a), [t] "r"(t), "m"(*(const uint64_t (*)[8])a)
+#ifdef __OPTIMIZE__
+        : "=Q"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), "Q"(*(const uint64_t (*)[8])a)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc", "memory");
+#endif
+}
+
+__attribute__((noinline)) static void bk_fe8_sqr_n_asm(uint64_t *r, const uint64_t *a, uint64_t n) {
+#ifdef __OPTIMIZE__
+    __asm__(
+#else
+    __asm__ __volatile__(
+#endif
+        "ldp x12, x13, [%[a], #0]\n"
+        "ldp x14, x15, [%[a], #16]\n"
+        "ldp x16, x17, [%[a], #32]\n"
+        "ldp x19, x20, [%[a], #48]\n"
+        "9:\n"
+        "mul x4, x12, x13\n"
+        "mul x5, x12, x14\n"
+        "mul x6, x12, x15\n"
+        "mul x7, x12, x16\n"
+        "mul x8, x12, x17\n"
+        "mul x9, x12, x19\n"
+        "mul x10, x12, x20\n"
+        "umulh x25, x12, x13\n"
+        "adds x5, x5, x25\n"
+        "umulh x25, x12, x14\n"
+        "adcs x6, x6, x25\n"
+        "umulh x25, x12, x15\n"
+        "adcs x7, x7, x25\n"
+        "umulh x25, x12, x16\n"
+        "adcs x8, x8, x25\n"
+        "umulh x25, x12, x17\n"
+        "adcs x9, x9, x25\n"
+        "umulh x25, x12, x19\n"
+        "adcs x10, x10, x25\n"
+        "umulh x25, x12, x20\n"
+        "adc x11, x25, xzr\n"
+        "mul x24, x13, x14\n"
+        "adds x6, x6, x24\n"
+        "mul x24, x13, x15\n"
+        "adcs x7, x7, x24\n"
+        "mul x24, x13, x16\n"
+        "adcs x8, x8, x24\n"
+        "mul x24, x13, x17\n"
+        "adcs x9, x9, x24\n"
+        "mul x24, x13, x19\n"
+        "adcs x10, x10, x24\n"
+        "mul x24, x13, x20\n"
+        "adcs x11, x11, x24\n"
+        "cset x21, cs\n"
+        "umulh x25, x13, x14\n"
+        "adds x7, x7, x25\n"
+        "umulh x25, x13, x15\n"
+        "adcs x8, x8, x25\n"
+        "umulh x25, x13, x16\n"
+        "adcs x9, x9, x25\n"
+        "umulh x25, x13, x17\n"
+        "adcs x10, x10, x25\n"
+        "umulh x25, x13, x19\n"
+        "adcs x11, x11, x25\n"
+        "umulh x25, x13, x20\n"
+        "adcs x21, x21, x25\n"
+        "cset x22, cs\n"
+        "mul x24, x14, x15\n"
+        "adds x8, x8, x24\n"
+        "mul x24, x14, x16\n"
+        "adcs x9, x9, x24\n"
+        "mul x24, x14, x17\n"
+        "adcs x10, x10, x24\n"
+        "mul x24, x14, x19\n"
+        "adcs x11, x11, x24\n"
+        "mul x24, x14, x20\n"
+        "adcs x21, x21, x24\n"
+        "adc x22, x22, xzr\n"
+        "umulh x25, x14, x15\n"
+        "adds x9, x9, x25\n"
+        "umulh x25, x14, x16\n"
+        "adcs x10, x10, x25\n"
+        "umulh x25, x14, x17\n"
+        "adcs x11, x11, x25\n"
+        "umulh x25, x14, x19\n"
+        "adcs x21, x21, x25\n"
+        "umulh x25, x14, x20\n"
+        "adcs x22, x22, x25\n"
+        "cset x23, cs\n"
+        "mul x24, x15, x16\n"
+        "adds x10, x10, x24\n"
+        "mul x24, x15, x17\n"
+        "adcs x11, x11, x24\n"
+        "mul x24, x15, x19\n"
+        "adcs x21, x21, x24\n"
+        "mul x24, x15, x20\n"
+        "adcs x22, x22, x24\n"
+        "adc x23, x23, xzr\n"
+        "umulh x25, x15, x16\n"
+        "adds x11, x11, x25\n"
+        "umulh x25, x15, x17\n"
+        "adcs x21, x21, x25\n"
+        "umulh x25, x15, x19\n"
+        "adcs x22, x22, x25\n"
+        "umulh x25, x15, x20\n"
+        "adcs x23, x23, x25\n"
+        "cset x26, cs\n"
+        "mul x24, x16, x17\n"
+        "adds x21, x21, x24\n"
+        "mul x24, x16, x19\n"
+        "adcs x22, x22, x24\n"
+        "mul x24, x16, x20\n"
+        "adcs x23, x23, x24\n"
+        "adc x26, x26, xzr\n"
+        "umulh x25, x16, x17\n"
+        "adds x22, x22, x25\n"
+        "umulh x25, x16, x19\n"
+        "adcs x23, x23, x25\n"
+        "umulh x25, x16, x20\n"
+        "adcs x26, x26, x25\n"
+        "cset x27, cs\n"
+        "mul x24, x17, x19\n"
+        "adds x23, x23, x24\n"
+        "mul x24, x17, x20\n"
+        "adcs x26, x26, x24\n"
+        "adc x27, x27, xzr\n"
+        "umulh x25, x17, x19\n"
+        "adds x26, x26, x25\n"
+        "umulh x25, x17, x20\n"
+        "adcs x27, x27, x25\n"
+        "cset x28, cs\n"
+        "mul x24, x19, x20\n"
+        "adds x27, x27, x24\n"
+        "adc x28, x28, xzr\n"
+        "umulh x25, x19, x20\n"
+        "adds x28, x28, x25\n"
+        "cset x30, cs\n"
+        "extr x30, x30, x28, #63\n"
+        "extr x28, x28, x27, #63\n"
+        "extr x27, x27, x26, #63\n"
+        "extr x26, x26, x23, #63\n"
+        "extr x23, x23, x22, #63\n"
+        "extr x22, x22, x21, #63\n"
+        "extr x21, x21, x11, #63\n"
+        "extr x11, x11, x10, #63\n"
+        "extr x10, x10, x9, #63\n"
+        "extr x9, x9, x8, #63\n"
+        "extr x8, x8, x7, #63\n"
+        "extr x7, x7, x6, #63\n"
+        "extr x6, x6, x5, #63\n"
+        "extr x5, x5, x4, #63\n"
+        "lsl x4, x4, #1\n"
+        "mul x24, x12, x12\n"
+        "umulh x25, x12, x12\n"
+        "str x24, [%[r], #0]\n"
+        "adds x4, x4, x25\n"
+        "mul x24, x13, x13\n"
+        "umulh x25, x13, x13\n"
+        "adcs x5, x5, x24\n"
+        "adcs x6, x6, x25\n"
+        "mul x24, x14, x14\n"
+        "umulh x25, x14, x14\n"
+        "adcs x7, x7, x24\n"
+        "adcs x8, x8, x25\n"
+        "mul x24, x15, x15\n"
+        "umulh x25, x15, x15\n"
+        "adcs x9, x9, x24\n"
+        "adcs x10, x10, x25\n"
+        "mul x24, x16, x16\n"
+        "umulh x25, x16, x16\n"
+        "adcs x11, x11, x24\n"
+        "adcs x21, x21, x25\n"
+        "mul x24, x17, x17\n"
+        "umulh x25, x17, x17\n"
+        "adcs x22, x22, x24\n"
+        "adcs x23, x23, x25\n"
+        "mul x24, x19, x19\n"
+        "umulh x25, x19, x19\n"
+        "adcs x26, x26, x24\n"
+        "adcs x27, x27, x25\n"
+        "mul x24, x20, x20\n"
+        "umulh x25, x20, x20\n"
+        "adcs x28, x28, x24\n"
+        "adcs x30, x30, x25\n"
+        "str x4, [%[r], #8]\n"
+        "str x5, [%[r], #16]\n"
+        "str x6, [%[r], #24]\n"
+        "str x7, [%[r], #32]\n"
+        "str x8, [%[r], #40]\n"
+        "str x9, [%[r], #48]\n"
+        "str x10, [%[r], #56]\n"
+        "movz x4, #0x52ca\n"
+        "movk x4, #0x7ec, lsl #16\n"
+        "mul x7, x11, x4\n"
+        "ldr x12, [%[r], #0]\n"
+        "adds x12, x12, x7\n"
+        "mul x7, x21, x4\n"
+        "ldr x13, [%[r], #8]\n"
+        "adcs x13, x13, x7\n"
+        "mul x7, x22, x4\n"
+        "ldr x14, [%[r], #16]\n"
+        "adcs x14, x14, x7\n"
+        "mul x7, x23, x4\n"
+        "ldr x15, [%[r], #24]\n"
+        "adcs x15, x15, x7\n"
+        "mul x7, x26, x4\n"
+        "ldr x16, [%[r], #32]\n"
+        "adcs x16, x16, x7\n"
+        "mul x7, x27, x4\n"
+        "ldr x17, [%[r], #40]\n"
+        "adcs x17, x17, x7\n"
+        "mul x7, x28, x4\n"
+        "ldr x19, [%[r], #48]\n"
+        "adcs x19, x19, x7\n"
+        "mul x7, x30, x4\n"
+        "ldr x20, [%[r], #56]\n"
+        "adcs x20, x20, x7\n"
+        "adc x5, xzr, xzr\n"
+        "umulh x8, x11, x4\n"
+        "adds x13, x13, x8\n"
+        "umulh x8, x21, x4\n"
+        "adcs x14, x14, x8\n"
+        "umulh x8, x22, x4\n"
+        "adcs x15, x15, x8\n"
+        "umulh x8, x23, x4\n"
+        "adcs x16, x16, x8\n"
+        "umulh x8, x26, x4\n"
+        "adcs x17, x17, x8\n"
+        "umulh x8, x27, x4\n"
+        "adcs x19, x19, x8\n"
+        "umulh x8, x28, x4\n"
+        "adcs x20, x20, x8\n"
+        "umulh x8, x30, x4\n"
+        "adc x5, x5, x8\n"
+        "mul x6, x5, x4\n"
+        "adds x12, x12, x6\n"
+        "b.cs 1f\n"
+        "2:\n"
+        "b 3f\n"
+        "1:\n"
+        "adds x13, x13, #1\n"
+        "adcs x14, x14, xzr\n"
+        "adcs x15, x15, xzr\n"
+        "adcs x16, x16, xzr\n"
+        "adcs x17, x17, xzr\n"
+        "adcs x19, x19, xzr\n"
+        "adcs x20, x20, xzr\n"
+        "csel x5, x4, xzr, cs\n"
+        "add x12, x12, x5\n"
+        "b 2b\n"
+        "3:\n"
+        "sub %[n], %[n], #1\n"
+        "cbnz %[n], 9b\n"
+        "stp x12, x13, [%[r], #0]\n"
+        "stp x14, x15, [%[r], #16]\n"
+        "stp x16, x17, [%[r], #32]\n"
+        "stp x19, x20, [%[r], #48]\n"
+#ifdef __OPTIMIZE__
+        : [n] "+r"(n), "=Q"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), "Q"(*(const uint64_t (*)[8])a)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc");
+#else
+        : [n] "+r"(n)
+        : [r] "r"(r), [a] "r"(a)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "ldp x4, x5, [%[r], #0]\n"
         "ldp x6, x7, [%[r], #16]\n"
         "ldp x8, x9, [%[r], #32]\n"
@@ -1803,13 +2241,23 @@ SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
         "add x4, x4, x16\n"
         "b 2b\n"
         "3:\n"
-        : "+m"(*(uint64_t (*)[8])r)
-        : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
+#ifdef __OPTIMIZE__
+        : "+Q"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), "Q"(*(const uint64_t (*)[8])a)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "ldp x4, x5, [%[a], #0]\n"
         "ldp x6, x7, [%[a], #16]\n"
         "ldp x8, x9, [%[a], #32]\n"
@@ -1849,13 +2297,23 @@ SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, cons
         "sub x4, x4, x16\n"
         "b 2b\n"
         "3:\n"
-        : "=m"(*(uint64_t (*)[8])r)
-        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "m"(*(const uint64_t (*)[8])a), "m"(*(const uint64_t (*)[8])b)
+#ifdef __OPTIMIZE__
+        : "=Q"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "Q"(*(const uint64_t (*)[8])a), "Q"(*(const uint64_t (*)[8])b)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "ldp x4, x5, [%[a], #0]\n"
         "ldp x6, x7, [%[a], #16]\n"
         "ldp x8, x9, [%[a], #32]\n"
@@ -1905,13 +2363,23 @@ SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, con
         "sub x4, x4, x24\n"
         "b 2b\n"
         "3:\n"
-        : "=m"(*(uint64_t (*)[8])r)
-        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "m"(*(const uint64_t (*)[8])a), "m"(*(const uint64_t (*)[8])b)
+#ifdef __OPTIMIZE__
+        : "=Q"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "Q"(*(const uint64_t (*)[8])a), "Q"(*(const uint64_t (*)[8])b)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "ldp x4, x5, [%[a], #0]\n"
         "ldp x6, x7, [%[a], #16]\n"
         "ldp x8, x9, [%[a], #32]\n"
@@ -1941,13 +2409,23 @@ SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {
         "stp x6, x7, [%[r], #16]\n"
         "stp x8, x9, [%[r], #32]\n"
         "stp x10, x11, [%[r], #48]\n"
-        : "=m"(*(uint64_t (*)[8])r)
-        : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
+#ifdef __OPTIMIZE__
+        : "=Q"(*(uint64_t (*)[8])r)
+        : [r] "r"(r), [a] "r"(a), "Q"(*(const uint64_t (*)[8])a)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x21", "x22", "x23", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x21", "x22", "x23", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "ldp x4, x5, [%[r], #0]\n"
         "ldp x6, x7, [%[r], #16]\n"
         "ldp x8, x9, [%[r], #32]\n"
@@ -1999,13 +2477,23 @@ SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
         "add x4, x4, x22\n"
         "b 2b\n"
         "3:\n"
-        : "+m"(*(uint64_t (*)[8])r)
+#ifdef __OPTIMIZE__
+        : "+Q"(*(uint64_t (*)[8])r)
         : [r] "r"(r), [k] "r"(k)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "cc");
+#else
+        : 
+        : [r] "r"(r), [k] "r"(k)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "ldp x4, x5, [%[r], #0]\n"
         "ldp x6, x7, [%[r], #16]\n"
         "ldp x8, x9, [%[r], #32]\n"
@@ -2038,13 +2526,23 @@ SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {
         "stp x6, x7, [%[r], #16]\n"
         "stp x8, x9, [%[r], #32]\n"
         "stp x10, x11, [%[r], #48]\n"
-        : "+m"(*(uint64_t (*)[8])r)
+#ifdef __OPTIMIZE__
+        : "+Q"(*(uint64_t (*)[8])r)
         : [r] "r"(r)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x21", "x22", "x23", "x24", "cc");
+#else
+        : 
+        : [r] "r"(r)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x21", "x22", "x23", "x24", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_mul3half_asm(uint64_t *r) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "ldp x4, x5, [%[r], #0]\n"
         "ldp x6, x7, [%[r], #16]\n"
         "ldp x8, x9, [%[r], #32]\n"
@@ -2114,9 +2612,15 @@ SECP256K1_INLINE static void bk_fe8_mul3half_asm(uint64_t *r) {
         "add x4, x4, x23\n"
         "b 2b\n"
         "3:\n"
-        : "+m"(*(uint64_t (*)[8])r)
+#ifdef __OPTIMIZE__
+        : "+Q"(*(uint64_t (*)[8])r)
         : [r] "r"(r)
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "cc");
+#else
+        : 
+        : [r] "r"(r)
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "cc", "memory");
+#endif
 }
 
 #else

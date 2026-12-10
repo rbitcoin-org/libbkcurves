@@ -25,6 +25,13 @@
 #include "int128_impl.h"
 #include "curves/bk511_fe8x64_kernel.h"
 
+/* With the asm, mul and sqr inline everywhere (see BK_FE8_ALWAYS_INLINE). */
+#ifdef BK_FE8_ASM
+#define BK_FE8_MULSQR_INLINE BK_FE8_ALWAYS_INLINE
+#else
+#define BK_FE8_MULSQR_INLINE
+#endif
+
 #define BK_FE8_2C ((uint64_t)(2 * BK_FE_C))
 
 #if defined(BK_FE8_ASM) && defined(__x86_64__)
@@ -197,12 +204,13 @@ SECP256K1_INLINE static void secp256k1_fe_impl_negate_unchecked(secp256k1_fe *r,
  * 2C from word 0; if that borrows through all eight words, the same again
  * (word 0 is then near 2^64 and cannot borrow). */
 SECP256K1_INLINE static void secp256k1_fe_impl_sub(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m) {
-    (void)m;
 #ifdef BK_FE8_ASM
+    (void)m;
     bk_fe8_sub_asm(r->n, a->n, b->n);
 #else
     uint64_t borrow = 0, d, t[8];
     int i;
+    (void)m;
     for (i = 0; i < 8; i++) {
         d = a->n[i] - b->n[i];
         t[i] = d - borrow;
@@ -272,7 +280,7 @@ SECP256K1_INLINE static void secp256k1_fe_impl_add(secp256k1_fe *r, const secp25
 #endif
 }
 
-static void secp256k1_fe_impl_mul(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
+BK_FE8_MULSQR_INLINE static void secp256k1_fe_impl_mul(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
 #ifdef BK_FE8_ASM
     bk_fe8_mul_asm(r->n, a->n, b->n);
 #else
@@ -282,7 +290,7 @@ static void secp256k1_fe_impl_mul(secp256k1_fe *r, const secp256k1_fe *a, const 
 #endif
 }
 
-static void secp256k1_fe_impl_sqr(secp256k1_fe *r, const secp256k1_fe *a) {
+BK_FE8_MULSQR_INLINE static void secp256k1_fe_impl_sqr(secp256k1_fe *r, const secp256k1_fe *a) {
 #ifdef BK_FE8_ASM
     bk_fe8_sqr_asm(r->n, a->n);
 #else
@@ -347,7 +355,16 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
     for (top = 0; (ones >> (top + 1)) != 0; top++) {}
     for (b = top - 1; b >= 0; b--) {
         t = x;
+#if defined(BK_FE8_ASM) && defined(__aarch64__)
+        bk_fe8_sqr_n_asm(t.n, t.n, (uint64_t)j); /* j squarings in registers */
+        (void)i;
+#ifdef VERIFY
+        t.magnitude = 1;
+        t.normalized = 0;
+#endif
+#else
         for (i = 0; i < j; i++) secp256k1_fe_sqr(&t, &t);
+#endif
         secp256k1_fe_mul(&x, &x, &t);
         j *= 2;
         if ((ones >> b) & 1) {
@@ -424,7 +441,7 @@ static int secp256k1_fe_impl_is_square_var(const secp256k1_fe *x) {
 
 /* 3r/2 (doubling's L = 3/2 X^2). */
 SECP256K1_INLINE static void secp256k1_fe_impl_mul_3_half(secp256k1_fe *r) {
-#if defined(BK_FE8_ASM) && defined(__aarch64__)
+#ifdef BK_FE8_ASM
     bk_fe8_mul3half_asm(r->n);
 #else
     secp256k1_fe_impl_mul_int_unchecked(r, 3);
