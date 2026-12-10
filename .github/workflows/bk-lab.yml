@@ -40,7 +40,7 @@ jobs:
     # Old and new kernels, gcc and clang, interleaved in one job (bk/lab/ab.sh).
     name: ab ${{ matrix.os }} ${{ matrix.n }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
