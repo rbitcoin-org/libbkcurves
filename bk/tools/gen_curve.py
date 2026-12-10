@@ -22,7 +22,9 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "cur
 # 2^(R*N) mod p stays small (see check_field_layout for the bounds).
 LAYOUTS = {
     "bk383": dict(N=7, R=55),
-    "bk511": dict(N=9, R=57),
+    # KARATSUBA: fe_mul forms its column sums with one level of Karatsuba,
+    # splitting the limbs at this index (see emit_mulsqr).
+    "bk511": dict(N=9, R=57, KARATSUBA=5),
     # secp256k1 at upstream's 5x52 layout, only to calibrate the generic field
     # code against upstream's hand-written field_5x52.
     "secp256k1": dict(N=5, R=52),
@@ -105,8 +107,18 @@ class Bound:
 def emit_mulsqr(lay, K, c, fold, sqr):
     """Straight-line C for fe_mul / fe_sqr, following upstream's 5x52 schedule
     generalized to N limbs (see field_nxr_impl.h), and an upper-bound model of
-    every accumulator for inputs of magnitude MUL_MAG."""
+    every accumulator for inputs of magnitude MUL_MAG.
+
+    With lay["KARATSUBA"] = S, fe_mul computes each column sum before the
+    schedule consumes it, with one level of Karatsuba: for lo = limbs 0..S-1
+    and hi = limbs S..N-1, the cross columns are (lo + hi)(lo' + hi') - lo*lo'
+    - hi*hi'. That needs S*S + (N-S)^2 + max(S, N-S)^2 products instead of
+    N^2. Every column sum equals the schoolbook one, so the schedule, its
+    bounds and the result are unchanged. The subtractions are exact in
+    unsigned 128-bit arithmetic: each column's true value is below 2^128, so
+    intermediate wraparound cancels."""
     N, R = lay["N"], lay["R"]
+    S = None if sqr else lay.get("KARATSUBA")
     TOP = K - R * (N - 1)
     SHIFT = R * N - K
     assert 0 < SHIFT and R + SHIFT <= 64, "u = (lo << SHIFT) | tx must fit 64 bits"
@@ -133,14 +145,65 @@ def emit_mulsqr(lay, K, c, fold, sqr):
         return res
 
     def col(acc, bnd, k):
+        if S is not None:
+            w("    %s += %s;" % (acc, kara_col(k)))
+            bnd.add(sum(b for _, _, b in terms(k)))
+            return
         for x, y, b in terms(k):
             w("    secp256k1_u128_accum_mul(&%s, %s, %s);" % (acc, x, y))
             bnd.add(b)
+
+    if S is not None:
+        H = N - S
+        W = max(S, H)
+        assert 0 < H and W <= S + H
+        # Limb sums of lo + hi fit 64 bits.
+        slim = [lim[i] + (lim[S + i] if S + i < N else 0) if i < S else lim[S + i] for i in range(W)]
+        assert max(slim) < 2**64
+
+        parts = {}
+        for name, n, bnds in (("L", S, lim[:S]), ("H", H, lim[S:]), ("M", W, slim)):
+            for k in range(2 * n - 1):
+                prods = []
+                bound = 0
+                for i in range(max(0, k - n + 1), min(k, n - 1) + 1):
+                    j = k - i
+                    if name == "L":
+                        prods.append("(uint128_t)a%d * b->n[%d]" % (i, j))
+                    elif name == "H":
+                        prods.append("(uint128_t)a%d * b->n[%d]" % (S + i, S + j))
+                    else:
+                        prods.append("(uint128_t)sa%d * sb%d" % (i, j))
+                    bound += bnds[i] * bnds[j]
+                assert bound < 2**128, "Karatsuba column overflow"
+                parts["%s%d" % (name, k)] = " + ".join(prods)
+
+        def kara_col(k):
+            t = []
+            if k <= 2 * S - 2:
+                t.append("+ L%d" % k)
+            if 0 <= k - 2 * S <= 2 * H - 2:
+                t.append("+ H%d" % (k - 2 * S))
+            m = k - S
+            if 0 <= m <= 2 * W - 2:
+                t.append("+ M%d" % m)
+                if m <= 2 * S - 2:
+                    t.append("- L%d" % m)
+                if m <= 2 * H - 2:
+                    t.append("- H%d" % m)
+            return "(" + " ".join(t)[2:] + ")"
 
     for i in range(N):
         w("    uint64_t a%d = a->n[%d];" % (i, i))
     w("    uint64_t tn2, tn1, tx, u;")
     w("    secp256k1_uint128 c, d;")
+    if S is not None:
+        for i in range(W):
+            xs = [x for x in (i, S + i) if (x < S if x == i else x < N)]
+            w("    uint64_t sa%d = %s;" % (i, " + ".join("a%d" % x for x in xs)))
+            w("    uint64_t sb%d = %s;" % (i, " + ".join("b->n[%d]" % x for x in xs)))
+        for name, v in parts.items():
+            w("    uint128_t %s = %s;" % (name, v))
     d, cc = Bound(), Bound()
     w("    secp256k1_u128_from_u64(&d, 0);")
     col("d", d, N - 2)
