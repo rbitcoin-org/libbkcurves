@@ -323,10 +323,14 @@ SECP256K1_INLINE static void bk_fe8_sqr_wide_c(uint64_t *t, const uint64_t *a) {
 }
 
 #ifdef BK_FE8_ASM
+/* mul and sqr inline at every call: out of line, each call saves and
+ * restores the callee-saved registers they clobber (r12-r15, x19-x28),
+ * and compilers judge the asm too large to inline on their own. */
+#define BK_FE8_ALWAYS_INLINE __attribute__((always_inline)) SECP256K1_INLINE
 #if defined(__x86_64__)
 
 /* r = a * b, reduced below 2^512. r may alias a or b. */
-SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+BK_FE8_ALWAYS_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
     uint64_t t[8];
     const uint64_t *ap = a, *bp = b;
     __asm__ __volatile__(
@@ -617,7 +621,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
 }
 
 /* r = a^2, reduced below 2^512. r may alias a. */
-SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
+BK_FE8_ALWAYS_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
     uint64_t t[16];
     const uint64_t *ap = a;
     __asm__ __volatile__(
@@ -1251,7 +1255,7 @@ SECP256K1_INLINE static void bk_fe8_mul3half_asm(uint64_t *r) {
 
 #elif defined(__aarch64__)
 
-SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+BK_FE8_ALWAYS_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
     uint64_t t[8];
     __asm__(
         "ldp x12, x13, [%[b], #0]\n"
@@ -1598,7 +1602,7 @@ SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, cons
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x26", "x27", "x28", "cc");
 }
 
-SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
+BK_FE8_ALWAYS_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {
     uint64_t t[8];
     __asm__(
         "ldp x12, x13, [%[a], #0]\n"

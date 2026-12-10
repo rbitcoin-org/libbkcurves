@@ -164,7 +164,7 @@ def emit_lines(o, L):
 
 def emit_mul_asm(o):
     o.append("/* r = a * b, reduced below 2^512. r may alias a or b. */")
-    o.append("SECP256K1_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {")
+    o.append("BK_FE8_ALWAYS_INLINE static void bk_fe8_mul_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {")
     o.append("    uint64_t t[8];")
     o.append("    const uint64_t *ap = a, *bp = b;")
     o.append("    __asm__ __volatile__(")
@@ -209,7 +209,7 @@ def emit_mul_asm(o):
 
 def emit_sqr_asm(o):
     o.append("/* r = a^2, reduced below 2^512. r may alias a. */")
-    o.append("SECP256K1_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {")
+    o.append("BK_FE8_ALWAYS_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) {")
     o.append("    uint64_t t[16];")
     o.append("    const uint64_t *ap = a;")
     o.append("    __asm__ __volatile__(")
@@ -1060,7 +1060,8 @@ ARM_KERNELS = [
 
 def emit_arm64(o):
     for name, args, fn, operands, mem_out, mem_in, needs_t in ARM_KERNELS:
-        o.append("SECP256K1_INLINE static void %s(%s) {" % (name, args))
+        inline = "BK_FE8_ALWAYS_INLINE" if needs_t else "SECP256K1_INLINE"
+        o.append("%s static void %s(%s) {" % (inline, name, args))
         if needs_t:
             o.append("    uint64_t t[8];")
         o.append("    __asm__(")
@@ -1271,6 +1272,10 @@ def main():
     emit_reduce(o)
     emit_mul_c(o)
     o.append("#ifdef BK_FE8_ASM")
+    o.append("/* mul and sqr inline at every call: out of line, each call saves and")
+    o.append(" * restores the callee-saved registers they clobber (r12-r15, x19-x28),")
+    o.append(" * and compilers judge the asm too large to inline on their own. */")
+    o.append("#define BK_FE8_ALWAYS_INLINE __attribute__((always_inline)) SECP256K1_INLINE")
     o.append("#if defined(__x86_64__)")
     o.append("")
     emit_mul_asm(o)
