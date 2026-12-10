@@ -333,6 +333,39 @@ def emit_small_asm(o):
     o.append("}")
     o.append("")
 
+    # r = a - 2b: subtract b twice, count the borrows k (each a 2^512 = 2C
+    # wrap), take k*2C from word 0, and 2C once more if that borrows through.
+    o.append("SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {")
+    o.append("    uint64_t scratch_a, scratch_c;")
+    o.append("    __asm__ __volatile__(")
+    L = []
+    for k in range(N):
+        L.append("movq %d(%%[a]), %s" % (8 * k, W[k]))
+    for rep in range(2):
+        L.append("subq 0(%%[b]), %s" % W[0])
+        for k in range(1, N):
+            L.append("sbbq %d(%%[b]), %s" % (8 * k, W[k]))
+        L.append("sbbq $0, %s" % ("%rax" if rep == 0 else "%rcx"))
+    L.append("addq %rcx, %rax")
+    L.append("negq %rax")
+    L.append("imulq $0x%x, %%rax, %%rax" % TWO_C)
+    L.append("subq %%rax, %s" % W[0])
+    for k in range(1, N):
+        L.append("sbbq $0, %s" % W[k])
+    L.append("sbbq %rax, %rax")
+    L.append("andq $0x%x, %%rax" % TWO_C)
+    L.append("subq %%rax, %s" % W[0])
+    for k in range(N):
+        L.append("movq %s, %d(%%[r])" % (W[k], 8 * k))
+    emit_lines2(o, L)
+    o.append('        : "=&a"(scratch_a), "=&c"(scratch_c)')
+    o.append('        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "0"((uint64_t)0), "1"((uint64_t)0)')
+    o.append('        : "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");')
+    o.append("    (void)scratch_a;")
+    o.append("    (void)scratch_c;")
+    o.append("}")
+    o.append("")
+
     # r *= k (k small): mulx row, top word below 2^6, fold top*2C.
     o.append("SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {")
     o.append("    __asm__ __volatile__(")
@@ -881,6 +914,29 @@ def arm_sub():
     return L
 
 
+def arm_sub2():
+    """r = a - 2b. 2b is formed with extr (no flags) as eight words plus a top
+    bit; k = that top bit plus the chain's borrow counts the 2^512 = 2C
+    wraps, so k*2C (k <= 2) comes off word 0, branching out of line on the
+    rare borrow there."""
+    L, R = [], A_REGS
+    B = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
+    C2, k, d = "x21", "x22", "x23"
+    arm_load(L, R, "a")
+    arm_load(L, B, "b")
+    L.extend(arm_const(C2, TWO_C))
+    L.append("lsr %s, %s, #63" % (k, B[N - 1]))
+    for j in range(N - 1, 0, -1):
+        L.append("extr %s, %s, %s, #63" % (B[j], B[j], B[j - 1]))
+    L.append("lsl %s, %s, #1" % (B[0], B[0]))
+    for j in range(N):
+        L.append("%s %s, %s, %s" % ("subs" if j == 0 else "sbcs", R[j], R[j], B[j]))
+    L.append("cinc %s, %s, cc" % (k, k))
+    L.append("mul %s, %s, %s" % (d, k, C2))
+    arm_fold_sub_store(L, R, d, C2, "x24")
+    return L
+
+
 def arm_negate():
     L, R = [], A_REGS
     C2m1, C2, tmp = "x21", "x22", "x23"
@@ -915,10 +971,8 @@ def arm_mul_int():
     return L
 
 
-def arm_half():
-    L, R = [], A_REGS
-    mask, p0, ptop, cy = "x21", "x22", "x23", "x24"
-    arm_load(L, R, "r")
+def arm_half_store(L, R, mask, p0, ptop, cy):
+    """R (below 2^512) / 2: add p if odd, into 513 bits, shift right; store."""
     L.append("and %s, %s, #1" % (mask, R[0]))
     L.append("neg %s, %s" % (mask, mask))
     L.extend(arm_const(p0, C))
@@ -935,6 +989,44 @@ def arm_half():
     L.append("extr %s, %s, %s, #1" % (R[N - 1], cy, R[N - 1]))
     for j in range(0, N, 2):
         L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+
+
+def arm_half():
+    L, R = [], A_REGS
+    arm_load(L, R, "r")
+    arm_half_store(L, R, "x21", "x22", "x23", "x24")
+    return L
+
+
+def arm_mul3half():
+    """r = 3r/2 in one pass: r + 2r (2r by extr), fold the top (<= 2) times
+    2C into word 0 (branching out of line on the rare carry there), then
+    halve as arm_half does."""
+    L, R, D = [], A_REGS, B_REGS
+    C2, top, d = "x21", "x22", "x23"
+    arm_load(L, R, "r")
+    L.append("lsr %s, %s, #63" % (top, R[N - 1]))
+    for j in range(N - 1, 0, -1):
+        L.append("extr %s, %s, %s, #63" % (D[j], R[j], R[j - 1]))
+    L.append("lsl %s, %s, #1" % (D[0], R[0]))
+    for j in range(N):
+        L.append("%s %s, %s, %s" % ("adds" if j == 0 else "adcs", R[j], R[j], D[j]))
+    L.append("adc %s, %s, xzr" % (top, top))
+    L.extend(arm_const(C2, TWO_C))
+    L.append("mul %s, %s, %s" % (d, top, C2))
+    L.append("adds %s, %s, %s" % (R[0], R[0], d))
+    L.append("b.cs 1f")
+    L.append("2:")
+    arm_half_store(L, R, "x24", "x25", "x26", "x27")
+    L.append("b 3f")
+    L.append("1:")
+    L.append("adds %s, %s, #1" % (R[1], R[1]))
+    for j in range(2, N):
+        L.append("adcs %s, %s, xzr" % (R[j], R[j]))
+    L.append("csel %s, %s, xzr, cs" % (d, C2))
+    L.append("add %s, %s, %s" % (R[0], R[0], d))
+    L.append("b 2b")
+    L.append("3:")
     return L
 
 
@@ -962,11 +1054,15 @@ ARM_KERNELS = [
     ("bk_fe8_sub_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_sub,
      '[r] "r"(r), [a] "r"(a), [b] "r"(b)',
      '"=m"(*%sr)' % W8, '"m"(*%sa), "m"(*%sb)' % (CW8, CW8), False),
+    ("bk_fe8_sub2_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_sub2,
+     '[r] "r"(r), [a] "r"(a), [b] "r"(b)',
+     '"=m"(*%sr)' % W8, '"m"(*%sa), "m"(*%sb)' % (CW8, CW8), False),
     ("bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", arm_negate, '[r] "r"(r), [a] "r"(a)',
      '"=m"(*%sr)' % W8, '"m"(*%sa)' % CW8, False),
     ("bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", arm_mul_int, '[r] "r"(r), [k] "r"(k)',
      '"+m"(*%sr)' % W8, None, False),
     ("bk_fe8_half_asm", "uint64_t *r", arm_half, '[r] "r"(r)', '"+m"(*%sr)' % W8, None, False),
+    ("bk_fe8_mul3half_asm", "uint64_t *r", arm_mul3half, '[r] "r"(r)', '"+m"(*%sr)' % W8, None, False),
 ]
 
 
@@ -1108,6 +1204,11 @@ def sim_arm64(prog, mem, ptrs, k=None):
             reg[d] = M64 if (c if args[1] == "cs" else 1 - c) else 0
         elif op == "lsr":
             reg[d] = val(args[1]) >> val(args[2])
+        elif op == "cinc":
+            if c is None:
+                _undef(ln)
+            cond = {"cs": c == 1, "cc": c == 0}[args[2]]
+            reg[args[0]] = (val(args[1]) + (1 if cond else 0)) & M64
         elif op == "csel":
             reg[d] = val(args[1]) if (c if args[3] == "cs" else 1 - c) else val(args[2])
         elif op == "cset":
@@ -1150,8 +1251,11 @@ def check_arm64(trials=3000):
             ("bk_fe8_negate_asm", {"r": [0] * 8, "a": words(a)}, -a, None),
             ("bk_fe8_sub_asm", {"r": [0] * 8, "a": words(a), "b": words(b)}, a - b, None),
             ("bk_fe8_sub_asm", {"r": [0] * 8, "a": words(b), "b": words(a)}, b - a, None),
+            ("bk_fe8_sub2_asm", {"r": [0] * 8, "a": words(a), "b": words(b)}, a - 2 * b, None),
+            ("bk_fe8_sub2_asm", {"r": [0] * 8, "a": words(b), "b": words(a)}, b - 2 * a, None),
             ("bk_fe8_mul_int_asm", {"r": words(a)}, a * k, k),
             ("bk_fe8_half_asm", {"r": words(a)}, a * pow(2, -1, P), None),
+            ("bk_fe8_mul3half_asm", {"r": words(a)}, 3 * a * pow(2, -1, P), None),
         ]
         for name, mem, want, kk in cases:
             before = SIM_TAKEN.get("b.cs 1f", 0) + SIM_TAKEN.get("b.cc 1f", 0)

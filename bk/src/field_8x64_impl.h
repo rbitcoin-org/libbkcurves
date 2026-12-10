@@ -221,6 +221,17 @@ SECP256K1_INLINE static void secp256k1_fe_impl_sub(secp256k1_fe *r, const secp25
 #endif
 }
 
+SECP256K1_INLINE static void secp256k1_fe_impl_sub2(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m) {
+#if defined(BK_FE8_ASM) && !defined(BK_FE8_NO_SMALL_ASM) /* lab knob: asm mul/sqr only */
+    (void)m;
+    bk_fe8_sub2_asm(r->n, a->n, b->n);
+#else
+    secp256k1_fe t = *b;
+    secp256k1_fe_impl_sub(r, a, &t, m);
+    secp256k1_fe_impl_sub(r, r, &t, m);
+#endif
+}
+
 SECP256K1_INLINE static void secp256k1_fe_impl_mul_int_unchecked(secp256k1_fe *r, int a) {
 #if defined(BK_FE8_ASM) && !defined(BK_FE8_NO_SMALL_ASM) /* lab knob: asm mul/sqr only */
     bk_fe8_mul_int_asm(r->n, (uint64_t)a);
@@ -409,6 +420,16 @@ static int secp256k1_fe_impl_is_square_var(const secp256k1_fe *x) {
     z = 0;
     for (i = 1; i < 8; i++) z |= t.n[i];
     return z == 0 && t.n[0] <= 1;
+}
+
+/* 3r/2 (doubling's L = 3/2 X^2). */
+SECP256K1_INLINE static void secp256k1_fe_impl_mul_3_half(secp256k1_fe *r) {
+#if defined(BK_FE8_ASM) && defined(__aarch64__) && !defined(BK_FE8_NO_SMALL_ASM)
+    bk_fe8_mul3half_asm(r->n);
+#else
+    secp256k1_fe_impl_mul_int_unchecked(r, 3);
+    secp256k1_fe_impl_half(r);
+#endif
 }
 
 #endif /* SECP256K1_FIELD_REPR_IMPL_H */

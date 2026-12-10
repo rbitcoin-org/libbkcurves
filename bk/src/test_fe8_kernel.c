@@ -153,9 +153,21 @@ int main(void) {
         bk_fe8_sub_asm(y, b, a);
         if (memcmp(x, y, sizeof(x))) failures++;
 
+        c_sub(x, a, b); c_sub(x, x, b);
+        memcpy(y, a, sizeof(y)); bk_fe8_sub2_asm(y, y, b); /* r aliases a */
+        if (memcmp(x, y, sizeof(x))) failures++;
+        memcpy(y, b, sizeof(y)); bk_fe8_sub2_asm(y, a, y); /* r aliases b */
+        if (memcmp(x, y, sizeof(x))) failures++;
+
         memcpy(x, a, sizeof(x)); c_mul_int(x, k);
         memcpy(y, a, sizeof(y)); bk_fe8_mul_int_asm(y, k);
         if (memcmp(x, y, sizeof(x))) failures++;
+
+#if defined(__aarch64__)
+        memcpy(x, a, sizeof(x)); c_mul_int(x, 3); c_half(x);
+        memcpy(y, a, sizeof(y)); bk_fe8_mul3half_asm(y);
+        if (memcmp(x, y, sizeof(x))) failures++;
+#endif
 
         memcpy(x, a, sizeof(x)); c_half(x);
         memcpy(y, a, sizeof(y)); bk_fe8_half_asm(y);

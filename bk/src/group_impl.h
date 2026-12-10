@@ -421,14 +421,11 @@ static SECP256K1_INLINE void secp256k1_gej_double(secp256k1_gej *r, const secp25
     secp256k1_fe_mul(&r->z, &a->z, &a->y); /* Z3 = Y1*Z1 (1) */
     secp256k1_fe_sqr(&s, &a->y);           /* S = Y1^2 (1) */
     secp256k1_fe_sqr(&l, &a->x);           /* L = X1^2 (1) */
-    secp256k1_fe_mul_int(&l, 3);           /* L = 3*X1^2 (3) */
-    secp256k1_fe_half(&l);                 /* L = 3/2*X1^2 (2) */
+    secp256k1_fe_mul_3_half(&l);           /* L = 3/2*X1^2 (2) */
     secp256k1_fe_mul(&t, &s, &a->x);       /* T = X1*S (1) */
     secp256k1_fe_sqr(&r->x, &l);           /* X3 = L^2 (1) */
     secp256k1_fe_sqr(&s, &s);              /* S' = S^2 (1) */
-    r->y = t;
-    secp256k1_fe_add(&r->y, &t);           /* 2*T (2) */
-    secp256k1_fe_sub(&r->x, &r->x, &r->y, 2); /* X3 = L^2 - 2*T (4) */
+    secp256k1_fe_sub2(&r->x, &r->x, &t, 1); /* X3 = L^2 - 2*T (4) */
     secp256k1_fe_sub(&t, &t, &r->x, 4);    /* T' = T - X3 (6) */
     secp256k1_fe_mul(&r->y, &t, &l);       /* Y3 = L*(T - X3) (1) */
     secp256k1_fe_sub(&r->y, &r->y, &s, 1); /* Y3 = L*(T - X3) - S^2 (3) */
@@ -513,20 +510,20 @@ static void secp256k1_gej_add_var(secp256k1_gej *r, const secp256k1_gej *a, cons
     }
     secp256k1_fe_mul(&r->z, &a->z, &t);
 
+    /* Upstream negates H^2; here H3 and T stay positive and subtraction
+     * replaces that negation: X3 = I^2 - H3 - 2T, Y3 = (X3 - T)*I - H3*S1. */
     secp256k1_fe_sqr(&h2, &h);
-    secp256k1_fe_negate(&h2, &h2, 1);
-    secp256k1_fe_mul(&h3, &h2, &h);
-    secp256k1_fe_mul(&t, &u1, &h2);
+    secp256k1_fe_mul(&h3, &h2, &h);            /* H3 = H^3 (1) */
+    secp256k1_fe_mul(&t, &u1, &h2);            /* T = U1*H^2 (1) */
 
     secp256k1_fe_sqr(&r->x, &i);
-    secp256k1_fe_add(&r->x, &h3);
-    secp256k1_fe_add(&r->x, &t);
-    secp256k1_fe_add(&r->x, &t);
+    secp256k1_fe_sub2(&r->x, &r->x, &t, 1);    /* I^2 - 2T (4) */
+    secp256k1_fe_sub(&r->x, &r->x, &h3, 1);    /* X3 = I^2 - 2T - H3 (6) */
 
-    secp256k1_fe_add(&t, &r->x);
+    secp256k1_fe_sub(&t, &r->x, &t, 1);        /* X3 - T (8) */
     secp256k1_fe_mul(&r->y, &t, &i);
     secp256k1_fe_mul(&h3, &h3, &s1);
-    secp256k1_fe_add(&r->y, &h3);
+    secp256k1_fe_sub(&r->y, &r->y, &h3, 1);    /* Y3 = (X3 - T)*I - H3*S1 (3) */
 
     SECP256K1_GEJ_VERIFY(r);
 }
@@ -575,20 +572,20 @@ static void secp256k1_gej_add_ge_var(secp256k1_gej *r, const secp256k1_gej *a, c
     }
     secp256k1_fe_mul(&r->z, &a->z, &h);
 
+    /* Upstream negates H^2; here H3 and T stay positive and subtraction
+     * replaces that negation: X3 = I^2 - H3 - 2T, Y3 = (X3 - T)*I - H3*S1. */
     secp256k1_fe_sqr(&h2, &h);
-    secp256k1_fe_negate(&h2, &h2, 1);
-    secp256k1_fe_mul(&h3, &h2, &h);
-    secp256k1_fe_mul(&t, &u1, &h2);
+    secp256k1_fe_mul(&h3, &h2, &h);            /* H3 = H^3 (1) */
+    secp256k1_fe_mul(&t, &u1, &h2);            /* T = U1*H^2 (1) */
 
     secp256k1_fe_sqr(&r->x, &i);
-    secp256k1_fe_add(&r->x, &h3);
-    secp256k1_fe_add(&r->x, &t);
-    secp256k1_fe_add(&r->x, &t);
+    secp256k1_fe_sub2(&r->x, &r->x, &t, 1);    /* I^2 - 2T (4) */
+    secp256k1_fe_sub(&r->x, &r->x, &h3, 1);    /* X3 = I^2 - 2T - H3 (6) */
 
-    secp256k1_fe_add(&t, &r->x);
+    secp256k1_fe_sub(&t, &r->x, &t, 1);        /* X3 - T (8) */
     secp256k1_fe_mul(&r->y, &t, &i);
     secp256k1_fe_mul(&h3, &h3, &s1);
-    secp256k1_fe_add(&r->y, &h3);
+    secp256k1_fe_sub(&r->y, &r->y, &h3, 1);    /* Y3 = (X3 - T)*I - H3*S1 (3) */
 
     SECP256K1_GEJ_VERIFY(r);
     if (rzr != NULL) SECP256K1_FE_VERIFY(rzr);
@@ -646,20 +643,20 @@ static void secp256k1_gej_add_zinv_var(secp256k1_gej *r, const secp256k1_gej *a,
     r->infinity = 0;
     secp256k1_fe_mul(&r->z, &a->z, &h);
 
+    /* Upstream negates H^2; here H3 and T stay positive and subtraction
+     * replaces that negation: X3 = I^2 - H3 - 2T, Y3 = (X3 - T)*I - H3*S1. */
     secp256k1_fe_sqr(&h2, &h);
-    secp256k1_fe_negate(&h2, &h2, 1);
-    secp256k1_fe_mul(&h3, &h2, &h);
-    secp256k1_fe_mul(&t, &u1, &h2);
+    secp256k1_fe_mul(&h3, &h2, &h);            /* H3 = H^3 (1) */
+    secp256k1_fe_mul(&t, &u1, &h2);            /* T = U1*H^2 (1) */
 
     secp256k1_fe_sqr(&r->x, &i);
-    secp256k1_fe_add(&r->x, &h3);
-    secp256k1_fe_add(&r->x, &t);
-    secp256k1_fe_add(&r->x, &t);
+    secp256k1_fe_sub2(&r->x, &r->x, &t, 1);    /* I^2 - 2T (4) */
+    secp256k1_fe_sub(&r->x, &r->x, &h3, 1);    /* X3 = I^2 - 2T - H3 (6) */
 
-    secp256k1_fe_add(&t, &r->x);
+    secp256k1_fe_sub(&t, &r->x, &t, 1);        /* X3 - T (8) */
     secp256k1_fe_mul(&r->y, &t, &i);
     secp256k1_fe_mul(&h3, &h3, &s1);
-    secp256k1_fe_add(&r->y, &h3);
+    secp256k1_fe_sub(&r->y, &r->y, &h3, 1);    /* Y3 = (X3 - T)*I - H3*S1 (3) */
 
     SECP256K1_GEJ_VERIFY(r);
 }
