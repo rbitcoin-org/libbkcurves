@@ -51,15 +51,16 @@ done
 
 # Per variant: median over rounds of secp and bk parse+verify, their ratio,
 # and the asm field timings.
-printf "\n%-28s %9s %9s %7s %7s %7s %8s %8s\n" variant "secp us" "bk us" ratio mul sqr inv sqrt
+printf "\n%-28s %9s %9s %7s %7s %7s %8s %8s %9s %7s\n" variant "secp us" "bk us" ratio mul sqr inv sqrt "383 us" "383 r"
 for v in "${V[@]}"; do
     for r in $(seq 1 "$ROUNDS"); do
         s=$(awk '/^secp256k1 \(BIP 340\)/ {print $(NF-2)}' "$WORK/$v.vb.$r")
         b=$(awk '/^bk511 8x64 asm/ {print $(NF-2)}' "$WORK/$v.vb.$r")
         f=$(awk '/^bk511 8x64 asm/ {print $4, $5, $6, $7}' "$WORK/$v.fe.$r")
-        echo "$s $b $(echo "$s $b" | awk '{printf "%.4f", $2/$1}') $f"
+        c=$(awk '/^bk383/ {print $(NF-2)}' "$WORK/$v.vb.$r")
+        echo "$s $b $(echo "$s $b" | awk '{printf "%.4f", $2/$1}') $f $c $(echo "$s ${c:-0}" | awk '{printf "%.4f", $2/$1}')"
     done | sort -k3 -n | awk -v v="$v" -v n="$ROUNDS" '
-        { s[NR]=$1; b[NR]=$2; q[NR]=$3; m[NR]=$4; sq[NR]=$5; iv[NR]=$6; sr[NR]=$7 }
-        END { k=int((n+1)/2); printf "%-28s %9.2f %9.2f %7.4f %7.2f %7.2f %8.1f %8.1f\n", v, s[k], b[k], q[k], m[k], sq[k], iv[k], sr[k] }'
+        { s[NR]=$1; b[NR]=$2; q[NR]=$3; m[NR]=$4; sq[NR]=$5; iv[NR]=$6; sr[NR]=$7; c[NR]=$8; cr[NR]=$9 }
+        END { k=int((n+1)/2); printf "%-28s %9.2f %9.2f %7.4f %7.2f %7.2f %8.1f %8.1f %9.2f %7.4f\n", v, s[k], b[k], q[k], m[k], sq[k], iv[k], sr[k], c[k], cr[k] }'
 done
 echo "(median round by ratio; field ns from that round)"

@@ -29,11 +29,11 @@ int main(int argc, char **argv) {
     int i, bad = 0;
 
     bench_verify_secp256k1(&r[0], iters, rounds);
-    /* BK_BENCH_ASM_ONLY=1: time only secp256k1 and the asm backend (A/B runs). */
+    bench_verify_bk383(&r[1], iters, rounds);
+    /* BK_BENCH_ASM_ONLY=1: skip the portable bk511 backends (A/B runs). */
     if (getenv("BK_BENCH_ASM_ONLY")) {
-        r[1].ok = r[2].ok = r[3].ok = -3;
+        r[2].ok = r[3].ok = -3;
     } else {
-        bench_verify_bk383(&r[1], iters, rounds);
         bench_verify_bk511(&r[2], iters, rounds);
         bench_verify_bk511_8x64c(&r[3], iters, rounds);
     }
