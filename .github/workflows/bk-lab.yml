@@ -16,7 +16,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ab:
+    # Old and new kernels, gcc and clang, interleaved in one job (bk/lab/ab.sh).
+    name: ab ${{ matrix.os }} ${{ matrix.n }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, ccs: gcc clang, n: 1 }
+          - { os: ubuntu-24.04, ccs: gcc clang, n: 2 }
+          - { os: ubuntu-24.04-arm, ccs: gcc clang, n: 1 }
+          - { os: ubuntu-24.04-arm, ccs: gcc clang, n: 2 }
+          - { os: macos-26, ccs: clang, n: 1 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: A/B
+        env:
+          AB_REFS: ${{ vars.AB_REFS || 'origin/main HEAD' }}
+          AB_CCS: ${{ matrix.ccs }}
+          AB_ROUNDS: 5
+        run: bash bk/lab/ab.sh | tee ab-out.txt
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat ab-out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   lab:
+    if: ${{ false }} # core probes: done; re-enable when a new probe is needed
     name: ${{ matrix.os }} ${{ matrix.cc }} ${{ matrix.n }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -46,6 +76,7 @@ jobs:
           path: lab-out.txt
 
   bench:
+    if: ${{ false }} # superseded by ab while kernels are being tuned
     name: bench ${{ matrix.os }} ${{ matrix.cc }} ${{ matrix.n }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
