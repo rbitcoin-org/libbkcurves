@@ -12,8 +12,12 @@ Emits:
 and, only under BK_FE8_ASM, assembly for x86-64 (BMI2 mulx, ADX adcx/adox)
 or AArch64 (mul/umulh, adds/adcs), with the same names:
   bk_fe8_mul_asm / bk_fe8_sqr_asm         product and reduction fused
-  bk_fe8_add_asm / bk_fe8_negate_asm / bk_fe8_mul_int_asm / bk_fe8_half_asm
-All of it is constant time.
+  bk_fe8_add_asm / bk_fe8_sub_asm / bk_fe8_sub2_asm / bk_fe8_negate_asm /
+  bk_fe8_mul_int_asm / bk_fe8_half_asm / bk_fe8_mul3half_asm
+  bk_fe8_sqr_n_asm (AArch64)                repeated squaring in registers
+The portable C is constant time. The assembly is not: its folds branch on
+a rare carry, so it is for verification only (public inputs), never for
+signing or ecmult_const.
 
     python3 bk/tools/gen_fe8x64.py
 """
