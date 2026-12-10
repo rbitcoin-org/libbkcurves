@@ -575,11 +575,14 @@ def st(L, reg, ptr, i):
     L.append("str %s, [%%[%s], #%d]" % (reg, ptr, 8 * i))
 
 
-def reduce_regs(L, H, low_ptr, low_off, pool):
+def reduce_regs(L, H, low_ptr, low_off, pool, R=None, store=True):
     """Words 0..7 at [low_ptr + low_off], words 8..15 in registers H; r =
-    the 512-bit fold. Same arithmetic as gen_fe8x64.arm_reduce."""
+    the 512-bit fold, into registers R (from the pool unless given), then
+    stored to [r] unless store is False."""
+    if R is not None:
+        pool.free = [x for x in pool.free if x not in R]
     C2 = pool.get()
-    R = [pool.get() for _ in range(N)]
+    R = R or [pool.get() for _ in range(N)]
     top, tmp, lo, hi = pool.get(), pool.get(), pool.get(), pool.get()
     L.extend(arm_const(C2, TWO_C))
     for j in range(N):
@@ -594,7 +597,7 @@ def reduce_regs(L, H, low_ptr, low_off, pool):
         else:
             L.append("adc %s, %s, %s" % (top, top, hi))
     L.append("mul %s, %s, %s" % (tmp, top, C2))
-    arm_fold_store(L, R, tmp, C2, top)
+    arm_fold_store(L, R, tmp, C2, top, store)
 
 
 def reduce_regs_madd(L, H, low_ptr, low_off, pool):
@@ -686,11 +689,13 @@ def arm_rows_mul(reduce=None):
         else:
             L.append("adc %s, %s, %s" % (w[i + N], w[i + N], tmp))
         pool.put(ai)
-        st(L, w[i], "t", i)
+        # Low word i is final: park it in r[i]. a[i] is already read and b
+        # is in registers, so this is safe when r aliases a or b.
+        st(L, w[i], "r", i)
         pool.put(w[i])
     H = [w[k] for k in range(N, 2 * N)]
     pool2 = Pool([r for r in WORK if r not in H])
-    (reduce or reduce_regs)(L, H, "t", 0, pool2)
+    (reduce or reduce_regs)(L, H, "r", 0, pool2)
     return L
 
 
@@ -740,10 +745,15 @@ def arm_rows_mul_hb(batch=4):
     return L
 
 
-def arm_rows_sqr(reduce=None):
+def arm_rows_sqr(reduce=None, loop=False):
+    """r = a^2. With loop, r = a^(2^n): a is loaded once, each square's
+    reduction folds straight back into the registers that held a, and r is
+    stored once (repeated squaring in sqrt and inversion chains)."""
     L = []
     A = ["x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20"]
     arm_load(L, A, "a")
+    if loop:
+        L.append("9:")
     pool = Pool(["x%d" % i for i in range(4, 12)] + ["x21", "x22", "x23", "x26", "x27", "x28", "x30"])
     R = type("Rows", (), {})()
     R.w = {}
@@ -816,20 +826,27 @@ def arm_rows_sqr(reduce=None):
         L.append("mul %s, %s, %s" % (lo, A[i], A[i]))
         L.append("umulh %s, %s, %s" % (hi, A[i], A[i]))
         if i == 0:
-            st(L, lo, "t", 0)
+            st(L, lo, "r", 0)  # a is in registers: r may alias it
             L.append("adds %s, %s, %s" % (w[1], w[1], hi))
         else:
             L.append("adcs %s, %s, %s" % (w[2 * i], w[2 * i], lo))
             L.append("adcs %s, %s, %s" % (w[2 * i + 1], w[2 * i + 1], hi))
     for k in range(1, N):
-        st(L, w[k], "t", k)
+        st(L, w[k], "r", k)
     H = [w[k] for k in range(N, 2 * N)]
     pool2 = Pool([r for r in WORK if r not in H])
-    (reduce or reduce_regs)(L, H, "t", 0, pool2)
+    if loop:
+        reduce_regs(L, H, "r", 0, pool2, R=A, store=False)
+        L.append("sub %[n], %[n], #1")
+        L.append("cbnz %[n], 9b")
+        for j in range(0, N, 2):
+            L.append("stp %s, %s, [%%[r], #%d]" % (A[j], A[j + 1], 8 * j))
+        return L
+    (reduce or reduce_regs)(L, H, "r", 0, pool2)
     return L
 
 
-def arm_fold_store(L, R, addend, C2, tmp):
+def arm_fold_store(L, R, addend, C2, tmp, store=True):
     """R (8 registers) += addend at word 0, then store R to [r].
 
     A carry out of word 0 is rare (addend < 2^55, so at most ~2^-9 of the
@@ -840,8 +857,9 @@ def arm_fold_store(L, R, addend, C2, tmp):
     L.append("adds %s, %s, %s" % (R[0], R[0], addend))
     L.append("b.cs 1f")
     L.append("2:")
-    for j in range(0, N, 2):
-        L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
+    if store:
+        for j in range(0, N, 2):
+            L.append("stp %s, %s, [%%[r], #%d]" % (R[j], R[j + 1], 8 * j))
     L.append("b 3f")
     L.append("1:")
     L.append("adds %s, %s, #1" % (R[1], R[1]))
@@ -1033,34 +1051,43 @@ def arm_mul3half():
 # uint64_t[8], not a struct: an array of uint64_t aliases every uint64_t
 # access, so type-based alias analysis cannot separate the asm's memory
 # effect from the field code's reads (a struct type here miscompiled
-# under GCC and clang on Linux).
+# under GCC and clang on Linux). "Q" (one base register, no offset) rather
+# than "m": with mul and sqr inlined, GCC otherwise wanted a second address
+# register per operand, and the kernels leave too few. mul and sqr park
+# the low half of the product in r instead of a scratch t for the same
+# reason.
 ARM_KERNELS = [
     ("bk_fe8_mul_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_rows_mul,
-     '[r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)',
-     '"=m"(*%sr), "=m"(*%st)' % (W8, W8), '"m"(*%sa), "m"(*%sb)' % (CW8, CW8), True),
+     '[r] "r"(r), [a] "r"(a), [b] "r"(b)',
+     '"=Q"(*%sr)' % W8, '"Q"(*%sa), "Q"(*%sb)' % (CW8, CW8), False),
     ("bk_fe8_sqr_asm", "uint64_t *r, const uint64_t *a", arm_rows_sqr,
-     '[r] "r"(r), [a] "r"(a), [t] "r"(t)',
-     '"=m"(*%sr), "=m"(*%st)' % (W8, W8), '"m"(*%sa)' % CW8, True),
+     '[r] "r"(r), [a] "r"(a)',
+     '"=Q"(*%sr)' % W8, '"Q"(*%sa)' % CW8, False),
+    ("bk_fe8_sqr_n_asm", "uint64_t *r, const uint64_t *a, uint64_t n", lambda: arm_rows_sqr(loop=True),
+     '[r] "r"(r), [a] "r"(a)',
+     '[n] "+r"(n), "=Q"(*%sr)' % W8, '"Q"(*%sa)' % CW8, False),
     ("bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", arm_add, '[r] "r"(r), [a] "r"(a)',
-     '"+m"(*%sr)' % W8, '"m"(*%sa)' % CW8, False),
+     '"+Q"(*%sr)' % W8, '"Q"(*%sa)' % CW8, False),
     ("bk_fe8_sub_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_sub,
      '[r] "r"(r), [a] "r"(a), [b] "r"(b)',
-     '"=m"(*%sr)' % W8, '"m"(*%sa), "m"(*%sb)' % (CW8, CW8), False),
+     '"=Q"(*%sr)' % W8, '"Q"(*%sa), "Q"(*%sb)' % (CW8, CW8), False),
     ("bk_fe8_sub2_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_sub2,
      '[r] "r"(r), [a] "r"(a), [b] "r"(b)',
-     '"=m"(*%sr)' % W8, '"m"(*%sa), "m"(*%sb)' % (CW8, CW8), False),
+     '"=Q"(*%sr)' % W8, '"Q"(*%sa), "Q"(*%sb)' % (CW8, CW8), False),
     ("bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", arm_negate, '[r] "r"(r), [a] "r"(a)',
-     '"=m"(*%sr)' % W8, '"m"(*%sa)' % CW8, False),
+     '"=Q"(*%sr)' % W8, '"Q"(*%sa)' % CW8, False),
     ("bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", arm_mul_int, '[r] "r"(r), [k] "r"(k)',
-     '"+m"(*%sr)' % W8, None, False),
-    ("bk_fe8_half_asm", "uint64_t *r", arm_half, '[r] "r"(r)', '"+m"(*%sr)' % W8, None, False),
-    ("bk_fe8_mul3half_asm", "uint64_t *r", arm_mul3half, '[r] "r"(r)', '"+m"(*%sr)' % W8, None, False),
+     '"+Q"(*%sr)' % W8, None, False),
+    ("bk_fe8_half_asm", "uint64_t *r", arm_half, '[r] "r"(r)', '"+Q"(*%sr)' % W8, None, False),
+    ("bk_fe8_mul3half_asm", "uint64_t *r", arm_mul3half, '[r] "r"(r)', '"+Q"(*%sr)' % W8, None, False),
 ]
 
 
 def emit_arm64(o):
     for name, args, fn, operands, mem_out, mem_in, needs_t in ARM_KERNELS:
-        inline = "BK_FE8_ALWAYS_INLINE" if needs_t else "SECP256K1_INLINE"
+        # sqr_n stays a function: it runs once per long chain of squares.
+        inline = {"bk_fe8_mul_asm": "BK_FE8_ALWAYS_INLINE", "bk_fe8_sqr_asm": "BK_FE8_ALWAYS_INLINE",
+                  "bk_fe8_sqr_n_asm": "__attribute__((noinline))"}.get(name, "SECP256K1_INLINE")
         o.append("%s static void %s(%s) {" % (inline, name, args))
         if needs_t:
             o.append("    uint64_t t[8];")
@@ -1092,7 +1119,7 @@ def _undef(ln):
 def sim_arm64(prog, mem, ptrs, k=None):
     """Runs prog. mem: dict name -> list of words; ptrs: operand -> name."""
     import re
-    reg = {"xzr": 0}
+    reg = {"xzr": 0, "%[n]": k}
     c = None  # flags are undefined on entry: reading them first is a bug
     def val(x):
         x = x.strip()
@@ -1238,8 +1265,8 @@ def check_arm64(trials=3000):
             a, b = 2**512 - 1, -(-((t % 5 + 1) * 2**512) // (TWO_C - 1))
         k = rng.randrange(1, 33)
         cases = [
-            ("bk_fe8_mul_asm", {"r": [0] * 8, "a": words(a), "b": words(b), "t": [0] * 8}, a * b, None),
-            ("bk_fe8_sqr_asm", {"r": [0] * 8, "a": words(a), "t": [0] * 8}, a * a, None),
+            ("bk_fe8_mul_asm", {"r": [0] * 8, "a": words(a), "b": words(b)}, a * b, None),
+            ("bk_fe8_sqr_asm", {"r": [0] * 8, "a": words(a)}, a * a, None),
             ("bk_fe8_add_asm", {"r": words(a), "a": words(b)}, a + b, None),
             ("bk_fe8_negate_asm", {"r": [0] * 8, "a": words(a)}, -a, None),
             ("bk_fe8_sub_asm", {"r": [0] * 8, "a": words(a), "b": words(b)}, a - b, None),
@@ -1249,6 +1276,7 @@ def check_arm64(trials=3000):
             ("bk_fe8_mul_int_asm", {"r": words(a)}, a * k, k),
             ("bk_fe8_half_asm", {"r": words(a)}, a * pow(2, -1, P), None),
             ("bk_fe8_mul3half_asm", {"r": words(a)}, 3 * a * pow(2, -1, P), None),
+            ("bk_fe8_sqr_n_asm", {"r": [0] * 8, "a": words(a)}, pow(a, 2 ** (t % 5 + 1), P), t % 5 + 1),
         ]
         for name, mem, want, kk in cases:
             before = SIM_TAKEN.get("b.cs 1f", 0) + SIM_TAKEN.get("b.cc 1f", 0)
@@ -1256,6 +1284,16 @@ def check_arm64(trials=3000):
             slow[name] = slow.get(name, 0) + SIM_TAKEN.get("b.cs 1f", 0) + SIM_TAKEN.get("b.cc 1f", 0) - before
             got = val(mem["r"])
             assert got < 2**512 and (got - want) % P == 0, (name, hex(a), hex(b))
+        # r aliasing an input (mul and sqr park partial products in r).
+        for name, mem, ptrs, want, kk in [
+                ("bk_fe8_mul_asm", {"a": words(a), "b": words(b)}, {"r": "a", "a": "a", "b": "b"}, a * b, None),
+                ("bk_fe8_mul_asm", {"a": words(a), "b": words(b)}, {"r": "b", "a": "a", "b": "b"}, a * b, None),
+                ("bk_fe8_mul_asm", {"a": words(a)}, {"r": "a", "a": "a", "b": "a"}, a * a, None),
+                ("bk_fe8_sqr_asm", {"a": words(a)}, {"r": "a", "a": "a"}, a * a, None),
+                ("bk_fe8_sqr_n_asm", {"a": words(a)}, {"r": "a", "a": "a"}, pow(a, 8, P), 3)]:
+            sim_arm64(progs[name], mem, ptrs, kk)
+            got = val(mem[ptrs["r"]])
+            assert got < 2**512 and (got - want) % P == 0, (name, "aliased")
     for name, prog in progs.items():
         if "b.cs 1f" in prog or "b.cc 1f" in prog:
             assert slow.get(name, 0) > 0, "slow path never taken: " + name
@@ -1272,7 +1310,7 @@ def main():
     emit_reduce(o)
     emit_mul_c(o)
     o.append("#ifdef BK_FE8_ASM")
-    o.append("/* mul and sqr inline at every call: out of line, each call saves and")
+    o.append("/* Kernels inlined at every call: out of line, each call saves and")
     o.append(" * restores the callee-saved registers they clobber (r12-r15, x19-x28),")
     o.append(" * and compilers judge the asm too large to inline on their own. */")
     o.append("#define BK_FE8_ALWAYS_INLINE __attribute__((always_inline)) SECP256K1_INLINE")

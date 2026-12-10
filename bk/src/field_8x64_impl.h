@@ -355,7 +355,16 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
     for (top = 0; (ones >> (top + 1)) != 0; top++) {}
     for (b = top - 1; b >= 0; b--) {
         t = x;
+#if defined(BK_FE8_ASM) && defined(__aarch64__)
+        bk_fe8_sqr_n_asm(t.n, t.n, (uint64_t)j); /* j squarings in registers */
+        (void)i;
+#ifdef VERIFY
+        t.magnitude = 1;
+        t.normalized = 0;
+#endif
+#else
         for (i = 0; i < j; i++) secp256k1_fe_sqr(&t, &t);
+#endif
         secp256k1_fe_mul(&x, &x, &t);
         j *= 2;
         if ((ones >> b) & 1) {

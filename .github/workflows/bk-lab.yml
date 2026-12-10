@@ -39,7 +39,7 @@ jobs:
           AB_REFS: ${{ vars.AB_REFS || 'origin/main HEAD' }}
           AB_CCS: ${{ matrix.ccs }}
           AB_ROUNDS: 5
-        run: bash bk/lab/ab.sh | tee ab-out.txt
+        run: set -o pipefail; bash bk/lab/ab.sh | tee ab-out.txt
       - name: Summary
         if: always()
         run: |

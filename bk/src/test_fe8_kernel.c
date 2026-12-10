@@ -167,6 +167,16 @@ int main(void) {
         memcpy(y, a, sizeof(y)); bk_fe8_mul3half_asm(y);
         if (memcmp(x, y, sizeof(x))) failures++;
 
+#if defined(__aarch64__)
+        {
+            int n = 1 + (int)(rnd() % 24);
+            memcpy(x, a, sizeof(x));
+            for (j = 0; j < n; j++) c_sqr(x, x);
+            memcpy(y, a, sizeof(y)); bk_fe8_sqr_n_asm(y, y, (uint64_t)n);
+            if (memcmp(x, y, sizeof(x))) failures++;
+        }
+#endif
+
         memcpy(x, a, sizeof(x)); c_half(x);
         memcpy(y, a, sizeof(y)); bk_fe8_half_asm(y);
         if (memcmp(x, y, sizeof(x))) failures++;
