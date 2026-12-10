@@ -1,6 +1,3 @@
 # Refs for bk/lab/ab.sh, one per line. HEAD twice is an A/A check.
+origin/main
 HEAD
-HEAD
-lab-ab-sqr-ool
-lab-ab-no-sqrn
-lab-ab-wa6

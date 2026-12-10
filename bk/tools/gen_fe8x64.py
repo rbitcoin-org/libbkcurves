@@ -1115,15 +1115,32 @@ def emit_arm64(o):
         o.append("%s static void %s(%s) {" % (inline, name, args))
         if needs_t:
             o.append("    uint64_t t[8];")
+        # Unoptimized, compilers give each "Q" operand its own address
+        # register; with x18 and x29 reserved (Apple) sqr_n has only four
+        # left. So without __OPTIMIZE__ the kernel is volatile with a
+        # "memory" clobber and no memory operands (as on x86, x86_kernel).
+        def regs(xs):
+            return ", ".join(x for x in xs.split(", ") if x and not re.match(r'^"[=+]?Q"', x))
+        o.append("#ifdef __OPTIMIZE__")
         o.append("    __asm__(")
+        o.append("#else")
+        o.append("    __asm__ __volatile__(")
+        o.append("#endif")
         prog = fn()
         for ln in prog:
             o.append('        "%s\\n"' % ln)
-        o.append("        : %s" % mem_out)
-        o.append("        : %s" % (operands + (", " + mem_in if mem_in else "")))
         # Clobber exactly the registers the kernel writes or reads.
         used = sorted({r for ln in prog for r in re.findall(r"\bx(\d+)\b", ln)}, key=int)
-        o.append("        : %s, \"cc\");" % ", ".join('"x%s"' % r for r in used))
+        cl = ", ".join('"x%s"' % r for r in used)
+        o.append("#ifdef __OPTIMIZE__")
+        o.append("        : %s" % mem_out)
+        o.append("        : %s" % (operands + (", " + mem_in if mem_in else "")))
+        o.append("        : %s, \"cc\");" % cl)
+        o.append("#else")
+        o.append("        : %s" % regs(mem_out))
+        o.append("        : %s" % regs(operands))
+        o.append("        : %s, \"cc\", \"memory\");" % cl)
+        o.append("#endif")
         o.append("}")
         o.append("")
 
