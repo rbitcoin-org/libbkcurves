@@ -25,7 +25,8 @@ typedef struct {
  *  calls do nothing. Not thread-safe: finish it before other threads verify.
  *  Returns 1, or 0 if this build needs CPU features the machine lacks (the
  *  x86-64 assembly backend needs BMI2 and ADX); then nothing else may be
- *  called. */
+ *  called. The dispatching build (src/bk511_dispatch.c, Makefile BK511_LIB)
+ *  falls back to portable C there, so its init always returns 1. */
 int bk511_init(void);
 
 /** Decode a 64-byte public key (x with the y parity in the top bit).

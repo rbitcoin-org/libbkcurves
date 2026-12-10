@@ -49,7 +49,8 @@ TESTS = $(B)/test_field_383 $(B)/test_field_511 $(B)/test_field_256 \
 ifdef FE8_ASM
 TESTS += $(B)/test_field_511a8 $(B)/test_field_511a8_verify \
          $(B)/test_verify_511a8 $(B)/test_verify_511a8_verify \
-         $(B)/test_fe8_kernel
+         $(B)/test_fe8_kernel $(B)/test_dispatch
+DISPATCH_PORTABLE = ./$(B)/test_dispatch portable
 endif
 
 all: $(TESTS) $(B)/verify_bench $(B)/fe_bench
@@ -68,6 +69,13 @@ $(B)/bk511c8.o: src/bk511.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(FE8) -DBK_API_PREFIX=bk511c8_ $(BKINC) -c src/bk511.c -o $@
 $(B)/bk511a8.o: src/bk511.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(FE8ASM) -DBK_API_PREFIX=bk511a8_ $(BKINC) -c src/bk511.c -o $@
+
+# The library a consumer links: bk511 with the backend chosen at run time.
+$(B)/bk511p.o: src/bk511.c $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DBK_API_PREFIX=bk511p_ $(BKINC) -c src/bk511.c -o $@
+$(B)/bk511_dispatch.o: src/bk511_dispatch.c include/bk511.h $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) -c src/bk511_dispatch.c -o $@
+BK511_LIB = $(B)/bk511_dispatch.o $(B)/bk511a8.o $(B)/bk511p.o
 
 $(B)/secp256k1.o: $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(SECPFLAGS) -DECMULT_WINDOW_SIZE=15 -c ../src/secp256k1.c -o $@
@@ -118,11 +126,15 @@ $(B)/test_verify_511a8: src/test_verify.c $(BK_DEPS) $(B)/.dir
 $(B)/test_verify_511a8_verify: src/test_verify.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(FE8ASM) -DVERIFY -DBK_CURVE=511 $(BKINC) src/test_verify.c -o $@
 
+$(B)/test_dispatch: src/test_dispatch.c $(BK511_LIB) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(BKINC) src/test_dispatch.c $(BK511_LIB) -o $@
+
 $(B)/test_fe8_kernel: src/test_fe8_kernel.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(BKINC) src/test_fe8_kernel.c -o $@
 
 check: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
+	@$(DISPATCH_PORTABLE)
 	@echo "check: all tests passed"
 
 # ---- Benchmarks --------------------------------------------------------------
