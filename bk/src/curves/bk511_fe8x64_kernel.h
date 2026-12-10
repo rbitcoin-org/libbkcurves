@@ -895,7 +895,11 @@ BK_FE8_ALWAYS_INLINE static void bk_fe8_sqr_asm(uint64_t *r, const uint64_t *a) 
 }
 
 SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "movq 0(%[r]), %%r8\n"
         "movq 8(%[r]), %%r9\n"
         "movq 16(%[r]), %%r10\n"
@@ -935,13 +939,23 @@ SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
+#ifdef __OPTIMIZE__
         : "+m"(*(uint64_t (*)[8])r)
         : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
         : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a)
+        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "movq 0(%[a]), %%r8\n"
         "notq %%r8\n"
         "movq 8(%[a]), %%r9\n"
@@ -977,13 +991,23 @@ SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
+#ifdef __OPTIMIZE__
         : "=m"(*(uint64_t (*)[8])r)
         : [r] "r"(r), [a] "r"(a), "m"(*(const uint64_t (*)[8])a)
         : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a)
+        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "movq 0(%[a]), %%r8\n"
         "movq 8(%[a]), %%r9\n"
         "movq 16(%[a]), %%r10\n"
@@ -1023,13 +1047,23 @@ SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, cons
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
+#ifdef __OPTIMIZE__
         : "=m"(*(uint64_t (*)[8])r)
         : [r] "r"(r), [a] "r"(a), [b] "r"(b), "m"(*(const uint64_t (*)[8])a), "m"(*(const uint64_t (*)[8])b)
         : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b)
+        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "movq 0(%[a]), %%r8\n"
         "movq 8(%[a]), %%r9\n"
         "movq 16(%[a]), %%r10\n"
@@ -1082,13 +1116,23 @@ SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, con
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
+#ifdef __OPTIMIZE__
         : "=m"(*(uint64_t (*)[8])r)
         : [r] "r"(r), [a] "r"(a), [b] "r"(b), "m"(*(const uint64_t (*)[8])a), "m"(*(const uint64_t (*)[8])b)
         : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : 
+        : [r] "r"(r), [a] "r"(a), [b] "r"(b)
+        : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "xorl %%eax, %%eax\n"
         "mulx 0(%[r]), %%r8, %%r9\n"
         "mulx 8(%[r]), %%rax, %%r10\n"
@@ -1129,13 +1173,23 @@ SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
+#ifdef __OPTIMIZE__
         : "+d"(k), "+m"(*(uint64_t (*)[8])r)
         : [r] "r"(r)
         : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : "+d"(k)
+        : [r] "r"(r)
+        : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "movq 0(%[r]), %%r8\n"
         "movq 8(%[r]), %%r9\n"
         "movq 16(%[r]), %%r10\n"
@@ -1176,14 +1230,24 @@ SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
+#ifdef __OPTIMIZE__
         : "+m"(*(uint64_t (*)[8])r)
         : [r] "r"(r)
         : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : 
+        : [r] "r"(r)
+        : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 SECP256K1_INLINE static void bk_fe8_mul3half_asm(uint64_t *r) {
     uint64_t k = 3;
+#ifdef __OPTIMIZE__
     __asm__(
+#else
+    __asm__ __volatile__(
+#endif
         "xorl %%eax, %%eax\n"
         "mulx 0(%[r]), %%r8, %%r9\n"
         "mulx 8(%[r]), %%rax, %%r10\n"
@@ -1248,9 +1312,15 @@ SECP256K1_INLINE static void bk_fe8_mul3half_asm(uint64_t *r) {
         "movq %%r13, 40(%[r])\n"
         "movq %%r14, 48(%[r])\n"
         "movq %%r15, 56(%[r])\n"
+#ifdef __OPTIMIZE__
         : "+d"(k), "+m"(*(uint64_t (*)[8])r)
         : [r] "r"(r)
         : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc");
+#else
+        : "+d"(k)
+        : [r] "r"(r)
+        : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");
+#endif
 }
 
 #elif defined(__aarch64__)

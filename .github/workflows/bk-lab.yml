@@ -16,6 +16,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  compile:
+    # Every compiler x -O0..-O3, -Os, frame pointer, native: the asm's
+    # register needs depend on the calling context (bk/lab/compile_matrix.sh).
+    name: compile ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, ccs: gcc clang }
+          - { os: ubuntu-24.04-arm, ccs: gcc clang }
+          - { os: macos-26, ccs: clang }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile matrix
+        env:
+          CCS: ${{ matrix.ccs }}
+        run: bash bk/lab/compile_matrix.sh
+
   ab:
     # Old and new kernels, gcc and clang, interleaved in one job (bk/lab/ab.sh).
     name: ab ${{ matrix.os }} ${{ matrix.n }}
@@ -36,7 +56,6 @@ jobs:
           fetch-depth: 0
       - name: A/B
         env:
-          AB_REFS: ${{ vars.AB_REFS || 'origin/main HEAD' }}
           AB_CCS: ${{ matrix.ccs }}
           AB_ROUNDS: 5
         run: set -o pipefail; bash bk/lab/ab.sh | tee ab-out.txt

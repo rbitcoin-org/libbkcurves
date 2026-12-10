@@ -7,7 +7,10 @@
 #   AB_REFS="origin/main HEAD" AB_CCS="gcc clang" AB_ROUNDS=5 bk/lab/ab.sh
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-REFS=${AB_REFS:-"origin/main HEAD"}
+# Refs: $AB_REFS, else bk/lab/ab_refs (one per line), else main against HEAD.
+DEF="origin/main HEAD"
+[ -f bk/lab/ab_refs ] && DEF=$(grep -v '^#' bk/lab/ab_refs | tr '\n' ' ')
+REFS=${AB_REFS:-$DEF}
 CCS=${AB_CCS:-${CC:-cc}}
 ROUNDS=${AB_ROUNDS:-5}
 CFLAGS=${CFLAGS:--O2}
@@ -23,6 +26,7 @@ for ref in $REFS; do
     sha=$(git rev-parse --short "$ref")
     for cc in $CCS; do
         v="${ref//\//_}-$cc"
+        [ -d "$WORK/$v" ] && v="$v-2"  # the same ref twice: an A/A check
         git worktree add -q --detach "$WORK/$v" "$sha"
         cp bk/perf/verify_bench_main.c bk/perf/fe_bench_main.c "$WORK/$v/bk/perf/"
         echo "build $v ($sha, $($cc --version | head -1))"
@@ -34,8 +38,12 @@ for ref in $REFS; do
 done
 
 export BK_BENCH_ASM_ONLY=1
+# Alternate the variant order each round: on some runners the first or
+# last binary of a round runs a few percent slow.
 for r in $(seq 1 "$ROUNDS"); do
-    for v in "${V[@]}"; do
+    ORDER=("${V[@]}")
+    if [ $((r % 2)) -eq 0 ]; then ORDER=(); for ((x=${#V[@]}-1; x>=0; x--)); do ORDER+=("${V[$x]}"); done; fi
+    for v in "${ORDER[@]}"; do
         $PIN "$WORK/$v/bk/build/verify_bench" 20 5 >"$WORK/$v.vb.$r"
         $PIN "$WORK/$v/bk/build/fe_bench" >"$WORK/$v.fe.$r"
     done

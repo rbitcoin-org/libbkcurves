@@ -118,6 +118,20 @@ int main(void) {
         uint64_t x[8], y[8];
         c_sqr(x, s); c_mul(y, s, s);
         if (memcmp(x, y, sizeof(x))) failures++;
+        memcpy(y, s, sizeof(y)); bk_fe8_sqr_asm(y, y);
+        if (memcmp(x, y, sizeof(x))) failures++;
+    }
+    /* Chains of squares (as in sqrt and inversion) reach values that
+     * independent random inputs do not: asm against C, step by step. */
+    for (i = 0; i < 2000; i++) {
+        uint64_t x[8], y[8];
+        for (j = 0; j < 8; j++) x[j] = (i & 1) ? pick() : rnd();
+        memcpy(y, x, sizeof(y));
+        for (j = 0; j < 64; j++) {
+            c_sqr(x, x);
+            bk_fe8_sqr_asm(y, y);
+            if (memcmp(x, y, sizeof(x))) { failures++; memcpy(y, x, sizeof(y)); }
+        }
     }
     for (i = 0; i < 200000; i++) {
         uint64_t a[8], b[8], x[8], y[8];

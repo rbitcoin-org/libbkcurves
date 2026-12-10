@@ -278,14 +278,31 @@ def x86_kernel(o, name, args, L, outs, ins, clobber, pre=(), post=()):
     """Emit one x86-64 kernel. As on AArch64 (ARM_KERNELS), exact memory
     operands replace volatile and a "memory" clobber, so the compiler may
     keep other values in registers and overlap neighbouring operations.
-    Every kernel reads its inputs before it stores r, so r may alias them."""
+    Every kernel reads its inputs before it stores r, so r may alias them.
+    Unoptimized, GCC gives each memory operand its own address register
+    and runs out, so without __OPTIMIZE__ the kernel is volatile with a
+    "memory" clobber instead. outs and ins are lists; memory operands are
+    the entries with an "m" constraint."""
+    def regs(xs):
+        return [x for x in xs if not re.match(r'^"[=+]?m"', x)]
     o.append("SECP256K1_INLINE static void %s(%s) {" % (name, args))
     o.extend("    " + x for x in pre)
+    o.append("#ifdef __OPTIMIZE__")
     o.append("    __asm__(")
+    o.append("#else")
+    o.append("    __asm__ __volatile__(")
+    o.append("#endif")
     emit_lines2(o, L)
-    o.append("        : %s" % outs)
-    o.append("        : %s" % ins)
-    o.append("        : %s, \"cc\");" % ", ".join('"%s"' % r for r in clobber))
+    cl = ", ".join('"%s"' % r for r in clobber)
+    o.append("#ifdef __OPTIMIZE__")
+    o.append("        : %s" % ", ".join(outs))
+    o.append("        : %s" % ", ".join(ins))
+    o.append("        : %s, \"cc\");" % cl)
+    o.append("#else")
+    o.append("        : %s" % ", ".join(regs(outs)))
+    o.append("        : %s" % ", ".join(regs(ins)))
+    o.append("        : %s, \"cc\", \"memory\");" % cl)
+    o.append("#endif")
     o.extend("    " + x for x in post)
     o.append("}")
     o.append("")
@@ -358,8 +375,8 @@ def emit_small_asm(o):
     L.append("andq %s, %%rax" % C2)
     x86_fold(L, W, "%rax", "%rax", C2)
     x86_store(L, W)
-    x86_kernel(o, "bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", L, RRW,
-               '[r] "r"(r), [a] "r"(a), ' + RA, ["rax"] + WREGS)
+    x86_kernel(o, "bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", L, [RRW],
+               ['[r] "r"(r)', '[a] "r"(a)', RA], ["rax"] + WREGS)
 
     # r = -a: ~a - (2C - 1); a borrow means +2^512 = +2C, so take 2C from word 0.
     L = []
@@ -373,8 +390,8 @@ def emit_small_asm(o):
     L.append("andq %s, %%rax" % C2)
     L.append("subq %%rax, %s" % W[0])
     x86_store(L, W)
-    x86_kernel(o, "bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", L, RW,
-               '[r] "r"(r), [a] "r"(a), ' + RA, ["rax"] + WREGS)
+    x86_kernel(o, "bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", L, [RW],
+               ['[r] "r"(r)', '[a] "r"(a)', RA], ["rax"] + WREGS)
 
     # r = a - b; a borrow means the result gained 2^512 = 2C, so take 2C
     # from word 0 (rarely borrowing through, out of line).
@@ -387,8 +404,8 @@ def emit_small_asm(o):
     L.append("andq %s, %%rax" % C2)
     x86_fold(L, W, "%rax", "%rax", C2, sub=True)
     x86_store(L, W)
-    x86_kernel(o, "bk_fe8_sub_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", L, RW,
-               '[r] "r"(r), [a] "r"(a), [b] "r"(b), ' + RA + ", " + RB, ["rax"] + WREGS)
+    x86_kernel(o, "bk_fe8_sub_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", L, [RW],
+               ['[r] "r"(r)', '[a] "r"(a)', '[b] "r"(b)', RA, RB], ["rax"] + WREGS)
 
     # r = a - 2b: subtract b twice, count the borrows k (each a 2^512 = 2C
     # wrap), take k*2C from word 0.
@@ -406,29 +423,29 @@ def emit_small_asm(o):
     L.append("imulq %s, %%rax, %%rax" % C2)
     x86_fold(L, W, "%rax", "%rax", C2, sub=True)
     x86_store(L, W)
-    x86_kernel(o, "bk_fe8_sub2_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", L, RW,
-               '[r] "r"(r), [a] "r"(a), [b] "r"(b), ' + RA + ", " + RB, ["rax", "rcx"] + WREGS)
+    x86_kernel(o, "bk_fe8_sub2_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", L, [RW],
+               ['[r] "r"(r)', '[a] "r"(a)', '[b] "r"(b)', RA, RB], ["rax", "rcx"] + WREGS)
 
     # r *= k (k small)
     L = []
     x86_mul_int_body(L, W)
     x86_store(L, W)
-    x86_kernel(o, "bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", L, '"+d"(k), ' + RRW,
-               '[r] "r"(r)', ["rax", "rcx"] + WREGS)
+    x86_kernel(o, "bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", L, ['"+d"(k)', RRW],
+               ['[r] "r"(r)'], ["rax", "rcx"] + WREGS)
 
     # r /= 2
     L = []
     x86_load(L, W, "r")
     x86_half_body(L, W)
     x86_store(L, W)
-    x86_kernel(o, "bk_fe8_half_asm", "uint64_t *r", L, RRW, '[r] "r"(r)', ["rax", "rcx", "rdx"] + WREGS)
+    x86_kernel(o, "bk_fe8_half_asm", "uint64_t *r", L, [RRW], ['[r] "r"(r)'], ["rax", "rcx", "rdx"] + WREGS)
 
     # r = 3r/2: mul_int by 3 and half, without the store between.
     L = []
     x86_mul_int_body(L, W)
     x86_half_body(L, W)
     x86_store(L, W)
-    x86_kernel(o, "bk_fe8_mul3half_asm", "uint64_t *r", L, '"+d"(k), ' + RRW, '[r] "r"(r)',
+    x86_kernel(o, "bk_fe8_mul3half_asm", "uint64_t *r", L, ['"+d"(k)', RRW], ['[r] "r"(r)'],
                ["rax", "rcx"] + WREGS, pre=["uint64_t k = 3;"])
 
 
