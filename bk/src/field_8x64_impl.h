@@ -69,10 +69,13 @@ static void secp256k1_fe_impl_verify(const secp256k1_fe *a) {
 }
 #endif
 
+/* Magnitude does not bound the words here: any m >= 1 gives the largest
+ * representable value, 2^512 - 1. m == 0 must be normalized, so it gives the
+ * largest normalized value, p - 1. */
 static void secp256k1_fe_impl_get_bounds(secp256k1_fe *r, int m) {
     int i;
-    (void)m;
-    for (i = 0; i < 8; i++) r->n[i] = UINT64_MAX;
+    for (i = 0; i < 8; i++) r->n[i] = m == 0 ? bk_fe_p[i] : UINT64_MAX;
+    if (m == 0) r->n[0] -= 1;
 }
 
 /* r += carry * 2C, for carry in {0, 1, ..., 2^36}: fold and finish. */

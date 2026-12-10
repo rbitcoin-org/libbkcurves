@@ -273,6 +273,20 @@ static void test_field(void) {
         secp256k1_fe_get_bounds(&r, 8);
         secp256k1_fe_add_int(&r, 7);
         CHECK_T(fe_is(&r, td_fe_bounds[8]), "bounds(8) + 7", 8);
+        /* bounds(0) claims normalized: it must be below p (under VERIFY,
+         * get_bounds checks this itself) and survive a byte round trip. */
+        {
+            unsigned char x1[BK_FE_BYTES];
+            secp256k1_fe_get_bounds(&r, 0);
+            secp256k1_fe_get_bytes(x1, &r);
+            CHECK_T(secp256k1_fe_set_bytes_limit(&a, x1), "bounds(0) below p", 0);
+            secp256k1_fe_normalize(&r);
+            CHECK_T(secp256k1_fe_equal(&r, &a), "bounds(0) normalized", 0);
+#ifdef BK_FE_8X64
+            /* The 8x64 bound is the largest normalized value, p - 1. */
+            CHECK_T(memcmp(x1, td_fe_a[3], BK_FE_BYTES) == 0, "bounds(0) is p - 1", 0);
+#endif
+        }
     }
 #ifdef BK_FE_8X64
     test_fe8_whitebox();
