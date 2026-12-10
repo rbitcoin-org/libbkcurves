@@ -88,8 +88,11 @@ def emit_mul_c(o):
                 continue
             o.append("    p = (uint128_t)a[%d] * a[%d]; lo = (uint64_t)p; hi = (uint64_t)(p >> 64);" % (i, j))
             if i < j:
+                # Doubled, hi can be 2^64 - 1, so the carry into it can wrap.
                 o.append("    c2 += hi >> 63; hi = (hi << 1) | (lo >> 63); lo <<= 1;")
-            o.append("    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);")
+                o.append("    c0 += lo; lo = (c0 < lo); hi += lo; c2 += (hi < lo); c1 += hi; c2 += (c1 < hi);")
+            else:
+                o.append("    c0 += lo; hi += (c0 < lo); c1 += hi; c2 += (c1 < hi);")
         o.append("    t[%d] = c0; c0 = c1; c1 = c2; c2 = 0;" % k)
     o.append("    t[%d] = c0;" % (2 * N - 1))
     o.append("}")

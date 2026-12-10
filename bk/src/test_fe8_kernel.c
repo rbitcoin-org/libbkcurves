@@ -109,6 +109,16 @@ int main(void) {
         printf("bk511 8x64 kernel: skipped (this CPU lacks BMI2/ADX)\n");
         return 0;
     }
+    {
+        /* The portable sqr against mul. A doubled cross product's high word
+         * can be 2^64 - 1, and the carry into it once wrapped (found by the
+         * AArch64 sqr_n check): this value reached that case. */
+        static const uint64_t s[8] = {0x2f89f0bdULL, 0x17c4f85cULL, 0xfffffffffffffffeULL, 0xc000000000000002ULL,
+                                      0x11d3ba48ULL, 0x17c4f85eULL, 0x7ec52c7ULL, 0x8000000000000001ULL};
+        uint64_t x[8], y[8];
+        c_sqr(x, s); c_mul(y, s, s);
+        if (memcmp(x, y, sizeof(x))) failures++;
+    }
     for (i = 0; i < 200000; i++) {
         uint64_t a[8], b[8], x[8], y[8];
         uint64_t k = 1 + (rnd() % 32);
@@ -129,6 +139,8 @@ int main(void) {
         if (memcmp(x, y, sizeof(x))) failures++;
 
         c_sqr(x, a);
+        c_mul(y, a, a); /* the portable sqr against the portable mul */
+        if (memcmp(x, y, sizeof(x))) failures++;
         memcpy(y, a, sizeof(y));
         bk_fe8_sqr_asm(y, y);
         if (memcmp(x, y, sizeof(x))) failures++;
