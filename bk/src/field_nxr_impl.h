@@ -217,6 +217,18 @@ SECP256K1_INLINE static void secp256k1_fe_impl_negate_unchecked(secp256k1_fe *r,
     for (i = 0; i < BK_FE_N; i++) r->n[i] = 2 * (uint64_t)(m + 1) * bk_fe_p[i] - a->n[i];
 }
 
+/* a - b as a + (-b), in one pass: see negate. */
+SECP256K1_INLINE static void secp256k1_fe_impl_sub(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m) {
+    int i;
+    for (i = 0; i < BK_FE_N; i++) r->n[i] = a->n[i] + (2 * (uint64_t)(m + 1) * bk_fe_p[i] - b->n[i]);
+}
+
+/* a - 2b as a + (-(2b)), 2b having magnitude 2m, in one pass. */
+SECP256K1_INLINE static void secp256k1_fe_impl_sub2(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m) {
+    int i;
+    for (i = 0; i < BK_FE_N; i++) r->n[i] = a->n[i] + (2 * (uint64_t)(2 * m + 1) * bk_fe_p[i] - 2 * b->n[i]);
+}
+
 SECP256K1_INLINE static void secp256k1_fe_impl_mul_int_unchecked(secp256k1_fe *r, int a) {
     int i;
     for (i = 0; i < BK_FE_N; i++) r->n[i] *= a;
@@ -371,6 +383,12 @@ static int secp256k1_fe_impl_is_square_var(const secp256k1_fe *x) {
         for (i = 1; i < BK_FE_N; i++) z |= t.n[i];
         return z == 0 && t.n[0] <= 1;
     }
+}
+
+/* 3r/2 (doubling's L = 3/2 X^2). */
+SECP256K1_INLINE static void secp256k1_fe_impl_mul_3_half(secp256k1_fe *r) {
+    secp256k1_fe_impl_mul_int_unchecked(r, 3);
+    secp256k1_fe_impl_half(r);
 }
 
 #endif /* SECP256K1_FIELD_REPR_IMPL_H */

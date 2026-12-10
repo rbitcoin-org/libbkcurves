@@ -206,6 +206,38 @@ static void secp256k1_fe_get_bytes(unsigned char *r, const secp256k1_fe *a);
  */
 static void secp256k1_fe_negate_unchecked(secp256k1_fe *r, const secp256k1_fe *a, int m);
 
+/** Subtract a field element from another.
+ *
+ * On input, r does not need to be initialized. a and b must be valid field elements;
+ * b's magnitude must not exceed m, an integer constant expression in [0,31], and
+ * a's magnitude plus m+1 must not exceed 32. Performs {r = a - b}; r may alias a or b.
+ * On output, r will not be normalized, and will have magnitude a's magnitude + m + 1,
+ * as negating b and adding a would give. One pass, where negate and add are two.
+ */
+#define secp256k1_fe_sub(r, a, b, m) ASSERT_INT_CONST_AND_DO(m, secp256k1_fe_sub_unchecked(r, a, b, m))
+
+/** Like secp256k1_fe_sub but m is not checked to be an integer constant expression.
+ *
+ * Should not be called directly outside of tests.
+ */
+static void secp256k1_fe_sub_unchecked(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m);
+
+/** Subtract twice a field element: {r = a - 2*b}, in one pass.
+ *
+ * Like secp256k1_fe_sub, with b's magnitude at most m; r has magnitude
+ * a's magnitude + 2*m + 1, which must not exceed 32. r may alias a or b.
+ */
+#define secp256k1_fe_sub2(r, a, b, m) ASSERT_INT_CONST_AND_DO(m, secp256k1_fe_sub2_unchecked(r, a, b, m))
+
+/** Like secp256k1_fe_sub2 but m is not checked to be an integer constant expression. */
+static void secp256k1_fe_sub2_unchecked(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m);
+
+/** Multiply by 3/2: {r = 3*r/2}, as secp256k1_fe_mul_int(r, 3) followed by
+ * secp256k1_fe_half(r), and with the same output magnitude, (3m >> 1) + 1
+ * for input magnitude m (3m must not exceed 32). One pass where the
+ * backend allows. */
+static void secp256k1_fe_mul_3_half(secp256k1_fe *r);
+
 /** Add a small integer to a field element.
  *
  * Performs {r += a}. The magnitude of r increases by 1, and normalized is cleared.

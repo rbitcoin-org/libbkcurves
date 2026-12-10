@@ -366,4 +366,54 @@ SECP256K1_INLINE static void secp256k1_fe_half(secp256k1_fe *r) {
 
 #endif /* defined(VERIFY) */
 
+static void secp256k1_fe_impl_sub(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m);
+SECP256K1_INLINE static void secp256k1_fe_sub_unchecked(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m) {
+#ifdef VERIFY
+    int mag = a->magnitude + m + 1;
+    SECP256K1_FE_VERIFY(a);
+    SECP256K1_FE_VERIFY(b);
+    VERIFY_CHECK(m >= 0 && m <= 31);
+    SECP256K1_FE_VERIFY_MAGNITUDE(b, m);
+    VERIFY_CHECK(mag <= 32);
+#endif
+    secp256k1_fe_impl_sub(r, a, b, m);
+#ifdef VERIFY
+    r->magnitude = mag;
+    r->normalized = 0;
+    SECP256K1_FE_VERIFY(r);
+#endif
+}
+
+static void secp256k1_fe_impl_sub2(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m);
+SECP256K1_INLINE static void secp256k1_fe_sub2_unchecked(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m) {
+#ifdef VERIFY
+    int mag = a->magnitude + 2 * m + 1;
+    SECP256K1_FE_VERIFY(a);
+    SECP256K1_FE_VERIFY(b);
+    VERIFY_CHECK(m >= 0 && m <= 15);
+    SECP256K1_FE_VERIFY_MAGNITUDE(b, m);
+    VERIFY_CHECK(mag <= 32);
+#endif
+    secp256k1_fe_impl_sub2(r, a, b, m);
+#ifdef VERIFY
+    r->magnitude = mag;
+    r->normalized = 0;
+    SECP256K1_FE_VERIFY(r);
+#endif
+}
+
+static void secp256k1_fe_impl_mul_3_half(secp256k1_fe *r);
+SECP256K1_INLINE static void secp256k1_fe_mul_3_half(secp256k1_fe *r) {
+#ifdef VERIFY
+    SECP256K1_FE_VERIFY(r);
+    VERIFY_CHECK(3 * r->magnitude <= 32);
+#endif
+    secp256k1_fe_impl_mul_3_half(r);
+#ifdef VERIFY
+    r->magnitude = ((3 * r->magnitude) >> 1) + 1;
+    r->normalized = 0;
+    SECP256K1_FE_VERIFY(r);
+#endif
+}
+
 #endif /* SECP256K1_FIELD_IMPL_H */

@@ -55,6 +55,24 @@ static void c_negate(uint64_t *r, const uint64_t *a) {
     borrow = (uint64_t)(acc >> 64) & 1;
     r[0] -= BK_FE8_2C & -borrow;
 }
+static void c_sub(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+    uint128_t acc;
+    uint64_t borrow = 0, t[8];
+    int i;
+    for (i = 0; i < 8; i++) {
+        acc = (uint128_t)a[i] - b[i] - borrow;
+        t[i] = (uint64_t)acc;
+        borrow = (uint64_t)(acc >> 64) & 1;
+    }
+    acc = (uint128_t)t[0] - (BK_FE8_2C & -borrow);
+    t[0] = (uint64_t)acc;
+    for (i = 1; i < 8; i++) {
+        acc = (uint128_t)t[i] - ((uint64_t)(acc >> 64) & 1);
+        t[i] = (uint64_t)acc;
+    }
+    t[0] -= BK_FE8_2C & -((uint64_t)(acc >> 64) & 1);
+    memcpy(r, t, sizeof(t));
+}
 static void c_half(uint64_t *r) {
     uint64_t mask = -(r[0] & 1), carry;
     uint128_t acc = 0;
@@ -126,9 +144,30 @@ int main(void) {
         memcpy(y, a, sizeof(y)); bk_fe8_negate_asm(y, y);
         if (memcmp(x, y, sizeof(x))) failures++;
 
+        c_sub(x, a, b);
+        memcpy(y, a, sizeof(y)); bk_fe8_sub_asm(y, y, b); /* r aliases a */
+        if (memcmp(x, y, sizeof(x))) failures++;
+        memcpy(y, b, sizeof(y)); bk_fe8_sub_asm(y, a, y); /* r aliases b */
+        if (memcmp(x, y, sizeof(x))) failures++;
+        c_sub(x, b, a);
+        bk_fe8_sub_asm(y, b, a);
+        if (memcmp(x, y, sizeof(x))) failures++;
+
+        c_sub(x, a, b); c_sub(x, x, b);
+        memcpy(y, a, sizeof(y)); bk_fe8_sub2_asm(y, y, b); /* r aliases a */
+        if (memcmp(x, y, sizeof(x))) failures++;
+        memcpy(y, b, sizeof(y)); bk_fe8_sub2_asm(y, a, y); /* r aliases b */
+        if (memcmp(x, y, sizeof(x))) failures++;
+
         memcpy(x, a, sizeof(x)); c_mul_int(x, k);
         memcpy(y, a, sizeof(y)); bk_fe8_mul_int_asm(y, k);
         if (memcmp(x, y, sizeof(x))) failures++;
+
+#if defined(__aarch64__)
+        memcpy(x, a, sizeof(x)); c_mul_int(x, 3); c_half(x);
+        memcpy(y, a, sizeof(y)); bk_fe8_mul3half_asm(y);
+        if (memcmp(x, y, sizeof(x))) failures++;
+#endif
 
         memcpy(x, a, sizeof(x)); c_half(x);
         memcpy(y, a, sizeof(y)); bk_fe8_half_asm(y);
