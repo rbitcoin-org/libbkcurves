@@ -236,6 +236,29 @@ static void test_mul_reference(void) {
         secp256k1_fe_get_bytes(got, &r);
         CHECK_T(memcmp(got, want, BK_FE_BYTES) == 0, "sqr vs reference", i);
     }
+    /* normalizes_to_zero_var against the reference: random values, and
+     * multiples of p at magnitudes up to 32 (a - a, -a + a). */
+    for (i = 0; i < 3000; i++) {
+        secp256k1_fe a, b, one;
+        unsigned char want[BK_FE_BYTES], zero[BK_FE_BYTES];
+        int m = 1 + i % 15;
+        memset(zero, 0, sizeof(zero));
+        secp256k1_fe_set_int(&one, 1);
+        random_fe_magnitude(&a, 2 * m, i % 3);
+        ref_mul(want, &a, &one);
+        CHECK_T(secp256k1_fe_normalizes_to_zero_var(&a) == (memcmp(want, zero, BK_FE_BYTES) == 0),
+                "normalizes_to_zero_var random", i);
+        CHECK_T(secp256k1_fe_normalizes_to_zero(&a) == (memcmp(want, zero, BK_FE_BYTES) == 0),
+                "normalizes_to_zero random", i);
+        random_fe_magnitude(&a, m, i % 3);
+        secp256k1_fe_sub_unchecked(&b, &a, &a, m);
+        CHECK_T(secp256k1_fe_normalizes_to_zero_var(&b), "normalizes_to_zero_var a - a", i);
+        secp256k1_fe_negate_unchecked(&b, &a, m);
+        secp256k1_fe_add(&b, &a);
+        CHECK_T(secp256k1_fe_normalizes_to_zero_var(&b), "normalizes_to_zero_var -a + a", i);
+        secp256k1_fe_add_int(&b, 1);
+        CHECK_T(!secp256k1_fe_normalizes_to_zero_var(&b), "normalizes_to_zero_var -a + a + 1", i);
+    }
 }
 #endif
 

@@ -124,7 +124,15 @@ static int secp256k1_fe_impl_normalizes_to_zero(const secp256k1_fe *r) {
     return (z0 == 0) | (z1 == 0);
 }
 
+/* As upstream: one fold of the top limb fixes limb 0 of the first carry
+ * pass. That pass leaves a value below 2p, so if the input is 0 mod p it
+ * leaves 0 or p, and limb 0 is 0 or p's limb 0. Anything else is non-zero,
+ * which is the common case, and needs no carry chain. */
 static int secp256k1_fe_impl_normalizes_to_zero_var(const secp256k1_fe *r) {
+    uint64_t z0 = (r->n[0] + (r->n[BK_FE_N - 1] >> BK_FE_TOP) * BK_FE_C) & BK_FE_M;
+    if ((z0 != 0) & (z0 != bk_fe_p[0])) {
+        return 0;
+    }
     return secp256k1_fe_impl_normalizes_to_zero(r);
 }
 
