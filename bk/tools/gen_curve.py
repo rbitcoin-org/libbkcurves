@@ -24,7 +24,9 @@ LAYOUTS = {
     "bk383": dict(N=7, R=55),
     # KARATSUBA: fe_mul forms its column sums with one level of Karatsuba,
     # splitting the limbs at this index (see emit_mulsqr).
-    "bk511": dict(N=9, R=57, KARATSUBA=5),
+    # SQR_FROM_MEMORY: fe_sqr reads its limbs from memory at each product
+    # and stores the result at the end (fewer spills with gcc on x86-64).
+    "bk511": dict(N=9, R=57, KARATSUBA=5, SQR_FROM_MEMORY=True),
     # secp256k1 at upstream's 5x52 layout, only to calibrate the generic field
     # code against upstream's hand-written field_5x52.
     "secp256k1": dict(N=5, R=52),
@@ -119,6 +121,9 @@ def emit_mulsqr(lay, K, c, fold, sqr):
     intermediate wraparound cancels."""
     N, R = lay["N"], lay["R"]
     S = None if sqr else lay.get("KARATSUBA")
+    MEM = sqr and lay.get("SQR_FROM_MEMORY", False)
+    A = "a->n[%d]" if MEM else "a%d"
+    OUT = "r%d" if MEM else "r->n[%d]"
     TOP = K - R * (N - 1)
     SHIFT = R * N - K
     assert 0 < SHIFT and R + SHIFT <= 64, "u = (lo << SHIFT) | tx must fit 64 bits"
@@ -139,9 +144,9 @@ def emit_mulsqr(lay, K, c, fold, sqr):
             for i in range(lo, hi + 1):
                 j = k - i
                 if i < j:
-                    res.append(("(a%d * 2)" % i, "a%d" % j, 2 * lim[i] * lim[j]))
+                    res.append(("(%s * 2)" % (A % i), A % j, 2 * lim[i] * lim[j]))
                 elif i == j:
-                    res.append(("a%d" % i, "a%d" % i, lim[i] * lim[i]))
+                    res.append((A % i, A % i, lim[i] * lim[i]))
         return res
 
     def col(acc, bnd, k):
@@ -193,8 +198,11 @@ def emit_mulsqr(lay, K, c, fold, sqr):
                     t.append("- H%d" % m)
             return "(" + " ".join(t)[2:] + ")"
 
-    for i in range(N):
-        w("    uint64_t a%d = a->n[%d];" % (i, i))
+    if MEM:
+        w("    uint64_t %s;" % ", ".join("r%d" % i for i in range(N)))
+    else:
+        for i in range(N):
+            w("    uint64_t a%d = a->n[%d];" % (i, i))
     w("    uint64_t tn2, tn1, tx, u;")
     w("    secp256k1_uint128 c, d;")
     if S is not None:
@@ -247,7 +255,7 @@ def emit_mulsqr(lay, K, c, fold, sqr):
             cc.add(d.low(64) * fold)
             w("    secp256k1_u128_rshift(&d, 64);")
             d.shr(64)
-        w("    r->n[%d] = secp256k1_u128_to_u64(&c) & 0x%xULL;" % (j, M))
+        w("    %s = secp256k1_u128_to_u64(&c) & 0x%xULL;" % (OUT % j, M))
         w("    secp256k1_u128_rshift(&c, %d);" % R)
         cc.shr(R)
     assert d.v < 2**64
@@ -255,7 +263,7 @@ def emit_mulsqr(lay, K, c, fold, sqr):
     cc.add(d.v * (fold << (64 - R)))
     w("    secp256k1_u128_accum_u64(&c, tn2);")
     cc.add(M)
-    w("    r->n[%d] = secp256k1_u128_to_u64(&c) & 0x%xULL;" % (N - 2, M))
+    w("    %s = secp256k1_u128_to_u64(&c) & 0x%xULL;" % (OUT % (N - 2), M))
     w("    secp256k1_u128_rshift(&c, %d);" % R)
     cc.shr(R)
     w("    secp256k1_u128_accum_u64(&c, tn1);")
@@ -263,7 +271,11 @@ def emit_mulsqr(lay, K, c, fold, sqr):
     assert cc.v < 2**64
     # Output magnitude 1: the top limb is at most 2 * (2^TOP - 1).
     assert cc.v <= 2 * (2**TOP - 1), "top limb exceeds magnitude 1"
-    w("    r->n[%d] = secp256k1_u128_to_u64(&c);" % (N - 1))
+    w("    %s = secp256k1_u128_to_u64(&c);" % (OUT % (N - 1)))
+    if MEM:
+        # r may alias a, which is read up to the last product.
+        for i in range(N):
+            w("    r->n[%d] = r%d;" % (i, i))
     return "\n".join(out)
 
 
