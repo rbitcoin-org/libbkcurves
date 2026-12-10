@@ -197,12 +197,13 @@ SECP256K1_INLINE static void secp256k1_fe_impl_negate_unchecked(secp256k1_fe *r,
  * 2C from word 0; if that borrows through all eight words, the same again
  * (word 0 is then near 2^64 and cannot borrow). */
 SECP256K1_INLINE static void secp256k1_fe_impl_sub(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m) {
-    (void)m;
 #if defined(BK_FE8_ASM) && !defined(BK_FE8_NO_SMALL_ASM) /* lab knob: asm mul/sqr only */
+    (void)m;
     bk_fe8_sub_asm(r->n, a->n, b->n);
 #else
     uint64_t borrow = 0, d, t[8];
     int i;
+    (void)m;
     for (i = 0; i < 8; i++) {
         d = a->n[i] - b->n[i];
         t[i] = d - borrow;
@@ -424,7 +425,7 @@ static int secp256k1_fe_impl_is_square_var(const secp256k1_fe *x) {
 
 /* 3r/2 (doubling's L = 3/2 X^2). */
 SECP256K1_INLINE static void secp256k1_fe_impl_mul_3_half(secp256k1_fe *r) {
-#if defined(BK_FE8_ASM) && defined(__aarch64__) && !defined(BK_FE8_NO_SMALL_ASM)
+#if defined(BK_FE8_ASM) && !defined(BK_FE8_NO_SMALL_ASM)
     bk_fe8_mul3half_asm(r->n);
 #else
     secp256k1_fe_impl_mul_int_unchecked(r, 3);

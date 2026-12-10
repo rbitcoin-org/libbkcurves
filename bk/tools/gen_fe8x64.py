@@ -22,6 +22,9 @@ import os
 import random
 import re
 
+# Memory operands: uint64_t[8], not a struct (see ARM_KERNELS).
+W8 = "(uint64_t (*)[8])"
+CW8 = "(const uint64_t (*)[8])"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "src", "curves", "bk511_fe8x64_kernel.h")
 
@@ -110,6 +113,24 @@ def r32(reg):
     return reg + "d"
 
 
+def x86_fold(L, W, addend, tmp, c2, sub=False):
+    """W (8 registers) += addend (or -= with sub) at word 0. A carry (borrow)
+    out of word 0 is rare (addend < 2^56), so the usual path is one add and a
+    taken jnc; the ripple runs only on a carry. A carry out of the ripple
+    wrapped by 2^512 = 2C: add (take) 2C at word 0, which then cannot carry.
+    c2 holds 2C (a register or an immediate). The branch depends on the
+    data: these kernels are for verification, whose inputs are public."""
+    op, opc = ("subq", "sbbq") if sub else ("addq", "adcq")
+    L.append("%s %s, %s" % (op, addend, W[0]))
+    L.append("jnc 2f")
+    for k in range(1, N):
+        L.append("%s $0, %s" % (opc, W[k]))
+    L.append("sbbq %s, %s" % (tmp, tmp))
+    L.append("andq %s, %s" % (c2, tmp))
+    L.append("%s %s, %s" % (op, tmp, W[0]))
+    L.append("2:")
+
+
 def asm_reduce(L, w):
     """Reduce: words 0..7 at 0(t)..56(t), words 8..15 in registers w[0..7].
     Writes r = value (mod p), below 2^512, through the pointer in [rp].
@@ -127,16 +148,9 @@ def asm_reduce(L, w):
     top = his[(N - 1) % 2]
     L.append("adox %%rsi, %s" % top)
     L.append("adcx %%rsi, %s" % top)
-    # top < 2^28, top * 2C < 2^55: fold into word 0 and propagate.
+    # top < 2^28, top * 2C < 2^55: fold into word 0 (rare carry out of line).
     L.append("imulq %%rdx, %s" % top)
-    L.append("addq %s, %s" % (top, w[0]))
-    for k in range(1, N):
-        L.append("adcq $0, %s" % w[k])
-    # On a carry out every word wrapped to 0 except word 0 (now below 2^55):
-    # add 2C to word 0 alone.
-    L.append("sbbq %s, %s" % (top, top))
-    L.append("andq %%rdx, %s" % top)
-    L.append("addq %s, %s" % (top, w[0]))
+    x86_fold(L, w, top, top, "%rdx")
     L.append("movq %[rp], %rsi")
     for k in range(N):
         L.append("movq %s, %d(%%rsi)" % (w[k], 8 * k))
@@ -183,6 +197,9 @@ def emit_mul_asm(o):
         w = w[1:] + w[:1]
     asm_reduce(L, w)
     emit_lines(o, L)
+    # volatile and "memory": exact memory operands for r, a and b would each
+    # need an address register, and with t's there are none left once a
+    # frame pointer takes rbp.
     o.append('        : "+S"(ap), "+D"(bp)')
     o.append('        : [t] "r"(t), [rp] "m"(r)')
     o.append('        : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");')
@@ -250,126 +267,39 @@ def emit_sqr_asm(o):
     o.append("")
 
 
-def emit_small_asm(o):
-    """add, negate and mul_int as straight adc/sbb chains. Same folding rules
-    as the C versions in field_8x64_impl.h."""
-    W = WIN
-    def fold_tail(L, carry_reg):
-        # carry_reg = -carry; r += carry*2C, then a second carry adds 2C to word 0.
-        L.append("andq $0x%x, %s" % (TWO_C, carry_reg))
-        L.append("addq %s, %s" % (carry_reg, W[0]))
-        for k in range(1, N):
-            L.append("adcq $0, %s" % W[k])
-        L.append("sbbq %s, %s" % (carry_reg, carry_reg))
-        L.append("andq $0x%x, %s" % (TWO_C, carry_reg))
-        L.append("addq %s, %s" % (carry_reg, W[0]))
-
-    # r += a
-    o.append("SECP256K1_INLINE static void bk_fe8_add_asm(uint64_t *r, const uint64_t *a) {")
-    o.append("    __asm__ __volatile__(")
-    L = []
-    for k in range(N):
-        L.append("movq %d(%%[r]), %s" % (8 * k, W[k]))
-    L.append("addq 0(%%[a]), %s" % W[0])
-    for k in range(1, N):
-        L.append("adcq %d(%%[a]), %s" % (8 * k, W[k]))
-    L.append("sbbq %rax, %rax")
-    fold_tail(L, "%rax")
-    for k in range(N):
-        L.append("movq %s, %d(%%[r])" % (W[k], 8 * k))
+def x86_kernel(o, name, args, L, outs, ins, clobber, pre=(), post=()):
+    """Emit one x86-64 kernel. As on AArch64 (ARM_KERNELS), exact memory
+    operands replace volatile and a "memory" clobber, so the compiler may
+    keep other values in registers and overlap neighbouring operations.
+    Every kernel reads its inputs before it stores r, so r may alias them."""
+    o.append("SECP256K1_INLINE static void %s(%s) {" % (name, args))
+    o.extend("    " + x for x in pre)
+    o.append("    __asm__(")
     emit_lines2(o, L)
-    o.append("        :")
-    o.append('        : [r] "r"(r), [a] "r"(a)')
-    o.append('        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");')
+    o.append("        : %s" % outs)
+    o.append("        : %s" % ins)
+    o.append("        : %s, \"cc\");" % ", ".join('"%s"' % r for r in clobber))
+    o.extend("    " + x for x in post)
     o.append("}")
     o.append("")
 
-    # r = -a: ~a - (2C - 1); a borrow means +2^512 = +2C, so take 2C from word 0.
-    o.append("SECP256K1_INLINE static void bk_fe8_negate_asm(uint64_t *r, const uint64_t *a) {")
-    o.append("    __asm__ __volatile__(")
-    L = []
-    for k in range(N):
-        L.append("movq %d(%%[a]), %s" % (8 * k, W[k]))
-        L.append("notq %s" % W[k])
-    L.append("subq $0x%x, %s" % (TWO_C - 1, W[0]))
-    for k in range(1, N):
-        L.append("sbbq $0, %s" % W[k])
-    L.append("sbbq %rax, %rax")
-    L.append("andq $0x%x, %%rax" % TWO_C)
-    L.append("subq %%rax, %s" % W[0])
-    for k in range(N):
-        L.append("movq %s, %d(%%[r])" % (W[k], 8 * k))
-    emit_lines2(o, L)
-    o.append("        :")
-    o.append('        : [r] "r"(r), [a] "r"(a)')
-    o.append('        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");')
-    o.append("}")
-    o.append("")
 
-    # r = a - b; a borrow means the result gained 2^512 = 2C, so take 2C
-    # from word 0, and once more if that borrows through all eight words.
-    o.append("SECP256K1_INLINE static void bk_fe8_sub_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {")
-    o.append("    __asm__ __volatile__(")
-    L = []
+def x86_load(L, W, ptr):
     for k in range(N):
-        L.append("movq %d(%%[a]), %s" % (8 * k, W[k]))
-    L.append("subq 0(%%[b]), %s" % W[0])
-    for k in range(1, N):
-        L.append("sbbq %d(%%[b]), %s" % (8 * k, W[k]))
-    L.append("sbbq %rax, %rax")
-    L.append("andq $0x%x, %%rax" % TWO_C)
-    L.append("subq %%rax, %s" % W[0])
-    for k in range(1, N):
-        L.append("sbbq $0, %s" % W[k])
-    L.append("sbbq %rax, %rax")
-    L.append("andq $0x%x, %%rax" % TWO_C)
-    L.append("subq %%rax, %s" % W[0])
-    for k in range(N):
-        L.append("movq %s, %d(%%[r])" % (W[k], 8 * k))
-    emit_lines2(o, L)
-    o.append("        :")
-    o.append('        : [r] "r"(r), [a] "r"(a), [b] "r"(b)')
-    o.append('        : "rax", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");')
-    o.append("}")
-    o.append("")
+        L.append("movq %d(%%[%s]), %s" % (8 * k, ptr, W[k]))
 
-    # r = a - 2b: subtract b twice, count the borrows k (each a 2^512 = 2C
-    # wrap), take k*2C from word 0, and 2C once more if that borrows through.
-    o.append("SECP256K1_INLINE static void bk_fe8_sub2_asm(uint64_t *r, const uint64_t *a, const uint64_t *b) {")
-    o.append("    uint64_t scratch_a, scratch_c;")
-    o.append("    __asm__ __volatile__(")
-    L = []
-    for k in range(N):
-        L.append("movq %d(%%[a]), %s" % (8 * k, W[k]))
-    for rep in range(2):
-        L.append("subq 0(%%[b]), %s" % W[0])
-        for k in range(1, N):
-            L.append("sbbq %d(%%[b]), %s" % (8 * k, W[k]))
-        L.append("sbbq $0, %s" % ("%rax" if rep == 0 else "%rcx"))
-    L.append("addq %rcx, %rax")
-    L.append("negq %rax")
-    L.append("imulq $0x%x, %%rax, %%rax" % TWO_C)
-    L.append("subq %%rax, %s" % W[0])
-    for k in range(1, N):
-        L.append("sbbq $0, %s" % W[k])
-    L.append("sbbq %rax, %rax")
-    L.append("andq $0x%x, %%rax" % TWO_C)
-    L.append("subq %%rax, %s" % W[0])
-    for k in range(N):
-        L.append("movq %s, %d(%%[r])" % (W[k], 8 * k))
-    emit_lines2(o, L)
-    o.append('        : "=&a"(scratch_a), "=&c"(scratch_c)')
-    o.append('        : [r] "r"(r), [a] "r"(a), [b] "r"(b), "0"((uint64_t)0), "1"((uint64_t)0)')
-    o.append('        : "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");')
-    o.append("    (void)scratch_a;")
-    o.append("    (void)scratch_c;")
-    o.append("}")
-    o.append("")
 
-    # r *= k (k small): mulx row, top word below 2^6, fold top*2C.
-    o.append("SECP256K1_INLINE static void bk_fe8_mul_int_asm(uint64_t *r, uint64_t k) {")
-    o.append("    __asm__ __volatile__(")
-    L = []
+def x86_store(L, W, ptr="r"):
+    for k in range(N):
+        L.append("movq %s, %d(%%[%s])" % (W[k], 8 * k, ptr))
+
+
+WREGS = ["r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
+
+
+def x86_mul_int_body(L, W):
+    """W = r * k (k in rdx, small): mulx row, top word below 2^6, fold
+    top*2C at word 0. Uses rax, rcx."""
     L.append("xorl %eax, %eax")
     L.append("mulx 0(%%[r]), %s, %s" % (W[0], W[1]))
     for j in range(1, N):
@@ -378,57 +308,121 @@ def emit_small_asm(o):
         L.append("adcx %%rax, %s" % W[j])
     L.append("movl $0, %eax")
     L.append("adcx %rax, %rcx")
-    # top (rcx) * 2C fits in 64 bits.
-    L.append("imulq $0x%x, %%rcx, %%rcx" % TWO_C)
-    L.append("addq %%rcx, %s" % W[0])
-    for k in range(1, N):
-        L.append("adcq $0, %s" % W[k])
-    L.append("sbbq %rcx, %rcx")
-    L.append("andq $0x%x, %%rcx" % TWO_C)
-    L.append("addq %%rcx, %s" % W[0])
-    for k in range(N):
-        L.append("movq %s, %d(%%[r])" % (W[k], 8 * k))
-    emit_lines2(o, L)
-    o.append("        : \"+d\"(k)")
-    o.append('        : [r] "r"(r)')
-    o.append('        : "rax", "rcx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");')
-    o.append("}")
-    o.append("")
+    L.append("imulq $0x%x, %%rcx, %%rcx" % TWO_C)  # top * 2C < 2^35
+    x86_fold(L, W, "%rcx", "%rcx", "$0x%x" % TWO_C)
 
 
-def emit_half_asm(o):
-    """r = r / 2: add p if odd (into a 513-bit value), then shift right."""
-    W = WIN
+def x86_half_body(L, W, p0="%rcx", mask="%rax", ptop="%rdx"):
+    """W = W / 2: add p if odd (into a 513-bit value), then shift right."""
     P = [(2**511 - C) >> (64 * k) & (2**64 - 1) for k in range(N)]
-    o.append("SECP256K1_INLINE static void bk_fe8_half_asm(uint64_t *r) {")
-    o.append("    __asm__ __volatile__(")
-    L = []
-    for k in range(N):
-        L.append("movq %d(%%[r]), %s" % (8 * k, W[k]))
-    L.append("movq %s, %%rax" % W[0])
-    L.append("andl $1, %eax")
-    L.append("negq %rax")  # mask: all ones if odd
+    L.append("movq %s, %s" % (W[0], mask))
+    L.append("andl $1, %s" % (mask.replace("%r", "%e")))
+    L.append("negq %s" % mask)  # all ones if odd
     # p = [p0, ~0 x 6, 2^63 - 1]: add (p & mask) word by word.
-    L.append("movq %rax, %rdx")
-    L.append("shrq $1, %rdx")  # top word of p & mask (before the carry chain)
-    L.append("movq $0x%x, %%rcx" % P[0])
-    L.append("andq %rax, %rcx")
-    L.append("addq %%rcx, %s" % W[0])
+    L.append("movq %s, %s" % (mask, ptop))
+    L.append("shrq $1, %s" % ptop)
+    L.append("movq $0x%x, %s" % (P[0], p0))
+    L.append("andq %s, %s" % (mask, p0))
+    L.append("addq %s, %s" % (p0, W[0]))
     for k in range(1, N - 1):
-        L.append("adcq %%rax, %s" % W[k])
-    L.append("adcq %%rdx, %s" % W[N - 1])
-    L.append("sbbq %rcx, %rcx")  # all ones if the sum carried out
+        L.append("adcq %s, %s" % (mask, W[k]))
+    L.append("adcq %s, %s" % (ptop, W[N - 1]))
+    L.append("sbbq %s, %s" % (p0, p0))  # all ones if the sum carried out
     for k in range(N - 1):
         L.append("shrdq $1, %s, %s" % (W[k + 1], W[k]))
-    L.append("shrdq $1, %%rcx, %s" % W[N - 1])
+    L.append("shrdq $1, %s, %s" % (p0, W[N - 1]))
+
+
+def emit_small_asm(o):
+    """add, sub, sub2, negate, mul_int, half and 3/2 as straight adc/sbb
+    chains. Same arithmetic as the AArch64 kernels."""
+    W = WIN
+    C2 = "$0x%x" % TWO_C
+    RW, RA, RB = '"=m"(*%sr)' % W8, '"m"(*%sa)' % CW8, '"m"(*%sb)' % CW8
+    RRW = '"+m"(*%sr)' % W8
+
+    # r += a
+    L = []
+    x86_load(L, W, "r")
+    L.append("addq 0(%%[a]), %s" % W[0])
+    for k in range(1, N):
+        L.append("adcq %d(%%[a]), %s" % (8 * k, W[k]))
+    L.append("sbbq %rax, %rax")
+    L.append("andq %s, %%rax" % C2)
+    x86_fold(L, W, "%rax", "%rax", C2)
+    x86_store(L, W)
+    x86_kernel(o, "bk_fe8_add_asm", "uint64_t *r, const uint64_t *a", L, RRW,
+               '[r] "r"(r), [a] "r"(a), ' + RA, ["rax"] + WREGS)
+
+    # r = -a: ~a - (2C - 1); a borrow means +2^512 = +2C, so take 2C from word 0.
+    L = []
     for k in range(N):
-        L.append("movq %s, %d(%%[r])" % (W[k], 8 * k))
-    emit_lines2(o, L)
-    o.append("        :")
-    o.append('        : [r] "r"(r)')
-    o.append('        : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "cc", "memory");')
-    o.append("}")
-    o.append("")
+        L.append("movq %d(%%[a]), %s" % (8 * k, W[k]))
+        L.append("notq %s" % W[k])
+    L.append("subq $0x%x, %s" % (TWO_C - 1, W[0]))
+    for k in range(1, N):
+        L.append("sbbq $0, %s" % W[k])
+    L.append("sbbq %rax, %rax")
+    L.append("andq %s, %%rax" % C2)
+    L.append("subq %%rax, %s" % W[0])
+    x86_store(L, W)
+    x86_kernel(o, "bk_fe8_negate_asm", "uint64_t *r, const uint64_t *a", L, RW,
+               '[r] "r"(r), [a] "r"(a), ' + RA, ["rax"] + WREGS)
+
+    # r = a - b; a borrow means the result gained 2^512 = 2C, so take 2C
+    # from word 0 (rarely borrowing through, out of line).
+    L = []
+    x86_load(L, W, "a")
+    L.append("subq 0(%%[b]), %s" % W[0])
+    for k in range(1, N):
+        L.append("sbbq %d(%%[b]), %s" % (8 * k, W[k]))
+    L.append("sbbq %rax, %rax")
+    L.append("andq %s, %%rax" % C2)
+    x86_fold(L, W, "%rax", "%rax", C2, sub=True)
+    x86_store(L, W)
+    x86_kernel(o, "bk_fe8_sub_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", L, RW,
+               '[r] "r"(r), [a] "r"(a), [b] "r"(b), ' + RA + ", " + RB, ["rax"] + WREGS)
+
+    # r = a - 2b: subtract b twice, count the borrows k (each a 2^512 = 2C
+    # wrap), take k*2C from word 0.
+    L = []
+    x86_load(L, W, "a")
+    L.append("xorl %eax, %eax")
+    L.append("xorl %ecx, %ecx")
+    for rep in range(2):
+        L.append("subq 0(%%[b]), %s" % W[0])
+        for k in range(1, N):
+            L.append("sbbq %d(%%[b]), %s" % (8 * k, W[k]))
+        L.append("sbbq $0, %s" % ("%rax" if rep == 0 else "%rcx"))
+    L.append("addq %rcx, %rax")
+    L.append("negq %rax")
+    L.append("imulq %s, %%rax, %%rax" % C2)
+    x86_fold(L, W, "%rax", "%rax", C2, sub=True)
+    x86_store(L, W)
+    x86_kernel(o, "bk_fe8_sub2_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", L, RW,
+               '[r] "r"(r), [a] "r"(a), [b] "r"(b), ' + RA + ", " + RB, ["rax", "rcx"] + WREGS)
+
+    # r *= k (k small)
+    L = []
+    x86_mul_int_body(L, W)
+    x86_store(L, W)
+    x86_kernel(o, "bk_fe8_mul_int_asm", "uint64_t *r, uint64_t k", L, '"+d"(k), ' + RRW,
+               '[r] "r"(r)', ["rax", "rcx"] + WREGS)
+
+    # r /= 2
+    L = []
+    x86_load(L, W, "r")
+    x86_half_body(L, W)
+    x86_store(L, W)
+    x86_kernel(o, "bk_fe8_half_asm", "uint64_t *r", L, RRW, '[r] "r"(r)', ["rax", "rcx", "rdx"] + WREGS)
+
+    # r = 3r/2: mul_int by 3 and half, without the store between.
+    L = []
+    x86_mul_int_body(L, W)
+    x86_half_body(L, W)
+    x86_store(L, W)
+    x86_kernel(o, "bk_fe8_mul3half_asm", "uint64_t *r", L, '"+d"(k), ' + RRW, '[r] "r"(r)',
+               ["rax", "rcx"] + WREGS, pre=["uint64_t k = 3;"])
 
 
 def emit_lines2(o, L):
@@ -1040,8 +1034,6 @@ def arm_mul3half():
 # access, so type-based alias analysis cannot separate the asm's memory
 # effect from the field code's reads (a struct type here miscompiled
 # under GCC and clang on Linux).
-W8 = "(uint64_t (*)[8])"
-CW8 = "(const uint64_t (*)[8])"
 ARM_KERNELS = [
     ("bk_fe8_mul_asm", "uint64_t *r, const uint64_t *a, const uint64_t *b", arm_rows_mul,
      '[r] "r"(r), [a] "r"(a), [b] "r"(b), [t] "r"(t)',
@@ -1284,7 +1276,6 @@ def main():
     emit_mul_asm(o)
     emit_sqr_asm(o)
     emit_small_asm(o)
-    emit_half_asm(o)
     o.append("#elif defined(__aarch64__)")
     o.append("")
     emit_arm64(o)

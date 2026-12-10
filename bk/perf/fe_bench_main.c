@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include "bench_timer.h"
 
 void bench_fe_upstream(struct fe_bench_result *out, int iters);
@@ -23,10 +24,13 @@ static void row(const char *name, void (*f)(struct fe_bench_result *, int)) {
 int main(void) {
     printf("%-34s %8s %8s %10s %10s   (ns)\n", "field", "mul", "sqr", "inv_var", "sqrt");
     row("secp256k1 upstream field_5x52", bench_fe_upstream);
-    row("secp256k1 generic 5x52", bench_fe_g256);
-    row("bk383 generic 7x55", bench_fe_g383);
-    row("bk511 generic 9x57", bench_fe_g511);
-    row("bk511 8x64 C", bench_fe_g511c8);
+    /* BK_BENCH_ASM_ONLY=1: only upstream and the asm backend (A/B runs). */
+    if (!getenv("BK_BENCH_ASM_ONLY")) {
+        row("secp256k1 generic 5x52", bench_fe_g256);
+        row("bk383 generic 7x55", bench_fe_g383);
+        row("bk511 generic 9x57", bench_fe_g511);
+        row("bk511 8x64 C", bench_fe_g511c8);
+    }
 #ifdef BENCH_FE8_ASM
     row("bk511 8x64 asm", bench_fe_g511a8);
 #endif

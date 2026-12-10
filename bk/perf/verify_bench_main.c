@@ -29,9 +29,14 @@ int main(int argc, char **argv) {
     int i, bad = 0;
 
     bench_verify_secp256k1(&r[0], iters, rounds);
-    bench_verify_bk383(&r[1], iters, rounds);
-    bench_verify_bk511(&r[2], iters, rounds);
-    bench_verify_bk511_8x64c(&r[3], iters, rounds);
+    /* BK_BENCH_ASM_ONLY=1: time only secp256k1 and the asm backend (A/B runs). */
+    if (getenv("BK_BENCH_ASM_ONLY")) {
+        r[1].ok = r[2].ok = r[3].ok = -3;
+    } else {
+        bench_verify_bk383(&r[1], iters, rounds);
+        bench_verify_bk511(&r[2], iters, rounds);
+        bench_verify_bk511_8x64c(&r[3], iters, rounds);
+    }
 #ifdef BENCH_FE8_ASM
     bench_verify_bk511_8x64asm(&r[4], iters, rounds);
 #else
@@ -53,6 +58,7 @@ int main(int argc, char **argv) {
             printf("%-22s skipped: this CPU lacks BMI2/ADX\n", name[i]);
             continue;
         }
+        if (r[i].ok == -3) continue;
         if (r[i].ok == -2) {
             printf("%-22s skipped: no assembly for this architecture\n", name[i]);
             continue;
