@@ -101,6 +101,144 @@ static void test_fe8_whitebox(void) {
 }
 #endif
 
+#ifndef BK_FE_8X64
+/* An independent reference for fe_mul and fe_sqr on unreduced limbs: plain
+ * schoolbook on 16-bit words, then mod p by folding 2^K = C. Slow and
+ * simple; it shares nothing with the generated kernels. */
+#define REF_W 80 /* 16-bit words: 1280 bits, enough for a product */
+
+static void ref_carry(uint64_t *t) {
+    int i;
+    for (i = 0; i < REF_W - 1; i++) {
+        t[i + 1] += t[i] >> 16;
+        t[i] &= 0xffff;
+    }
+}
+
+static void ref_from_fe(uint64_t *t, const secp256k1_fe *a) {
+    int i, j;
+    memset(t, 0, REF_W * sizeof(*t));
+    for (i = 0; i < BK_FE_N; i++) {
+        int s = BK_FE_R * i, q = s / 16, sh = s % 16;
+        uint64_t x = a->n[i];
+        t[q] += (x << sh) & 0xffff;
+        x >>= 16 - sh;
+        for (j = q + 1; x; j++, x >>= 16) t[j] += x & 0xffff;
+        ref_carry(t);
+    }
+}
+
+/* t = t mod p, for t with carried 16-bit words. */
+static void ref_mod(uint64_t *t) {
+    static const uint64_t pw[] = BK_FE_P_WORDS;
+    uint64_t h[REF_W], c[3];
+    int i, j, any, ge;
+    c[0] = BK_FE_C & 0xffff;
+    c[1] = (BK_FE_C >> 16) & 0xffff;
+    c[2] = BK_FE_C >> 32;
+    do {
+        /* h = t >> K, t = t mod 2^K */
+        for (i = 0; i < REF_W; i++) {
+            int b = BK_FE_K + 16 * i, q = b / 16, sh = b % 16;
+            uint64_t v = 0;
+            if (q < REF_W) v = t[q] >> sh;
+            if (sh && q + 1 < REF_W) v |= t[q + 1] << (16 - sh);
+            h[i] = v & 0xffff;
+        }
+        for (i = BK_FE_K / 16 + 1; i < REF_W; i++) t[i] = 0;
+        t[BK_FE_K / 16] &= ((uint64_t)1 << (BK_FE_K % 16)) - 1;
+        any = 0;
+        for (i = 0; i < REF_W; i++) {
+            if (!h[i]) continue;
+            any = 1;
+            for (j = 0; j < 3 && i + j < REF_W; j++) t[i + j] += h[i] * c[j];
+            ref_carry(t);
+        }
+    } while (any);
+    /* Now t < 2^K; subtract p once if t >= p. */
+    ge = 1;
+    for (i = BK_FE_WORDS * 4 - 1; i >= 0; i--) {
+        uint64_t pv = (pw[i / 4] >> (16 * (i % 4))) & 0xffff;
+        if (t[i] != pv) {
+            ge = t[i] > pv;
+            break;
+        }
+    }
+    if (ge) {
+        int64_t borrow = 0;
+        for (i = 0; i < BK_FE_WORDS * 4; i++) {
+            int64_t v = (int64_t)t[i] - (int64_t)((pw[i / 4] >> (16 * (i % 4))) & 0xffff) - borrow;
+            borrow = v < 0;
+            t[i] = (uint64_t)(v + (borrow << 16));
+        }
+    }
+}
+
+static void ref_mul(unsigned char *out, const secp256k1_fe *a, const secp256k1_fe *b) {
+    uint64_t x[REF_W], y[REF_W], t[REF_W];
+    int i, j;
+    ref_from_fe(x, a);
+    ref_from_fe(y, b);
+    memset(t, 0, sizeof(t));
+    for (i = 0; i < REF_W / 2; i++) {
+        for (j = 0; j < REF_W / 2; j++) t[i + j] += x[i] * y[j];
+        ref_carry(t);
+    }
+    ref_mod(t);
+    for (i = 0; i < BK_FE_BYTES; i++) {
+        int bit = 8 * (BK_FE_BYTES - 1 - i);
+        out[i] = (unsigned char)(t[bit / 16] >> (bit % 16));
+    }
+}
+
+static uint64_t test_rng = 0x2545f4914f6cdd1dULL;
+static uint64_t test_rand64(void) {
+    test_rng ^= test_rng << 13;
+    test_rng ^= test_rng >> 7;
+    test_rng ^= test_rng << 17;
+    return test_rng;
+}
+
+/* Random limbs within magnitude m; kind 1 puts every limb at its bound,
+ * kind 2 mixes limbs near the bound with limbs near 0. */
+static void random_fe_magnitude(secp256k1_fe *r, int m, int kind) {
+    int i;
+    for (i = 0; i < BK_FE_N; i++) {
+        uint64_t lim = 2 * (uint64_t)m * (i == BK_FE_N - 1 ? BK_FE_TOPM : BK_FE_M);
+        uint64_t v = test_rand64();
+        if (kind == 1) v = lim;
+        else if (kind == 2) v = (v & 1) ? lim - ((v >> 1) & 0xff) : (v >> 1) & 3;
+        else v %= lim + 1;
+        r->n[i] = v;
+    }
+#ifdef VERIFY
+    r->magnitude = m;
+    r->normalized = 0;
+    secp256k1_fe_verify(r);
+#endif
+}
+
+static void test_mul_reference(void) {
+    int i;
+    for (i = 0; i < 3000; i++) {
+        secp256k1_fe a, b, r;
+        unsigned char want[BK_FE_BYTES], got[BK_FE_BYTES];
+        random_fe_magnitude(&a, 1 + i % 8, i % 3);
+        random_fe_magnitude(&b, 1 + (i / 8) % 8, (i / 3) % 3);
+        ref_mul(want, &a, &b);
+        secp256k1_fe_mul(&r, &a, &b);
+        secp256k1_fe_normalize(&r);
+        secp256k1_fe_get_bytes(got, &r);
+        CHECK_T(memcmp(got, want, BK_FE_BYTES) == 0, "mul vs reference", i);
+        ref_mul(want, &a, &a);
+        secp256k1_fe_sqr(&r, &a);
+        secp256k1_fe_normalize(&r);
+        secp256k1_fe_get_bytes(got, &r);
+        CHECK_T(memcmp(got, want, BK_FE_BYTES) == 0, "sqr vs reference", i);
+    }
+}
+#endif
+
 static void test_field(void) {
     int i;
     for (i = 0; i < TD_FE_COUNT; i++) {
@@ -290,6 +428,8 @@ static void test_field(void) {
     }
 #ifdef BK_FE_8X64
     test_fe8_whitebox();
+#else
+    test_mul_reference();
 #endif
     {
         int i;
