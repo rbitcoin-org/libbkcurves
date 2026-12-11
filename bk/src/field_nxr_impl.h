@@ -22,9 +22,6 @@
 
 static const uint64_t bk_fe_p[BK_FE_N] = BK_FE_P_LIMBS;
 
-/* Portable C: runs on any CPU. */
-static int bk_fe_cpu_supported(void) { return 1; }
-
 #ifdef VERIFY
 static void secp256k1_fe_impl_verify(const secp256k1_fe *a) {
     const uint64_t *d = a->n;

@@ -23,27 +23,14 @@
 #include "group_impl.h"
 #include "ecmult_impl.h"
 
-/* BK_API_PREFIX renames the exported functions, so that the benchmark can link
- * several builds of one curve (different field backends) into one binary. */
-#define BK_CAT2(a, b) a##b
-#define BK_CAT(a, b) BK_CAT2(a, b)
-
 #if BK_CURVE == 383
 #include "../include/bk383.h"
-#ifdef BK_API_PREFIX
-#define BK_FN(x) BK_CAT(BK_API_PREFIX, x)
-#else
 #define BK_FN(x) bk383_##x
-#endif
 #define BK_PUBKEY bk383_pubkey
 #define BK_NAME "BK383"
 #elif BK_CURVE == 511
 #include "../include/bk511.h"
-#ifdef BK_API_PREFIX
-#define BK_FN(x) BK_CAT(BK_API_PREFIX, x)
-#else
 #define BK_FN(x) bk511_##x
-#endif
 #define BK_PUBKEY bk511_pubkey
 #define BK_NAME "BK511"
 #else
@@ -149,18 +136,7 @@ typedef struct {
 
 static int bk_initialized = 0;
 
-/* With a prefix, declare the renamed functions here (the public header
- * declares the default names only). */
-#ifdef BK_API_PREFIX
-int BK_FN(init)(void);
-int BK_FN(pubkey_parse)(BK_PUBKEY *pubkey, const unsigned char *input);
-int BK_FN(schnorr_verify)(const unsigned char *sig, const unsigned char *msg, size_t msglen, const BK_PUBKEY *pubkey);
-#endif
-
 int BK_FN(init)(void) {
-    if (!bk_fe_cpu_supported()) {
-        return 0;
-    }
     if (!bk_initialized) {
         bk_ecmult_build_tables();
         bk_initialized = 1;

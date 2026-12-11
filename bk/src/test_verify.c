@@ -111,10 +111,7 @@ static void test_verify(void) {
 }
 
 int main(void) {
-    if (!BK_FN(init)()) {
-        printf("%s: skipped (this CPU lacks the BMI2/ADX instructions this build uses)\n", BK_NAME);
-        return 0;
-    }
+    BK_FN(init)();
     test_xmd();
     test_group();
     test_verify();
