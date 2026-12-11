@@ -15,14 +15,21 @@
 #include "scalar.h"
 #include "ecmult.h"
 
-/* Window for the per-call tables of the non-generator point. 5 remains the
- * best choice for 191- and 255-bit half scalars (fewer adds with 6 do not pay
- * for the doubled table). */
+/* Window for the per-call tables of the non-generator point. With Co-Z table
+ * generation (4M+2S per entry), window 6 pays off for bk511's 255-bit half
+ * scalars; 5 remains optimal for bk383's 191-bit half scalars. */
+#if BK_CURVE == 511
+#define WINDOW_A 6
+#else
 #define WINDOW_A 5
+#endif
+/* Window for each point (R and P) in 4D Eisenstein-Antipa-GLV verification. */
+#define WINDOW_A4 5
 /** Larger values for ECMULT_WINDOW_SIZE result in possibly better
  *  performance at the cost of an exponentially larger table. The exact table
  *  size is (1 << (WINDOW_G - 2)) * sizeof(secp256k1_ge_storage) bytes, and two
- *  tables of this size are used (for G and 2^BK_SC_SPLIT_G * G). The bk tables
+ *  tables of this size are used (for G and 2^BK_SC_SPLIT_G4 * G; lambda*G and
+ *  2^BK_SC_SPLIT_G4*lambda*G reuse the same tables via beta). The bk tables
  *  are built at context creation rather than precomputed. */
 #define WINDOW_G ECMULT_WINDOW_SIZE
 
@@ -43,48 +50,70 @@ static secp256k1_ge_storage bk_pre_g_split[ECMULT_TABLE_SIZE(WINDOW_G)];
  *  Lastly the zr[0] value, which isn't used above, is set so that:
  *  - a.z = z(pre_a[0]) / zr[0]
  */
+/* Co-Z odd multiples table: uses DBLU (2M+5S) + (n-1) x ZADDU (4M+2S) instead
+ * of (n-1) x mixed adds (7M+4S). Produces the exact same implicit-Z contract
+ * as upstream's secp256k1_ecmult_odd_multiples_table. */
 static void secp256k1_ecmult_odd_multiples_table(size_t n, secp256k1_ge *pre_a, secp256k1_fe *zr, secp256k1_fe *z, const secp256k1_gej *a) {
-    secp256k1_gej d, ai;
-    secp256k1_ge d_ge;
+    secp256k1_fe l, s, t, u, dx, dy, px, py, zacc;
     size_t i;
 
     VERIFY_CHECK(!secp256k1_gej_is_infinity(a));
+    VERIFY_CHECK(n >= 1);
 
-    secp256k1_gej_double_var(&d, a, NULL);
+    /* DBLU: compute (2*a) = (dx, dy) and updated (1*a) = (px, py) with shared
+     * Z_0 = a->y * a->z (so zr[0] = a->y). */
+    if (z != NULL) {
+        secp256k1_fe_mul(&zacc, &a->z, &a->y); /* Z_0 = Y1*Z1 (1) */
+    }
+    secp256k1_fe_sqr(&s, &a->y);           /* S = Y1^2 (1) */
+    secp256k1_fe_sqr(&l, &a->x);           /* L = X1^2 (1) */
+    secp256k1_fe_mul_3_half(&l);           /* L = (3/2)*X1^2 (2) */
+    secp256k1_fe_mul(&t, &s, &a->x);       /* T = X1*Y1^2 (1) */
+    secp256k1_fe_sqr(&dx, &l);             /* L^2 (1) */
+    secp256k1_fe_sqr(&s, &s);              /* S' = Y1^4 (1) */
+    secp256k1_fe_sub2(&dx, &dx, &t, 1);    /* X(2a) = L^2 - 2*T (4) */
+    secp256k1_fe_sub(&u, &t, &dx, 4);      /* T - X(2a) (6) */
+    secp256k1_fe_mul(&dy, &u, &l);         /* L*(T - X(2a)) (1) */
+    secp256k1_fe_sub(&dy, &dy, &s, 1);     /* Y(2a) = L*(T - X(2a)) - Y1^4 (3) */
+    secp256k1_fe_normalize_weak(&dx);      /* dx (1) */
+    secp256k1_fe_normalize_weak(&dy);      /* dy (1) */
 
-    /*
-     * Perform the additions using an isomorphic curve Y^2 = X^3 + 7*C^6 where C := d.z.
-     * The isomorphism, phi, maps a secp256k1 point (x, y) to the point (x*C^2, y*C^3) on the other curve.
-     * In Jacobian coordinates phi maps (x, y, z) to (x*C^2, y*C^3, z) or, equivalently to (x, y, z/C).
-     *
-     *     phi(x, y, z) = (x*C^2, y*C^3, z) = (x, y, z/C)
-     *   d_ge := phi(d) = (d.x, d.y, 1)
-     *     ai := phi(a) = (a.x*C^2, a.y*C^3, a.z)
-     *
-     * The group addition functions work correctly on these isomorphic curves.
-     * In particular phi(d) is easy to represent in affine coordinates under this isomorphism.
-     * This lets us use the faster secp256k1_gej_add_ge_var group addition function that we wouldn't be able to use otherwise.
-     */
-    secp256k1_ge_set_xy(&d_ge, &d.x, &d.y);
-    secp256k1_ge_set_gej_zinv(&pre_a[0], a, &d.z);
-    secp256k1_gej_set_ge(&ai, &pre_a[0]);
-    ai.z = a->z;
+    px = t;                                /* X(1a) at Z_0 = X1*Y1^2 (1) */
+    py = s;                                /* Y(1a) at Z_0 = Y1^4 (1) */
+    secp256k1_ge_set_xy(&pre_a[0], &px, &py);
+    zr[0] = a->y;
+    secp256k1_fe_normalize_weak(&zr[0]);
 
-    /* pre_a[0] is the point (a.x*C^2, a.y*C^3, a.z*C) which is equivalent to a.
-     * Set zr[0] to C, which is the ratio between the omitted z(pre_a[0]) value and a.z.
-     */
-    zr[0] = d.z;
-
+    /* ZADDU: given (px, py) = (2i-1)*a and (dx, dy) = 2*a sharing the same Z,
+     * compute (2i+1)*a and updated 2*a sharing Z' = Z * (px - dx), in 4M + 2S. */
     for (i = 1; i < n; i++) {
-        secp256k1_gej_add_ge_var(&ai, &ai, &d_ge, &zr[i]);
-        secp256k1_ge_set_xy(&pre_a[i], &ai.x, &ai.y);
+        secp256k1_fe h, dy12, c, d, w1, w2, a2, wsum;
+        secp256k1_fe_sub(&h, &px, &dx, 1);       /* H = X1 - X2 (<= 6) */
+        secp256k1_fe_sub(&dy12, &py, &dy, 1);    /* Y1 - Y2 (<= 5) */
+        secp256k1_fe_sqr(&c, &h);                /* C = H^2 (1) */
+        secp256k1_fe_mul(&w1, &px, &c);          /* W1 = X1*C (1) */
+        secp256k1_fe_mul(&w2, &dx, &c);          /* W2 = X2*C = X(2a)' (1) */
+        secp256k1_fe_sqr(&d, &dy12);             /* D = (Y1 - Y2)^2 (1) */
+        secp256k1_fe_sub(&u, &w1, &w2, 1);       /* W1 - W2 = H^3 (3) */
+        secp256k1_fe_mul(&a2, &dy, &u);          /* A2 = Y2*H^3 = Y(2a)' (1) */
+        wsum = w1;
+        secp256k1_fe_add(&wsum, &w2);            /* W1 + W2 (2) */
+        secp256k1_fe_sub(&px, &d, &wsum, 2);     /* X3 = D - W1 - W2 (4) */
+        secp256k1_fe_sub(&u, &w2, &px, 4);       /* W2 - X3 (6) */
+        secp256k1_fe_mul(&py, &dy12, &u);        /* (Y1 - Y2)*(W2 - X3) (1) */
+        secp256k1_fe_sub(&py, &py, &a2, 1);      /* Y3 = (Y1-Y2)*(W2-X3) - A2 (3) */
+        dx = w2;
+        dy = a2;
+        zr[i] = h;
+        secp256k1_ge_set_xy(&pre_a[i], &px, &py);
+        if (z != NULL) {
+            secp256k1_fe_mul(&zacc, &zacc, &h);
+        }
     }
 
-    /* Multiply the last z-coordinate by C to undo the isomorphism.
-     * Since the z-coordinates of the pre_a values are implied by the zr array of z-coordinate ratios,
-     * undoing the isomorphism here undoes the isomorphism for all pre_a values.
-     */
-    secp256k1_fe_mul(z, &ai.z, &d.z);
+    if (z != NULL) {
+        *z = zacc;
+    }
 }
 
 SECP256K1_INLINE static void secp256k1_ecmult_table_verify(int n, int w) {
@@ -208,6 +237,80 @@ static int secp256k1_ecmult_wnaf_small(int8_t *wnaf, int len, const secp256k1_sc
     return ret;
 }
 
+SECP256K1_INLINE static unsigned int bk_u192_get_bits(const uint64_t d[3], int offset, int count) {
+    int j = offset >> 6;
+    int sh = offset & 63;
+    uint64_t v = d[j] >> sh;
+    if (sh + count > 64 && j + 1 < 3) {
+        v |= d[j + 1] << (64 - sh);
+    }
+    return (unsigned int)(v & ((((uint64_t)1) << count) - 1));
+}
+
+/* Fast wNAF for <= 128-bit unsigned magnitude d[0..1] (d[2] == 0) with sign in {+1, -1}. */
+static int bk_ecmult_wnaf_u192(int *wnaf, int len, const uint64_t d[3], int sign, int w) {
+    uint128_t v = ((uint128_t)d[1] << 64) | d[0];
+    int bit = 0;
+    int last_set_bit = -1;
+    const unsigned int mask = (1U << w) - 1U;
+    const int half = 1 << (w - 1);
+    const int full = 1 << w;
+    (void)len;
+    VERIFY_CHECK(d[2] == 0);
+    while (v != 0) {
+        if (((uint64_t)v & 1U) == 0) {
+            wnaf[bit++] = 0;
+            v >>= 1;
+        } else {
+            int word = (int)((uint64_t)v & mask);
+            if (word >= half) {
+                uint64_t u = (uint64_t)(full - word);
+                word -= full;
+                /* (v + u) >> 1 without overflowing uint128_t even when v == 2^128 - 1. */
+                v = (v >> 1) + ((u + 1) >> 1);
+            } else {
+                v = (v >> 1) - ((uint64_t)word >> 1);
+            }
+            wnaf[bit] = sign * word;
+            last_set_bit = bit;
+            bit++;
+            if (v != 0) {
+                int k;
+                for (k = 1; k < w; k++) {
+                    wnaf[bit++] = 0;
+                }
+                v >>= (w - 1);
+            }
+        }
+    }
+    VERIFY_CHECK(last_set_bit + 1 <= len);
+    return last_set_bit + 1;
+}
+
+static int bk_ecmult_wnaf_u192_i8(int8_t *wnaf, int len, const uint64_t d[3], int sign, int w) {
+    int last_set_bit = -1;
+    int bit = 0;
+    int carry = 0;
+    memset(wnaf, 0, (size_t)len);
+    while (bit < len) {
+        int now, word;
+        if (((d[bit >> 6] >> (bit & 63)) & 1) == (uint64_t)carry) {
+            bit++;
+            continue;
+        }
+        now = w;
+        if (now > len - bit) now = len - bit;
+        word = (int)bk_u192_get_bits(d, bit, now) + carry;
+        carry = (word >> (w - 1)) & 1;
+        word -= carry << w;
+        wnaf[bit] = (int8_t)(sign * word);
+        last_set_bit = bit;
+        bit += now;
+    }
+    VERIFY_CHECK(carry == 0);
+    return last_set_bit + 1;
+}
+
 struct secp256k1_strauss_point_state {
     int8_t wnaf_na_1[BK_WNAF_LEN];
     int8_t wnaf_na_lam[BK_WNAF_LEN];
@@ -225,12 +328,12 @@ struct secp256k1_strauss_state {
 static void secp256k1_ecmult_strauss_wnaf(const struct secp256k1_strauss_state *state, secp256k1_gej *r, size_t num, const secp256k1_gej *a, const secp256k1_scalar *na, const secp256k1_scalar *ng) {
     secp256k1_ge tmpa;
     secp256k1_fe Z;
-    /* Split G factors. */
-    secp256k1_scalar ng_1, ng_128;
-    int wnaf_ng_1[BK_WNAF_LEN];
-    int bits_ng_1 = 0;
-    int wnaf_ng_128[BK_WNAF_LEN];
-    int bits_ng_128 = 0;
+    /* Split G factors into 4 quarter-width chunks (G, 2^S*G, lam*G, 2^S*lam*G). */
+    int wnaf_ng_a0[BK_WNAF4_LEN];
+    int wnaf_ng_a1[BK_WNAF4_LEN];
+    int wnaf_ng_b0[BK_WNAF4_LEN];
+    int wnaf_ng_b1[BK_WNAF4_LEN];
+    int bits_ng_a0 = 0, bits_ng_a1 = 0, bits_ng_b0 = 0, bits_ng_b1 = 0;
     int i;
     int bits = 0;
     size_t np;
@@ -272,7 +375,7 @@ static void secp256k1_ecmult_strauss_wnaf(const struct secp256k1_strauss_state *
         if (no) {
             secp256k1_gej_rescale(&tmp, &Z);
         }
-        secp256k1_ecmult_odd_multiples_table(ECMULT_TABLE_SIZE(WINDOW_A), state->pre_a + no * ECMULT_TABLE_SIZE(WINDOW_A), state->aux + no * ECMULT_TABLE_SIZE(WINDOW_A), &Z, &tmp);
+        secp256k1_ecmult_odd_multiples_table(ECMULT_TABLE_SIZE(WINDOW_A), state->pre_a + no * ECMULT_TABLE_SIZE(WINDOW_A), state->aux + no * ECMULT_TABLE_SIZE(WINDOW_A), (num == 1) ? NULL : &Z, &tmp);
         if (no) secp256k1_fe_mul(state->aux + no * ECMULT_TABLE_SIZE(WINDOW_A), state->aux + no * ECMULT_TABLE_SIZE(WINDOW_A), &(a[np].z));
 
         ++no;
@@ -280,7 +383,30 @@ static void secp256k1_ecmult_strauss_wnaf(const struct secp256k1_strauss_state *
 
     /* Bring them to the same Z denominator. */
     if (no) {
-        secp256k1_ge_table_set_globalz(ECMULT_TABLE_SIZE(WINDOW_A) * no, state->pre_a, state->aux);
+        if (num == 1) {
+            /* Reuse the suffix product zs = zr[n-1]*...*zr[1] to form Z = a[0].z * zr[0] * zs
+             * instead of multiplying zacc *= h inside odd_multiples_table. */
+            size_t len = ECMULT_TABLE_SIZE(WINDOW_A);
+            size_t k = len - 1;
+            secp256k1_fe zs;
+            secp256k1_fe_normalize_weak(&state->pre_a[k].y);
+            zs = state->aux[k];
+            while (k > 0) {
+                if (k != len - 1) {
+                    secp256k1_fe_mul(&zs, &zs, &state->aux[k]);
+                }
+                k--;
+                secp256k1_ge_set_ge_zinv(&state->pre_a[k], &state->pre_a[k], &zs);
+            }
+            if (len > 1) {
+                secp256k1_fe_mul(&Z, &zs, &state->aux[0]);
+            } else {
+                Z = state->aux[0];
+            }
+            secp256k1_fe_mul(&Z, &Z, &a[0].z);
+        } else {
+            secp256k1_ge_table_set_globalz(ECMULT_TABLE_SIZE(WINDOW_A) * no, state->pre_a, state->aux);
+        }
     }
 
     for (np = 0; np < no; ++np) {
@@ -291,25 +417,26 @@ static void secp256k1_ecmult_strauss_wnaf(const struct secp256k1_strauss_state *
     }
 
     if (ng) {
-        /* split ng into ng_1 and ng_128 (where gn = gn_1 + gn_128*2^BK_SC_SPLIT_G, both below 2^BK_SC_SPLIT_G) */
-        secp256k1_scalar_split_half(&ng_1, &ng_128, ng);
-
-        /* Build wnaf representation for ng_1 and ng_128 */
-        bits_ng_1   = secp256k1_ecmult_wnaf(wnaf_ng_1,   BK_WNAF_LEN, &ng_1,   WINDOW_G);
-        bits_ng_128 = secp256k1_ecmult_wnaf(wnaf_ng_128, BK_WNAF_LEN, &ng_128, WINDOW_G);
-        if (bits_ng_1 > bits) {
-            bits = bits_ng_1;
-        }
-        if (bits_ng_128 > bits) {
-            bits = bits_ng_128;
-        }
+        uint64_t wa0[3], wa1[3], wb0[3], wb1[3];
+        int sa, sb;
+        bk_scalar_split_g4(wa0, wa1, &sa, wb0, wb1, &sb, ng);
+        bits_ng_a0 = bk_ecmult_wnaf_u192(wnaf_ng_a0, BK_WNAF4_LEN, wa0, sa, WINDOW_G);
+        bits_ng_a1 = bk_ecmult_wnaf_u192(wnaf_ng_a1, BK_WNAF4_LEN, wa1, sa, WINDOW_G);
+        bits_ng_b0 = bk_ecmult_wnaf_u192(wnaf_ng_b0, BK_WNAF4_LEN, wb0, sb, WINDOW_G);
+        bits_ng_b1 = bk_ecmult_wnaf_u192(wnaf_ng_b1, BK_WNAF4_LEN, wb1, sb, WINDOW_G);
+        if (bits_ng_a0 > bits) bits = bits_ng_a0;
+        if (bits_ng_a1 > bits) bits = bits_ng_a1;
+        if (bits_ng_b0 > bits) bits = bits_ng_b0;
+        if (bits_ng_b1 > bits) bits = bits_ng_b1;
     }
 
     secp256k1_gej_set_infinity(r);
 
     for (i = bits - 1; i >= 0; i--) {
         int n;
-        secp256k1_gej_double_var(r, r, NULL);
+        if (!r->infinity) {
+            secp256k1_gej_double(r, r);
+        }
         for (np = 0; np < no; ++np) {
             if (i < state->ps[np].bits_na_1 && (n = state->ps[np].wnaf_na_1[i])) {
                 secp256k1_ecmult_table_get_ge(&tmpa, state->pre_a + np * ECMULT_TABLE_SIZE(WINDOW_A), n, WINDOW_A);
@@ -320,12 +447,22 @@ static void secp256k1_ecmult_strauss_wnaf(const struct secp256k1_strauss_state *
                 secp256k1_gej_add_ge_var(r, r, &tmpa, NULL);
             }
         }
-        if (i < bits_ng_1 && (n = wnaf_ng_1[i])) {
+        if (i < bits_ng_a0 && (n = wnaf_ng_a0[i])) {
             secp256k1_ecmult_table_get_ge_storage(&tmpa, bk_pre_g, n, WINDOW_G);
             secp256k1_gej_add_zinv_var(r, r, &tmpa, &Z);
         }
-        if (i < bits_ng_128 && (n = wnaf_ng_128[i])) {
+        if (i < bits_ng_a1 && (n = wnaf_ng_a1[i])) {
             secp256k1_ecmult_table_get_ge_storage(&tmpa, bk_pre_g_split, n, WINDOW_G);
+            secp256k1_gej_add_zinv_var(r, r, &tmpa, &Z);
+        }
+        if (i < bits_ng_b0 && (n = wnaf_ng_b0[i])) {
+            secp256k1_ecmult_table_get_ge_storage(&tmpa, bk_pre_g, n, WINDOW_G);
+            secp256k1_fe_mul(&tmpa.x, &tmpa.x, &secp256k1_const_beta);
+            secp256k1_gej_add_zinv_var(r, r, &tmpa, &Z);
+        }
+        if (i < bits_ng_b1 && (n = wnaf_ng_b1[i])) {
+            secp256k1_ecmult_table_get_ge_storage(&tmpa, bk_pre_g_split, n, WINDOW_G);
+            secp256k1_fe_mul(&tmpa.x, &tmpa.x, &secp256k1_const_beta);
             secp256k1_gej_add_zinv_var(r, r, &tmpa, &Z);
         }
     }
@@ -345,6 +482,371 @@ static void secp256k1_ecmult(secp256k1_gej *r, const secp256k1_gej *a, const sec
     state.pre_a = pre_a;
     state.ps = ps;
     secp256k1_ecmult_strauss_wnaf(&state, r, 1, a, na, ng);
+}
+
+/* 2D Eisenstein w=3 wNAF LUT: indexed by ((a & 7) << 3) | (b & 7).
+ * Covers all 48 non-even residues mod 8 via 6 units {+1,-1,+w,-w,+w^2,-w^2}
+ * times 8 orbit reps: {P, P-wP, 3P+w2P, 3P+wP, 3P, 3P-wP, 3P-w2P, 3P-2wP}.
+ * code = (rep << 3) | (unit + 1), or 0 for even residues. */
+static const struct {
+    int8_t d0;
+    int8_t d1;
+    uint8_t code;
+} bk_eis_wnaf3_lut[64] = {
+    {0, 0, 0}, {0, 1, 3}, {0, 0, 0}, {0, 3, 35}, {0, 0, 0}, {0, -3, 36}, {0, 0, 0}, {0, -1, 4},
+    {1, 0, 1}, {1, 1, 6}, {1, 2, 11}, {1, 3, 19}, {1, 4, 43}, {1, -3, 52}, {1, -2, 28}, {1, -1, 9},
+    {0, 0, 0}, {2, 1, 14}, {0, 0, 0}, {2, 3, 30}, {0, 0, 0}, {2, 5, 59}, {0, 0, 0}, {2, -1, 17},
+    {3, 0, 33}, {3, 1, 25}, {3, 2, 22}, {3, 3, 38}, {3, 4, 54}, {-5, -3, 61}, {3, -2, 57}, {3, -1, 41},
+    {0, 0, 0}, {4, 1, 49}, {0, 0, 0}, {4, 3, 46}, {0, 0, 0}, {-4, -3, 45}, {0, 0, 0}, {-4, -1, 50},
+    {-3, 0, 34}, {-3, 1, 42}, {-3, 2, 58}, {5, 3, 62}, {-3, -4, 53}, {-3, -3, 37}, {-3, -2, 21}, {-3, -1, 26},
+    {0, 0, 0}, {-2, 1, 18}, {0, 0, 0}, {-2, -5, 60}, {0, 0, 0}, {-2, -3, 29}, {0, 0, 0}, {-2, -1, 13},
+    {-1, 0, 2}, {-1, 1, 10}, {-1, 2, 27}, {-1, 3, 51}, {-1, -4, 44}, {-1, -3, 20}, {-1, -2, 12}, {-1, -1, 5}
+};
+
+SECP256K1_INLINE static void bk_si3_sub_i8(uint64_t x[3], int8_t d) {
+    uint64_t old = x[0];
+    if (d > 0) {
+        uint64_t ud = (uint64_t)d;
+        x[0] = old - ud;
+        if (old < ud) {
+            if (x[1]-- == 0) x[2]--;
+        }
+    } else if (d < 0) {
+        uint64_t ud = (uint64_t)(-d);
+        x[0] = old + ud;
+        if (x[0] < old) {
+            if (++x[1] == 0) x[2]++;
+        }
+    }
+}
+
+/* Convert signed 3-word Eisenstein integer (a_in + b_in*w) to w=3 Z[w]-wNAF.
+ * Returns length (index of highest nonzero entry + 1). */
+static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint64_t b_in[3]) {
+    uint64_t a[3], b[3];
+    int pos = 0, last = -1;
+    a[0] = a_in[0]; a[1] = a_in[1]; a[2] = a_in[2];
+    b[0] = b_in[0]; b[1] = b_in[1]; b[2] = b_in[2];
+    while ((a[0] | a[1] | a[2] | b[0] | b[1] | b[2]) != 0) {
+        if (((a[0] | b[0]) & 1) == 0) {
+            wnaf[pos++] = 0;
+            a[0] = (a[0] >> 1) | (a[1] << 63);
+            a[1] = (a[1] >> 1) | (a[2] << 63);
+            a[2] = (uint64_t)((int64_t)a[2] >> 1);
+            b[0] = (b[0] >> 1) | (b[1] << 63);
+            b[1] = (b[1] >> 1) | (b[2] << 63);
+            b[2] = (uint64_t)((int64_t)b[2] >> 1);
+        } else {
+            unsigned int idx = (unsigned int)(((a[0] & 7) << 3) | (b[0] & 7));
+            uint8_t code = bk_eis_wnaf3_lut[idx].code;
+            bk_si3_sub_i8(a, bk_eis_wnaf3_lut[idx].d0);
+            bk_si3_sub_i8(b, bk_eis_wnaf3_lut[idx].d1);
+            wnaf[pos] = code;
+            last = pos;
+            wnaf[pos + 1] = 0;
+            wnaf[pos + 2] = 0;
+            pos += 3;
+            a[0] = (a[0] >> 3) | (a[1] << 61);
+            a[1] = (a[1] >> 3) | (a[2] << 61);
+            a[2] = (uint64_t)((int64_t)a[2] >> 3);
+            b[0] = (b[0] >> 3) | (b[1] << 61);
+            b[1] = (b[1] >> 3) | (b[2] << 61);
+            b[2] = (uint64_t)((int64_t)b[2] >> 3);
+        }
+    }
+    return last + 1;
+}
+
+/* Co-Z conjugate addition ZADDC (5M + 3S): given A=(ax,ay) and B=(bx,by) sharing Z
+ * (all magnitude 1), computes A+B and A-B sharing Z' = Z * h, and stores h. */
+SECP256K1_INLINE static void bk_zaddc(
+    secp256k1_ge *sum, secp256k1_ge *dif, secp256k1_fe *h_out,
+    const secp256k1_fe *ax, const secp256k1_fe *ay,
+    const secp256k1_fe *bx, const secp256k1_fe *by)
+{
+    secp256k1_fe h, f, g, c, w1, w2, d, e, h3, a2, wsum, u, x3, y3, x4, y4;
+    secp256k1_fe_sub(&h, ax, bx, 1);        /* H = X1 - X2 (3) */
+    secp256k1_fe_sub(&f, ay, by, 1);        /* F = Y1 - Y2 (3) */
+    g = *ay; secp256k1_fe_add(&g, by);      /* G = Y1 + Y2 (2) */
+    secp256k1_fe_sqr(&c, &h);               /* C = H^2 (1) */
+    secp256k1_fe_mul(&w1, ax, &c);          /* W1 = X1*C (1) */
+    secp256k1_fe_mul(&w2, bx, &c);          /* W2 = X2*C (1) */
+    secp256k1_fe_sqr(&d, &f);               /* D = F^2 (1) */
+    secp256k1_fe_sqr(&e, &g);               /* E = G^2 (1) */
+    secp256k1_fe_sub(&h3, &w1, &w2, 1);     /* H^3 = W1 - W2 (3) */
+    secp256k1_fe_mul(&a2, by, &h3);         /* A2 = Y2*H^3 (1) */
+    wsum = w1; secp256k1_fe_add(&wsum, &w2);/* W1 + W2 (2) */
+
+    secp256k1_fe_sub(&x3, &d, &wsum, 2);    /* X(A+B) (4) */
+    secp256k1_fe_sub(&u, &w2, &x3, 4);      /* W2 - X3 (6) */
+    secp256k1_fe_mul(&y3, &f, &u);          /* F*(W2 - X3) (1) */
+    secp256k1_fe_sub(&y3, &y3, &a2, 1);     /* Y(A+B) (3) */
+    secp256k1_ge_set_xy(sum, &x3, &y3);
+
+    secp256k1_fe_sub(&x4, &e, &wsum, 2);    /* X(A-B) (4) */
+    secp256k1_fe_sub(&u, &w2, &x4, 4);      /* W2 - X4 (6) */
+    secp256k1_fe_mul(&y4, &g, &u);          /* G*(W2 - X4) (1) */
+    secp256k1_fe_add(&y4, &a2);             /* Y(A-B) (2) */
+    secp256k1_ge_set_xy(dif, &x4, &y4);
+
+    *h_out = h;
+}
+
+/* Build the 8 raw Eisenstein w=3 orbit points for base point a (with base Z_a):
+ *   pts[0]=P, pts[4]=3P                at Z_1 = Z_a * a->y * h1
+ *   pts[3]=3P+wP,  pts[5]=3P-wP        at Z_1 * h[0]
+ *   pts[2]=3P+w2P, pts[6]=3P-w2P       at Z_1 * h[1]
+ *   pts[1]=P-wP                        at Z_1 * h[2]
+ *   pts[7]=3P-2wP                      at Z_1 * h[3]
+ * Writes r_base = a->y * h1 (so Z_1 = Z_a * r_base). Cost: 27M + 16S. */
+static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1_fe *r_base, const secp256k1_ge *a) {
+    secp256k1_fe s, l, p0x, p0y, d2x, d2y, u;
+    secp256k1_fe h1, f, c, w1, w2, h3, y1, y2, d, wsum, x3, y3;
+    secp256k1_fe wPx, w2Px, twPx;
+
+    /* 1. DBLU(a) (2M + 4S): P=(p0x, p0y) and 2P=(d2x, d2y) at Z_0 = Z_a * a->y. */
+    secp256k1_fe_sqr(&s, &a->y);
+    secp256k1_fe_sqr(&l, &a->x);
+    secp256k1_fe_mul_3_half(&l);
+    secp256k1_fe_mul(&p0x, &s, &a->x);
+    secp256k1_fe_sqr(&d2x, &l);
+    secp256k1_fe_sqr(&p0y, &s);
+    secp256k1_fe_sub2(&d2x, &d2x, &p0x, 1);
+    secp256k1_fe_sub(&u, &p0x, &d2x, 4);
+    secp256k1_fe_mul(&d2y, &u, &l);
+    secp256k1_fe_sub(&d2y, &d2y, &p0y, 1);
+    secp256k1_fe_normalize_weak(&d2x);
+    secp256k1_fe_normalize_weak(&d2y);
+
+    /* 2. ZADDU_BOTH(P, 2P) (5M + 2S): P'=(w1,y1), 2P'=(w2,y2), 3P=(x3,y3) at Z_1 = Z_0 * h1. */
+    secp256k1_fe_sub(&h1, &p0x, &d2x, 1);
+    secp256k1_fe_sub(&f, &p0y, &d2y, 1);
+    secp256k1_fe_sqr(&c, &h1);
+    secp256k1_fe_mul(&w1, &p0x, &c);
+    secp256k1_fe_mul(&w2, &d2x, &c);
+    secp256k1_fe_sub(&h3, &w1, &w2, 1);
+    secp256k1_fe_mul(&y2, &d2y, &h3);
+    secp256k1_fe_mul(&y1, &p0y, &h3);
+    secp256k1_fe_sqr(&d, &f);
+    wsum = w1; secp256k1_fe_add(&wsum, &w2);
+    secp256k1_fe_sub(&x3, &d, &wsum, 2);
+    secp256k1_fe_sub(&u, &w2, &x3, 4);
+    secp256k1_fe_mul(&y3, &f, &u);
+    secp256k1_fe_sub(&y3, &y3, &y2, 1);
+    secp256k1_fe_normalize_weak(&x3);
+    secp256k1_fe_normalize_weak(&y3);
+
+    secp256k1_ge_set_xy(&pts[0], &w1, &y1);
+    secp256k1_ge_set_xy(&pts[4], &x3, &y3);
+    secp256k1_fe_mul(r_base, &a->y, &h1);
+
+    /* 3. Endomorphism x-coordinates at Z_1 (2M): wP, w2P, 2wP. */
+    secp256k1_fe_mul(&wPx, &w1, &secp256k1_const_beta);
+    u = w1; secp256k1_fe_add(&u, &wPx);
+    secp256k1_fe_negate(&w2Px, &u, 2);
+    secp256k1_fe_normalize_weak(&w2Px);
+    secp256k1_fe_mul(&twPx, &w2, &secp256k1_const_beta);
+
+    /* 4. 2x ZADDC (10M + 6S): {3P+wP, 3P-wP} and {3P+w2P, 3P-w2P}. */
+    bk_zaddc(&pts[3], &pts[5], &h[0], &x3, &y3, &wPx, &y1);
+    bk_zaddc(&pts[2], &pts[6], &h[1], &x3, &y3, &w2Px, &y1);
+
+    /* 5. ZADDU_SUB(P', wP') -> P - wP (4M + 2S), F = 2*y1. */
+    {
+        secp256k1_fe px, py, a1;
+        secp256k1_fe_sub(&h[2], &w1, &wPx, 1);
+        f = y1; secp256k1_fe_mul_int(&f, 2);
+        secp256k1_fe_sqr(&c, &h[2]);
+        secp256k1_fe_mul(&d2x, &w1, &c);
+        secp256k1_fe_mul(&d2y, &wPx, &c);
+        secp256k1_fe_sqr(&d, &f);
+        secp256k1_fe_sub(&h3, &d2x, &d2y, 1);
+        secp256k1_fe_mul(&a1, &y1, &h3);
+        wsum = d2x; secp256k1_fe_add(&wsum, &d2y);
+        secp256k1_fe_sub(&px, &d, &wsum, 2);
+        secp256k1_fe_sub(&u, &d2y, &px, 4);
+        secp256k1_fe_mul(&py, &f, &u);
+        secp256k1_fe_add(&py, &a1);
+        secp256k1_ge_set_xy(&pts[1], &px, &py);
+    }
+
+    /* 6. ZADDU_SUB(3P, 2wP') -> 3P - 2wP (4M + 2S), F = y3 + y2. */
+    {
+        secp256k1_fe px, py, a2;
+        secp256k1_fe_sub(&h[3], &x3, &twPx, 1);
+        f = y3; secp256k1_fe_add(&f, &y2);
+        secp256k1_fe_sqr(&c, &h[3]);
+        secp256k1_fe_mul(&d2x, &x3, &c);
+        secp256k1_fe_mul(&d2y, &twPx, &c);
+        secp256k1_fe_sqr(&d, &f);
+        secp256k1_fe_sub(&h3, &d2x, &d2y, 1);
+        secp256k1_fe_mul(&a2, &y2, &h3);
+        wsum = d2x; secp256k1_fe_add(&wsum, &d2y);
+        secp256k1_fe_sub(&px, &d, &wsum, 2);
+        secp256k1_fe_sub(&u, &d2y, &px, 4);
+        secp256k1_fe_mul(&py, &f, &u);
+        secp256k1_fe_add(&py, &a2);
+        secp256k1_ge_set_xy(&pts[7], &px, &py);
+    }
+}
+
+SECP256K1_INLINE static void bk_scale_pair(secp256k1_ge *p1, secp256k1_ge *p2, const secp256k1_fe *s) {
+    secp256k1_fe s2, s3;
+    secp256k1_fe_sqr(&s2, s);
+    secp256k1_fe_mul(&s3, &s2, s);
+    secp256k1_fe_mul(&p1->x, &p1->x, &s2);
+    secp256k1_fe_mul(&p1->y, &p1->y, &s3);
+    secp256k1_fe_mul(&p2->x, &p2->x, &s2);
+    secp256k1_fe_mul(&p2->y, &p2->y, &s3);
+}
+
+/* 4D Eisenstein-Antipa-GLV verification with 2D w=3 Z[w]-wNAF: returns 1 iff
+ *   (v1 + v2*lam)*R + (u1 + u2*lam)*P + w*G == infinity.
+ * All scalar chunks are ~129 bits (bk511) / ~97 bits (bk383). */
+static int bk_ecmult_verify_4d(
+    const secp256k1_ge *R, const secp256k1_ge *P,
+    const uint64_t v1[3], const uint64_t v2[3],
+    const uint64_t u1[3], const uint64_t u2[3],
+    const secp256k1_scalar *w)
+{
+    secp256k1_ge pts[16];
+    secp256k1_fe pre_x[3][16];
+    secp256k1_fe hR[4], hP[4], zR1, rP, Z;
+    secp256k1_fe pR23, pR45, allR, pP23, pP45, allP, rPallP;
+    secp256k1_fe pR45_m, pR23_m, pP45_m, pP23_m, sc;
+    secp256k1_ge P_scaled, tmpa;
+    secp256k1_gej r;
+    uint8_t wnaf_R[BK_WNAF4_LEN + 4], wnaf_P[BK_WNAF4_LEN + 4];
+    int wnaf_wa0[BK_WNAF4_LEN], wnaf_wa1[BK_WNAF4_LEN];
+    int wnaf_wb0[BK_WNAF4_LEN], wnaf_wb1[BK_WNAF4_LEN];
+    int b_R, b_P, b_wa0, b_wa1, b_wb0, b_wb1;
+    uint64_t wa0[3], wa1[3], wb0[3], wb1[3];
+    int sa, sb, bits, i;
+
+    /* 1. Build 2D Eisenstein w=3 wNAFs for R and P, and 4 quarter-width wNAFs for G. */
+    b_R = bk_eisenstein_wnaf3(wnaf_R, v1, v2);
+    b_P = bk_eisenstein_wnaf3(wnaf_P, u1, u2);
+    bits = b_R > b_P ? b_R : b_P;
+
+    bk_scalar_split_g4(wa0, wa1, &sa, wb0, wb1, &sb, w);
+    b_wa0 = bk_ecmult_wnaf_u192(wnaf_wa0, BK_WNAF4_LEN, wa0, sa, WINDOW_G);
+    b_wa1 = bk_ecmult_wnaf_u192(wnaf_wa1, BK_WNAF4_LEN, wa1, sa, WINDOW_G);
+    b_wb0 = bk_ecmult_wnaf_u192(wnaf_wb0, BK_WNAF4_LEN, wb0, sb, WINDOW_G);
+    b_wb1 = bk_ecmult_wnaf_u192(wnaf_wb1, BK_WNAF4_LEN, wb1, sb, WINDOW_G);
+    if (b_wa0 > bits) bits = b_wa0;
+    if (b_wa1 > bits) bits = b_wa1;
+    if (b_wb0 > bits) bits = b_wb0;
+    if (b_wb1 > bits) bits = b_wb1;
+
+    /* 2. Precompute the 8 Eisenstein orbit reps for R and 8 for P via Co-Z trees. */
+    bk_ecmult_eis8_raw(pts, hR, &zR1, R);
+
+    /* Rescale affine P by zR1 so P's tree starts at Z = zR1. */
+    {
+        secp256k1_fe z2, z3;
+        secp256k1_fe_sqr(&z2, &zR1);
+        secp256k1_fe_mul(&z3, &z2, &zR1);
+        secp256k1_fe_mul(&P_scaled.x, &P->x, &z2);
+        secp256k1_fe_mul(&P_scaled.y, &P->y, &z3);
+        P_scaled.infinity = 0;
+    }
+    bk_ecmult_eis8_raw(pts + 8, hP, &rP, &P_scaled);
+
+    /* Bring all 16 points to the single common Z = zR1 * allR * rP * allP. */
+    secp256k1_fe_mul(&pR23, &hR[0], &hR[1]);
+    secp256k1_fe_mul(&pR45, &hR[2], &hR[3]);
+    secp256k1_fe_mul(&allR, &pR23, &pR45);
+
+    secp256k1_fe_mul(&pP23, &hP[0], &hP[1]);
+    secp256k1_fe_mul(&pP45, &hP[2], &hP[3]);
+    secp256k1_fe_mul(&allP, &pP23, &pP45);
+    secp256k1_fe_mul(&rPallP, &rP, &allP);
+
+    secp256k1_fe_mul(&sc, &allR, &rPallP);
+    secp256k1_fe_mul(&Z, &zR1, &sc);
+    bk_scale_pair(&pts[0], &pts[4], &sc);
+
+    secp256k1_fe_mul(&pR45_m, &pR45, &rPallP);
+    secp256k1_fe_mul(&sc, &hR[1], &pR45_m);
+    bk_scale_pair(&pts[3], &pts[5], &sc);
+    secp256k1_fe_mul(&sc, &hR[0], &pR45_m);
+    bk_scale_pair(&pts[2], &pts[6], &sc);
+
+    secp256k1_fe_mul(&pR23_m, &pR23, &rPallP);
+    secp256k1_fe_mul(&sc, &hR[3], &pR23_m);
+    secp256k1_ge_set_ge_zinv(&pts[1], &pts[1], &sc);
+    secp256k1_fe_mul(&sc, &hR[2], &pR23_m);
+    secp256k1_ge_set_ge_zinv(&pts[7], &pts[7], &sc);
+
+    secp256k1_fe_mul(&sc, &allR, &allP);
+    bk_scale_pair(&pts[8], &pts[12], &sc);
+
+    secp256k1_fe_mul(&pP45_m, &pP45, &allR);
+    secp256k1_fe_mul(&sc, &hP[1], &pP45_m);
+    bk_scale_pair(&pts[11], &pts[13], &sc);
+    secp256k1_fe_mul(&sc, &hP[0], &pP45_m);
+    bk_scale_pair(&pts[10], &pts[14], &sc);
+
+    secp256k1_fe_mul(&pP23_m, &pP23, &allR);
+    secp256k1_fe_mul(&sc, &hP[3], &pP23_m);
+    secp256k1_ge_set_ge_zinv(&pts[9], &pts[9], &sc);
+    secp256k1_fe_mul(&sc, &hP[2], &pP23_m);
+    secp256k1_ge_set_ge_zinv(&pts[15], &pts[15], &sc);
+
+    /* Fill x, beta*x, and beta^2*x = -(x + beta*x) (zero extra muls for beta^2!). */
+    for (i = 0; i < 16; i++) {
+        secp256k1_fe s;
+        pre_x[0][i] = pts[i].x;
+        secp256k1_fe_mul(&pre_x[1][i], &pts[i].x, &secp256k1_const_beta);
+        s = pre_x[0][i];
+        secp256k1_fe_add(&s, &pre_x[1][i]);
+        secp256k1_fe_negate(&pre_x[2][i], &s, 2);
+        secp256k1_fe_normalize_weak(&pre_x[2][i]);
+    }
+
+    /* 3. Quarter-length Strauss main loop (~129 doublings for bk511, ~97 for bk383). */
+    secp256k1_gej_set_infinity(&r);
+    for (i = bits - 1; i >= 0; i--) {
+        int n;
+        uint8_t code;
+        if (!r.infinity) {
+            secp256k1_gej_double(&r, &r);
+        }
+        if (i < b_R && (code = wnaf_R[i])) {
+            unsigned int rep = code >> 3;
+            unsigned int unit = (code & 7) - 1;
+            bk_gej_add_xy_var(&r, &pre_x[unit >> 1][rep], &pts[rep].y, (int)(unit & 1));
+        }
+        if (i < b_P && (code = wnaf_P[i])) {
+            unsigned int rep = (code >> 3) + 8;
+            unsigned int unit = (code & 7) - 1;
+            bk_gej_add_xy_var(&r, &pre_x[unit >> 1][rep], &pts[rep].y, (int)(unit & 1));
+        }
+        if (i < b_wa0 && (n = wnaf_wa0[i])) {
+            int neg = n < 0;
+            secp256k1_ge_from_storage(&tmpa, &bk_pre_g[((neg ? -n : n) - 1) >> 1]);
+            bk_gej_add_zinv_xy_var(&r, &tmpa.x, &tmpa.y, neg, &Z);
+        }
+        if (i < b_wa1 && (n = wnaf_wa1[i])) {
+            int neg = n < 0;
+            secp256k1_ge_from_storage(&tmpa, &bk_pre_g_split[((neg ? -n : n) - 1) >> 1]);
+            bk_gej_add_zinv_xy_var(&r, &tmpa.x, &tmpa.y, neg, &Z);
+        }
+        if (i < b_wb0 && (n = wnaf_wb0[i])) {
+            int neg = n < 0;
+            secp256k1_ge_from_storage(&tmpa, &bk_pre_g[((neg ? -n : n) - 1) >> 1]);
+            secp256k1_fe_mul(&tmpa.x, &tmpa.x, &secp256k1_const_beta);
+            bk_gej_add_zinv_xy_var(&r, &tmpa.x, &tmpa.y, neg, &Z);
+        }
+        if (i < b_wb1 && (n = wnaf_wb1[i])) {
+            int neg = n < 0;
+            secp256k1_ge_from_storage(&tmpa, &bk_pre_g_split[((neg ? -n : n) - 1) >> 1]);
+            secp256k1_fe_mul(&tmpa.x, &tmpa.x, &secp256k1_const_beta);
+            bk_gej_add_zinv_xy_var(&r, &tmpa.x, &tmpa.y, neg, &Z);
+        }
+    }
+
+    return secp256k1_gej_is_infinity(&r);
 }
 
 /* Odd multiples [1, 3, ..., 2^(WINDOW_G-1) - 1] * gen, affine, into table. */
@@ -373,7 +875,7 @@ static void bk_ecmult_build_tables(void) {
     int i;
     secp256k1_gej_set_ge(&gj, &secp256k1_ge_const_g);
     bk_ecmult_compute_table(bk_pre_g, &gj);
-    for (i = 0; i < BK_SC_SPLIT_G; i++) {
+    for (i = 0; i < BK_SC_SPLIT_G4; i++) {
         secp256k1_gej_double_var(&gj, &gj, NULL);
     }
     bk_ecmult_compute_table(bk_pre_g_split, &gj);

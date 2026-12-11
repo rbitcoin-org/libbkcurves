@@ -11,7 +11,6 @@
 #define BK_FE_BYTES 32
 #define BK_FE_WORDS 4
 #define BK_FE_P_LIMBS {0x000ffffefffffc2fULL, 0x000fffffffffffffULL, 0x000fffffffffffffULL, 0x000fffffffffffffULL, 0x0000ffffffffffffULL}
-#define BK_FE_P_WORDS {0xfffffffefffffc2fULL, 0xffffffffffffffffULL, 0xffffffffffffffffULL, 0xffffffffffffffffULL} /* 64-bit words, for the 8x64 backend */
 #define BK_FE_POW_SQRT_ONES 223
 #define BK_FE_POW_SQRT_LOWBITS 31
 #define BK_FE_POW_SQRT_LOW 0x3fffff0cULL

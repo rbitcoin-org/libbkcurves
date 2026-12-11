@@ -70,7 +70,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     r->n[4] = secp256k1_u128_to_u64(&c);
 }
 
-static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
+SECP256K1_FORCE_INLINE static void bk_fe_sqr_body(secp256k1_fe *r, const secp256k1_fe *a) {
     uint64_t a0 = a->n[0];
     uint64_t a1 = a->n[1];
     uint64_t a2 = a->n[2];
@@ -125,6 +125,17 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     secp256k1_u128_rshift(&c, 52);
     secp256k1_u128_accum_u64(&c, tn1);
     r->n[4] = secp256k1_u128_to_u64(&c);
+}
+
+static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
+    bk_fe_sqr_body(r, a);
+}
+
+static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {
+    int i;
+    for (i = 0; i < n; i++) {
+        bk_fe_sqr_body(r, r);
+    }
 }
 
 #endif

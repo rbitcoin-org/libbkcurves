@@ -104,7 +104,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     r->n[6] = secp256k1_u128_to_u64(&c);
 }
 
-static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
+SECP256K1_FORCE_INLINE static void bk_fe_sqr_body(secp256k1_fe *r, const secp256k1_fe *a) {
     uint64_t a0 = a->n[0];
     uint64_t a1 = a->n[1];
     uint64_t a2 = a->n[2];
@@ -182,6 +182,68 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     secp256k1_u128_rshift(&c, 55);
     secp256k1_u128_accum_u64(&c, tn1);
     r->n[6] = secp256k1_u128_to_u64(&c);
+}
+
+static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
+    bk_fe_sqr_body(r, a);
+}
+
+static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {
+    uint64_t a0, a1, a2, a3, a4, a5, a6;
+    int iter;
+    if (n <= 0) return;
+    bk_fe_sqr_body(r, r);
+    if (n == 1) return;
+    a0 = r->n[0]; a1 = r->n[1]; a2 = r->n[2]; a3 = r->n[3]; a4 = r->n[4]; a5 = r->n[5]; a6 = r->n[6];
+    for (iter = 1; iter < n; iter++) {
+        uint64_t d0 = a0 * 2, d1 = a1 * 2, d2 = a2 * 2, d3 = a3 * 2, d4 = a4 * 2, d5 = a5 * 2;
+        uint128_t p0 = (uint128_t)a0 * a0;
+        uint128_t p1 = (uint128_t)d0 * a1;
+        uint128_t p2 = ((uint128_t)d0 * a2 + (uint128_t)a1 * a1);
+        uint128_t p3 = ((uint128_t)d0 * a3 + (uint128_t)d1 * a2);
+        uint128_t p4 = ((uint128_t)d0 * a4 + ((uint128_t)d1 * a3 + (uint128_t)a2 * a2));
+        uint128_t p5 = ((uint128_t)d0 * a5 + ((uint128_t)d1 * a4 + (uint128_t)d2 * a3));
+        uint128_t p6 = (((uint128_t)d0 * a6 + (uint128_t)d1 * a5) + ((uint128_t)d2 * a4 + (uint128_t)a3 * a3));
+        uint128_t p7 = ((uint128_t)d1 * a6 + ((uint128_t)d2 * a5 + (uint128_t)d3 * a4));
+        uint128_t p8 = ((uint128_t)d2 * a6 + ((uint128_t)d3 * a5 + (uint128_t)a4 * a4));
+        uint128_t p9 = ((uint128_t)d3 * a6 + (uint128_t)d4 * a5);
+        uint128_t p10 = ((uint128_t)d4 * a6 + (uint128_t)a5 * a5);
+        uint128_t p11 = (uint128_t)d5 * a6;
+        uint128_t p12 = (uint128_t)a6 * a6;
+        uint64_t h0 = (uint64_t)p7 & 0x7fffffffffffffULL;
+        uint64_t h1 = ((uint64_t)p8 & 0x7fffffffffffffULL) + (uint64_t)(p7 >> 55);
+        uint64_t h2 = ((uint64_t)p9 & 0x7fffffffffffffULL) + (uint64_t)(p8 >> 55);
+        uint64_t h3 = ((uint64_t)p10 & 0x7fffffffffffffULL) + (uint64_t)(p9 >> 55);
+        uint64_t h4 = ((uint64_t)p11 & 0x7fffffffffffffULL) + (uint64_t)(p10 >> 55);
+        uint64_t h5 = ((uint64_t)p12 & 0x7fffffffffffffULL) + (uint64_t)(p11 >> 55);
+        uint64_t h6 = (uint64_t)(p12 >> 55);
+        uint128_t q0 = p0 + (uint128_t)h0 * 0x676f54ULL;
+        uint128_t q1 = p1 + (uint128_t)h1 * 0x676f54ULL;
+        uint128_t q2 = p2 + (uint128_t)h2 * 0x676f54ULL;
+        uint128_t q3 = p3 + (uint128_t)h3 * 0x676f54ULL;
+        uint128_t q4 = p4 + (uint128_t)h4 * 0x676f54ULL;
+        uint128_t q5 = p5 + (uint128_t)h5 * 0x676f54ULL;
+        uint128_t q6 = p6 + (uint128_t)h6 * 0x676f54ULL;
+        uint64_t s0 = (uint64_t)q0 & 0x7fffffffffffffULL;
+        uint64_t s1 = ((uint64_t)q1 & 0x7fffffffffffffULL) + (uint64_t)(q0 >> 55);
+        uint64_t s2 = ((uint64_t)q2 & 0x7fffffffffffffULL) + (uint64_t)(q1 >> 55);
+        uint64_t s3 = ((uint64_t)q3 & 0x7fffffffffffffULL) + (uint64_t)(q2 >> 55);
+        uint64_t s4 = ((uint64_t)q4 & 0x7fffffffffffffULL) + (uint64_t)(q3 >> 55);
+        uint64_t s5 = ((uint64_t)q5 & 0x7fffffffffffffULL) + (uint64_t)(q4 >> 55);
+        uint64_t s6 = ((uint64_t)q6 & 0x7fffffffffffffULL) + (uint64_t)(q5 >> 55);
+        uint64_t top = (uint64_t)(q6 >> 55);
+        uint128_t f = (uint128_t)s0 + (uint128_t)top * 0x676f54ULL + (uint128_t)(s6 >> 53) * 0x19dbd5ULL;
+        s6 &= 0x1fffffffffffffULL;
+        a0 = (uint64_t)f & 0x7fffffffffffffULL;
+        f = (f >> 55) + (s1 & 0x7fffffffffffffULL);
+        a1 = (uint64_t)f & 0x7fffffffffffffULL;
+        a2 = (s2 & 0x7fffffffffffffULL) + (s1 >> 55) + (uint64_t)(f >> 55);
+        a3 = (s3 & 0x7fffffffffffffULL) + (s2 >> 55);
+        a4 = (s4 & 0x7fffffffffffffULL) + (s3 >> 55);
+        a5 = (s5 & 0x7fffffffffffffULL) + (s4 >> 55);
+        a6 = s6 + (s5 >> 55);
+    }
+    r->n[0] = a0; r->n[1] = a1; r->n[2] = a2; r->n[3] = a3; r->n[4] = a4; r->n[5] = a5; r->n[6] = a6;
 }
 
 #endif

@@ -204,21 +204,228 @@ def emit_mulsqr(lay, K, c, fold, sqr):
     return "\n".join(out)
 
 
+def emit_mul_kara3_9(lay, K, c, fold):
+    """Streaming 3-way Karatsuba (9 = 3 + 3 + 3) for 9-limb fields (bk511).
+    Uses 54 product multiplies + 10 fold multiplies = 64 multiplies (vs 90
+    schoolbook), while streaming the cross terms so no p[17] array is needed.
+    Every intermediate value is non-negative and bounded below 2^128 for
+    magnitude-MUL_MAG inputs."""
+    N, R = lay["N"], lay["R"]
+    assert N == 9
+    TOP = K - R * (N - 1)
+    SHIFT = R * N - K
+    M = 2**R - 1
+    TOPM = 2**TOP - 1
+    # Check bounds for magnitude MUL_MAG inputs.
+    lim = [2 * MUL_MAG * M] * (N - 1) + [2 * MUL_MAG * TOPM]
+    smax = 2 * lim[0]
+    assert smax < 2**64, "sum of two limbs overflows u64"
+    assert 3 * smax * smax < 2**128, "3x3 column overflows u128"
+    # Worst column p[8] has 9 terms, plus h[8]*fold + carry.
+    p8_max = sum(lim[i] * lim[8 - i] for i in range(9))
+    h8_max = (lim[8] * lim[8] + (9 * lim[0] * lim[0]) // (2**R - 1)) >> R
+    assert h8_max < 2**64, "h8 overflows u64"
+    q8_max = p8_max + h8_max * fold + (p8_max >> R)
+    assert q8_max < 2**128, "q8 overflows u128"
+    c_top = q8_max >> R
+    u1_max = c_top >> R
+    assert ((M << SHIFT) | (2**SHIFT - 1)) * c + M < 2**128
+    c0_carry = (((M << SHIFT) | (2**SHIFT - 1)) * c + M) >> R
+    assert M + c0_carry + u1_max * fold < 2 * (2**R), "r[2] carry exceeds 1"
+    # r[2] <= M + 1 <= 2*M (magnitude 1), r[8] <= TOPM (magnitude 1).
+    assert M + 1 <= 2 * M
+
+    o = []
+    w = o.append
+    w("    const uint64_t *an = a->n, *bn = b->n;")
+    w("    uint128_t m0_0, m0_1, m0_2, m0_3, m0_4;")
+    w("    uint128_t m1_0, m1_1, m1_2, m1_3, m1_4;")
+    w("    uint128_t m2_0, m2_1, m2_2, m2_3, m2_4;")
+    w("    uint128_t p3, p4, p5, p6, p7, p8, p9, p10, c;")
+    w("    uint64_t sa0, sa1, sa2, sb0, sb1, sb2;")
+    w("    uint64_t h0, h1, h2, h3, h4, h5, h6, h7, h8;")
+    w("    uint64_t t0, t1, t2, t3, t4, t5, t6, t7, t8, tx, u0, u1;")
+    w("    sa0 = an[0]; sa1 = an[1]; sa2 = an[2]; sb0 = bn[0]; sb1 = bn[1]; sb2 = bn[2];")
+    w("    m0_0 = (uint128_t)sa0 * sb0;")
+    w("    m0_1 = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0;")
+    w("    m0_2 = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;")
+    w("    m0_3 = (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;")
+    w("    m0_4 = (uint128_t)sa2 * sb2;")
+    w("    sa0 = an[3]; sa1 = an[4]; sa2 = an[5]; sb0 = bn[3]; sb1 = bn[4]; sb2 = bn[5];")
+    w("    m1_0 = (uint128_t)sa0 * sb0;")
+    w("    m1_1 = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0;")
+    w("    m1_2 = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;")
+    w("    m1_3 = (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;")
+    w("    m1_4 = (uint128_t)sa2 * sb2;")
+    w("    sa0 = an[0] + an[3]; sa1 = an[1] + an[4]; sa2 = an[2] + an[5];")
+    w("    sb0 = bn[0] + bn[3]; sb1 = bn[1] + bn[4]; sb2 = bn[2] + bn[5];")
+    w("    p3 = m0_3 + ((uint128_t)sa0 * sb0 - m0_0 - m1_0);")
+    w("    p4 = m0_4 + ((uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0 - m0_1 - m1_1);")
+    w("    p5 = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0 - m0_2 - m1_2;")
+    w("    p6 = ((uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1 - m0_3 - m1_3) + m1_0;")
+    w("    p7 = ((uint128_t)sa2 * sb2 - m0_4 - m1_4) + m1_1;")
+    w("    sa0 = an[6]; sa1 = an[7]; sa2 = an[8]; sb0 = bn[6]; sb1 = bn[7]; sb2 = bn[8];")
+    w("    m2_0 = (uint128_t)sa0 * sb0;")
+    w("    m2_1 = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0;")
+    w("    m2_2 = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;")
+    w("    m2_3 = (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;")
+    w("    m2_4 = (uint128_t)sa2 * sb2;")
+    w("    sa0 = an[0] + an[6]; sa1 = an[1] + an[7]; sa2 = an[2] + an[8];")
+    w("    sb0 = bn[0] + bn[6]; sb1 = bn[1] + bn[7]; sb2 = bn[2] + bn[8];")
+    w("    p6 += (uint128_t)sa0 * sb0 - m0_0 - m2_0;")
+    w("    p7 += (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0 - m0_1 - m2_1;")
+    w("    p8 = m1_2 + ((uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0 - m0_2 - m2_2);")
+    w("    p9 = m1_3 + ((uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1 - m0_3 - m2_3);")
+    w("    p10 = m1_4 + ((uint128_t)sa2 * sb2 - m0_4 - m2_4);")
+    w("    sa0 = an[3] + an[6]; sa1 = an[4] + an[7]; sa2 = an[5] + an[8];")
+    w("    sb0 = bn[3] + bn[6]; sb1 = bn[4] + bn[7]; sb2 = bn[5] + bn[8];")
+    w("    c = p9 + ((uint128_t)sa0 * sb0 - m1_0 - m2_0);")
+    w("    h0 = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    c += p10 + ((uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0 - m1_1 - m2_1);")
+    w("    h1 = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    c += (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0 - m1_2 - m2_2;")
+    w("    h2 = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    c += m2_0 + ((uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1 - m1_3 - m2_3);")
+    w("    h3 = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    c += m2_1 + ((uint128_t)sa2 * sb2 - m1_4 - m2_4);")
+    w("    h4 = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    c += m2_2; h5 = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    c += m2_3; h6 = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    c += m2_4; h7 = (uint64_t)c & 0x%xULL; h8 = (uint64_t)(c >> %d);" % (M, R))
+    w("    c = m0_0 + (uint128_t)h0 * 0x%xULL; t0 = (uint64_t)c & 0x%xULL; c >>= %d;" % (fold, M, R))
+    w("    c += m0_1 + (uint128_t)h1 * 0x%xULL; t1 = (uint64_t)c & 0x%xULL; c >>= %d;" % (fold, M, R))
+    w("    c += m0_2 + (uint128_t)h2 * 0x%xULL; t2 = (uint64_t)c & 0x%xULL; c >>= %d;" % (fold, M, R))
+    w("    c += p3 + (uint128_t)h3 * 0x%xULL; t3 = (uint64_t)c & 0x%xULL; c >>= %d;" % (fold, M, R))
+    w("    c += p4 + (uint128_t)h4 * 0x%xULL; t4 = (uint64_t)c & 0x%xULL; c >>= %d;" % (fold, M, R))
+    w("    c += p5 + (uint128_t)h5 * 0x%xULL; t5 = (uint64_t)c & 0x%xULL; c >>= %d;" % (fold, M, R))
+    w("    c += p6 + (uint128_t)h6 * 0x%xULL; t6 = (uint64_t)c & 0x%xULL; c >>= %d;" % (fold, M, R))
+    w("    c += p7 + (uint128_t)h7 * 0x%xULL; t7 = (uint64_t)c & 0x%xULL; c >>= %d;" % (fold, M, R))
+    w("    c += p8 + (uint128_t)h8 * 0x%xULL; t8 = (uint64_t)c & 0x%xULL; c >>= %d;" % (fold, M, R))
+    w("    tx = t8 >> %d; t8 &= 0x%xULL;" % (TOP, TOPM))
+    w("    u0 = (uint64_t)c & 0x%xULL; u1 = (uint64_t)(c >> %d);" % (M, R))
+    w("    c = (uint128_t)t0 + (uint128_t)((u0 << %d) | tx) * 0x%xULL;" % (SHIFT, c))
+    w("    r->n[0] = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    c += t1 + u1 * 0x%xULL;" % fold)
+    w("    r->n[1] = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    r->n[2] = t2 + (uint64_t)c;")
+    w("    r->n[3] = t3; r->n[4] = t4; r->n[5] = t5; r->n[6] = t6; r->n[7] = t7; r->n[8] = t8;")
+    return "\n".join(o)
+
+
+def emit_sqr_n_par(lay, K, c, fold):
+    """Carry-free parallel squaring loop for bk_fe_sqr_n_inner (N=7 or N=9).
+    First iteration uses bk_fe_sqr_body (handles arbitrary mag <= MUL_MAG);
+    subsequent iterations keep limbs in locals with mag=1 bounds and break the
+    serial carry chain across columns for lower latency in fe_sqrt."""
+    N, R = lay["N"], lay["R"]
+    TOP = K - R * (N - 1)
+    M = 2**R - 1
+    TOPM = 2**TOP - 1
+    # Verify mag=1 invariant: inputs a[0..N-2] <= M + 64, a[N-1] <= 2*TOPM (iter 1) or TOPM + 64 (iter >= 2).
+    lim = [M + 64] * (N - 1) + [2 * TOPM]
+    max_p = [0] * (2 * N - 1)
+    for i in range(N):
+        for j in range(i, N):
+            max_p[i + j] += (2 if i < j else 1) * lim[i] * lim[j]
+    assert all(v < 2**128 for v in max_p)
+    assert all((v >> R) < 2**63 for v in max_p)
+    max_h = [0] * N
+    max_h[0] = min(max_p[N], M)
+    for k in range(1, N - 1):
+        max_h[k] = min(max_p[N + k], M) + (max_p[N + k - 1] >> R)
+    max_h[N - 1] = max_p[2 * N - 2] >> R
+    assert all(v < 2**64 for v in max_h)
+    max_q = [max_p[k] + max_h[k] * fold for k in range(N)]
+    assert all(v < 2**128 for v in max_q)
+    assert all((v >> R) < 2**63 for v in max_q)
+    max_s = [min(max_q[0], M)] + [min(max_q[k], M) + (max_q[k - 1] >> R) for k in range(1, N)]
+    assert all(v < 2**64 for v in max_s)
+    max_top = max_q[N - 1] >> R
+    max_f = max_s[0] + max_top * fold + (max_s[N - 1] >> TOP) * c
+    assert max_f < 2**128
+    max_f1 = (max_f >> R) + M
+    assert (max_f1 >> R) + (max_s[1] >> R) <= 64
+    for k in range(2, N - 1):
+        assert (max_s[k] >> R) <= 64
+
+    def sum_tree(terms):
+        if len(terms) == 1:
+            return terms[0]
+        mid = len(terms) // 2
+        return "(%s + %s)" % (sum_tree(terms[:mid]), sum_tree(terms[mid:]))
+
+    o = []
+    w = o.append
+    w("    uint64_t " + ", ".join("a%d" % i for i in range(N)) + ";")
+    w("    int iter;")
+    w("    if (n <= 0) return;")
+    w("    bk_fe_sqr_body(r, r);")
+    w("    if (n == 1) return;")
+    w("    " + " ".join("a%d = r->n[%d];" % (i, i) for i in range(N)))
+    w("    for (iter = 1; iter < n; iter++) {")
+    w("        uint64_t " + ", ".join("d%d = a%d * 2" % (i, i) for i in range(N - 1)) + ";")
+    for k in range(2 * N - 1):
+        ts = []
+        lo = max(0, k - N + 1)
+        hi = min(k, N - 1)
+        for i in range(lo, hi + 1):
+            j = k - i
+            if i < j:
+                ts.append("(uint128_t)d%d * a%d" % (i, j))
+            elif i == j:
+                ts.append("(uint128_t)a%d * a%d" % (i, i))
+        w("        uint128_t p%d = %s;" % (k, sum_tree(ts)))
+    w("        uint64_t h0 = (uint64_t)p%d & 0x%xULL;" % (N, M))
+    for k in range(1, N - 1):
+        w("        uint64_t h%d = ((uint64_t)p%d & 0x%xULL) + (uint64_t)(p%d >> %d);" % (k, N + k, M, N + k - 1, R))
+    w("        uint64_t h%d = (uint64_t)(p%d >> %d);" % (N - 1, 2 * N - 2, R))
+    for k in range(N):
+        w("        uint128_t q%d = p%d + (uint128_t)h%d * 0x%xULL;" % (k, k, k, fold))
+    w("        uint64_t s0 = (uint64_t)q0 & 0x%xULL;" % M)
+    for k in range(1, N):
+        w("        uint64_t s%d = ((uint64_t)q%d & 0x%xULL) + (uint64_t)(q%d >> %d);" % (k, k, M, k - 1, R))
+    w("        uint64_t top = (uint64_t)(q%d >> %d);" % (N - 1, R))
+    w("        uint128_t f = (uint128_t)s0 + (uint128_t)top * 0x%xULL + (uint128_t)(s%d >> %d) * 0x%xULL;" % (fold, N - 1, TOP, c))
+    w("        s%d &= 0x%xULL;" % (N - 1, TOPM))
+    w("        a0 = (uint64_t)f & 0x%xULL;" % M)
+    w("        f = (f >> %d) + (s1 & 0x%xULL);" % (R, M))
+    w("        a1 = (uint64_t)f & 0x%xULL;" % M)
+    w("        a2 = (s2 & 0x%xULL) + (s1 >> %d) + (uint64_t)(f >> %d);" % (M, R, R))
+    for k in range(3, N - 1):
+        w("        a%d = (s%d & 0x%xULL) + (s%d >> %d);" % (k, k, M, k - 1, R))
+    w("        a%d = s%d + (s%d >> %d);" % (N - 1, N - 1, N - 2, R))
+    w("    }")
+    w("    " + " ".join("r->n[%d] = a%d;" % (i, i) for i in range(N)))
+    return "\n".join(o)
+
+
 def emit_field_mul_header(name, lay, p):
     K = p.bit_length()
     c = 2**K - p
     fold = (2 ** (lay["R"] * lay["N"])) % p
+    mul_body = emit_mul_kara3_9(lay, K, c, fold) if lay["N"] == 9 else emit_mulsqr(lay, K, c, fold, False)
+    sqr_n_body = emit_sqr_n_par(lay, K, c, fold) if lay["N"] in (7, 9) else (
+        "    int i;\n    for (i = 0; i < n; i++) {\n        bk_fe_sqr_body(r, r);\n    }"
+    )
     o = ["/* Generated by bk/tools/gen_curve.py. Do not edit. */",
          "/* Straight-line fe_mul / fe_sqr for %s (%dx%d); see field_nxr_impl.h. */" % (name, lay["N"], lay["R"]),
          "#ifndef BK_CURVE_%s_FIELD_MUL_H" % name.upper(),
          "#define BK_CURVE_%s_FIELD_MUL_H" % name.upper(),
          "",
          "static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
-         emit_mulsqr(lay, K, c, fold, False),
+         mul_body,
+         "}",
+         "",
+         "SECP256K1_FORCE_INLINE static void bk_fe_sqr_body(secp256k1_fe *r, const secp256k1_fe *a) {",
+         emit_mulsqr(lay, K, c, fold, True),
          "}",
          "",
          "static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
-         emit_mulsqr(lay, K, c, fold, True),
+         "    bk_fe_sqr_body(r, a);",
+         "}",
+         "",
+         "static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {",
+         sqr_n_body,
          "}",
          "",
          "#endif"]
@@ -251,6 +458,8 @@ def glv_checks(C, g):
     n = C.n
     assert (g["a1"] + g["b1"] * C.lam) % n == 0
     assert (g["a2"] + g["b2"] * C.lam) % n == 0
+    assert g["a1"] > 0 and g["b1"] < 0 and g["a2"] == -g["b1"] and g["b2"] > 0
+    assert g["a1"] * g["a1"] - g["a1"] * g["b1"] + g["b1"] * g["b1"] == n
     det = g["a1"] * g["b2"] - g["a2"] * g["b1"]
     assert abs(det) == n
     shift = g["shift"]
@@ -303,7 +512,6 @@ def gen(name, C, lay, glv):
     w("#define BK_FE_BYTES %d" % fe_bytes)
     w("#define BK_FE_WORDS %d" % fe_words)
     w("#define BK_FE_P_LIMBS %s" % c_array(P_limbs))
-    w("#define BK_FE_P_WORDS %s /* 64-bit words, for the 8x64 backend */" % c_array(words(p, fe_words)))
     for label, e in (("SQRT", (p + 1) // 4), ("INV", p - 2), ("LEGENDRE", (p - 1) // 2)):
         m, t, low = pow_schedule(e)
         w("#define BK_FE_POW_%s_ONES %d" % (label, m))
@@ -331,9 +539,6 @@ def gen(name, C, lay, glv):
         w("#define BK_GX_LIMBS %s" % c_array(fe_limbs(lay, C.gx)))
         w("#define BK_GY_LIMBS %s" % c_array(fe_limbs(lay, C.gy)))
         w("#define BK_BETA_LIMBS %s" % c_array(fe_limbs(lay, C.beta)))
-        w("#define BK_GX_WORDS %s" % c_array(words(C.gx, fe_words)))
-        w("#define BK_GY_WORDS %s" % c_array(words(C.gy, fe_words)))
-        w("#define BK_BETA_WORDS %s" % c_array(words(C.beta, fe_words)))
         w("")
         w("#define BK_SC_BITS %d" % Kn)
         w("#define BK_SC_WORDS %d" % sw)
@@ -348,11 +553,20 @@ def gen(name, C, lay, glv):
         w("#define BK_SC_G1 %s" % c_array(words(glv["g1"], gw)))
         w("#define BK_SC_G2 %s" % c_array(words(glv["g2"], gw)))
         w("#define BK_SC_GLV_SHIFT %d" % glv["shift"])
+        hw = (half_bits + 63) // 64
+        split_g4 = split_g // 2
+        assert split_g4 * 2 == split_g
+        w("#define BK_SC_HALF_WORDS %d" % hw)
+        w("#define BK_SC_A1 %s" % c_array(words(glv["a1"], hw)))
+        w("#define BK_SC_NEG_B1 %s" % c_array(words(-glv["b1"], hw)))
+        w("#define BK_SC_B2 %s" % c_array(words(glv["b2"], hw)))
         w("/* After the lambda split both halves are below 2^HALF_BITS in absolute value. */")
         w("#define BK_SC_HALF_BITS %d" % half_bits)
-        w("/* The generator scalar is split at this bit (for the 2^SPLIT_G * G table). */")
+        w("/* The generator scalar is split at this bit (and halved again for 4D GLV). */")
         w("#define BK_SC_SPLIT_G %d" % split_g)
+        w("#define BK_SC_SPLIT_G4 %d" % split_g4)
         w("#define BK_WNAF_LEN %d" % (max(half_bits, split_g) + 1))
+        w("#define BK_WNAF4_LEN %d" % (split_g4 + 6))
     w("")
     w("#endif")
     return "\n".join(o) + "\n"

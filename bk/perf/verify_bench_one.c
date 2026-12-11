@@ -5,9 +5,7 @@
 
 /* Times key decoding and Schnorr verification for one bk curve
  * (-DBK_CURVE=383|511) on the signatures from bk/tools/gen_sigdata.py.
- * Links against the bk383/bk511 object; uses only the public API. With
- * -DBENCH_PREFIX=x_ and -DBENCH_ENTRY=f it calls x_init etc. (a bk511 build
- * with another field backend, made with -DBK_API_PREFIX=x_) and exports f. */
+ * Links against the bk383/bk511 object; uses only the public API. */
 
 #include <string.h>
 
@@ -23,20 +21,10 @@
 #else
 #include "../include/bk511.h"
 #include "../src/testdata/bk511_sigs.h"
+#define FN(x) bk511_##x
 #define PK bk511_pubkey
 #define L 64
-#ifdef BENCH_PREFIX
-#define CAT2(a, b) a##b
-#define CAT(a, b) CAT2(a, b)
-#define FN(x) CAT(BENCH_PREFIX, x)
-#define ENTRY BENCH_ENTRY
-int FN(init)(void);
-int FN(pubkey_parse)(PK *pubkey, const unsigned char *input);
-int FN(schnorr_verify)(const unsigned char *sig, const unsigned char *msg, size_t msglen, const PK *pubkey);
-#else
-#define FN(x) bk511_##x
 #define ENTRY bench_verify_bk511
-#endif
 #endif
 
 void ENTRY(struct verify_bench_result *out, int iters, int rounds);
@@ -46,10 +34,7 @@ void ENTRY(struct verify_bench_result *out, int iters, int rounds) {
     int i, j, k, sink = 0;
     unsigned char bad[2 * L];
 
-    if (!FN(init)()) {
-        out->ok = -1; /* this CPU cannot run this build */
-        return;
-    }
+    FN(init)();
     out->ok = 1;
     for (i = 0; i < TD_BENCH_COUNT; i++) {
         const unsigned char *m = td_bench_msgs + td_bench[i].msgoff;
