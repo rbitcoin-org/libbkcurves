@@ -247,27 +247,37 @@ static void secp256k1_modinv64_update_de_62(secp256k1_modinv64_signed62 *d, secp
     /* Correct md,me so that t*[d,e]+modulus*[md,me] has 62 zero bottom bits. */
     md -= (modinfo->modulus_inv62 * secp256k1_i128_to_u64(&cd) + md) & M62;
     me -= (modinfo->modulus_inv62 * secp256k1_i128_to_u64(&ce) + me) & M62;
-    /* Update the beginning of computation for t*[d,e]+modulus*[md,me] now md,me are known. */
-    secp256k1_i128_accum_mul(&cd, modinfo->modulus.v[0], md);
-    secp256k1_i128_accum_mul(&ce, modinfo->modulus.v[0], me);
+    /* Update the beginning of computation for t*[d,e]+modulus*[md,me] now md,me are known.
+     * Since modulus = 2^BK_FE_K - BK_FE_C = 2^S * 2^(62*(L-1)) - C (where
+     * S = BK_FE_K - 62*(BK_MODINV64_LIMBS - 1)), adding modulus*[md,me] only
+     * touches limb 0 (-C*[md,me]) and the top limb (2^S * [md,me]). */
+    secp256k1_i128_accum_mul(&cd, -(int64_t)BK_FE_C, md);
+    secp256k1_i128_accum_mul(&ce, -(int64_t)BK_FE_C, me);
     /* Verify that the low 62 bits of the computation are indeed zero, and then throw them away. */
     VERIFY_CHECK((secp256k1_i128_to_u64(&cd) & M62) == 0); secp256k1_i128_rshift(&cd, 62);
     VERIFY_CHECK((secp256k1_i128_to_u64(&ce) & M62) == 0); secp256k1_i128_rshift(&ce, 62);
     /* Compute limb i of t*[d,e]+modulus*[md,me], and store it as output limb i-1 (= down shift). */
-    for (i = 1; i < BK_MODINV64_LIMBS; ++i) {
+    for (i = 1; i < BK_MODINV64_LIMBS - 1; ++i) {
         di = d->v[i];
         ei = e->v[i];
         secp256k1_i128_accum_mul(&cd, u, di);
         secp256k1_i128_accum_mul(&cd, v, ei);
         secp256k1_i128_accum_mul(&ce, q, di);
         secp256k1_i128_accum_mul(&ce, r, ei);
-        if (modinfo->modulus.v[i]) { /* Optimize for the case where limb of modulus is zero. */
-            secp256k1_i128_accum_mul(&cd, modinfo->modulus.v[i], md);
-            secp256k1_i128_accum_mul(&ce, modinfo->modulus.v[i], me);
-        }
         d->v[i - 1] = secp256k1_i128_to_u64(&cd) & M62; secp256k1_i128_rshift(&cd, 62);
         e->v[i - 1] = secp256k1_i128_to_u64(&ce) & M62; secp256k1_i128_rshift(&ce, 62);
     }
+    /* Top limb (i = BK_MODINV64_LIMBS - 1) gets 2^S * [md, me]. */
+    di = d->v[BK_MODINV64_LIMBS - 1];
+    ei = e->v[BK_MODINV64_LIMBS - 1];
+    secp256k1_i128_accum_mul(&cd, u, di);
+    secp256k1_i128_accum_mul(&cd, v, ei);
+    secp256k1_i128_accum_mul(&ce, q, di);
+    secp256k1_i128_accum_mul(&ce, r, ei);
+    secp256k1_i128_accum_mul(&cd, (int64_t)1 << (BK_FE_K - 62 * (BK_MODINV64_LIMBS - 1)), md);
+    secp256k1_i128_accum_mul(&ce, (int64_t)1 << (BK_FE_K - 62 * (BK_MODINV64_LIMBS - 1)), me);
+    d->v[BK_MODINV64_LIMBS - 2] = secp256k1_i128_to_u64(&cd) & M62; secp256k1_i128_rshift(&cd, 62);
+    e->v[BK_MODINV64_LIMBS - 2] = secp256k1_i128_to_u64(&ce) & M62; secp256k1_i128_rshift(&ce, 62);
     /* What remains is the top limb of t*[d,e]+modulus*[md,me]. */
     d->v[BK_MODINV64_LIMBS - 1] = secp256k1_i128_to_i64(&cd);
     e->v[BK_MODINV64_LIMBS - 1] = secp256k1_i128_to_i64(&ce);

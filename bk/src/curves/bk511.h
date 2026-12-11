@@ -47,10 +47,16 @@
 #define BK_SC_G1 {0xa0bd6a51fc4a9a49ULL, 0x2acaa219be6cb9b8ULL, 0x8460b990ba2b62dfULL, 0xbc8781f3e04e79d7ULL, 0x39c2abb8c98d22c3ULL, 0x04e1852193933ff7ULL, 0x7a0213fb3d3e618bULL, 0x7cc66d1aaf895b6eULL, 0x0000000000000001ULL}
 #define BK_SC_G2 {0xc172d10dafe1af4cULL, 0x79771cb9b17ac802ULL, 0x84084f25667b5444ULL, 0x2fd045883381cf2eULL, 0xcddc1196c47a2730ULL, 0xd6788326729fadafULL, 0x6fbbc2d69a0c3112ULL, 0x28f4c6ce13c084fcULL, 0x0000000000000000ULL}
 #define BK_SC_GLV_SHIFT 768
+#define BK_SC_HALF_WORDS 4
+#define BK_SC_A1 {0xb5f34d1102897dc9ULL, 0x173480fd9079c923ULL, 0x052328925199183cULL, 0xa9e8d3264de46b39ULL}
+#define BK_SC_NEG_B1 {0xe6ee08cb623d1398ULL, 0x6b3c4193394fd6d7ULL, 0x37dde16b4d061889ULL, 0x147a636709e0427eULL}
+#define BK_SC_B2 {0x9ce155dc64c69161ULL, 0x8270c290c9c99ffbULL, 0x3d0109fd9e9f30c5ULL, 0xbe63368d57c4adb7ULL}
 /* After the lambda split both halves are below 2^HALF_BITS in absolute value. */
 #define BK_SC_HALF_BITS 255
-/* The generator scalar is split at this bit (for the 2^SPLIT_G * G table). */
+/* The generator scalar is split at this bit (and halved again for 4D GLV). */
 #define BK_SC_SPLIT_G 256
+#define BK_SC_SPLIT_G4 128
 #define BK_WNAF_LEN 257
+#define BK_WNAF4_LEN 134
 
 #endif

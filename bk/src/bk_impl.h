@@ -58,7 +58,11 @@
  * of n pieces. outlen <= 255 * 32 and dstlen <= 255. */
 static void bk_xmd(unsigned char *out, size_t outlen, const unsigned char *dst, size_t dstlen,
                    const unsigned char *const *piece, const size_t *piecelen, size_t n) {
-    static const unsigned char zpad[64] = {0};
+    /* SHA-256 midstate after hashing the 64-byte all-zero Z_pad block. */
+    static const uint32_t zpad_midstate[8] = {
+        0xda5698beul, 0x17b9b469ul, 0x62335799ul, 0x779fbecaul,
+        0x8ce5d491ul, 0xc0d26243ul, 0xbafef9eaul, 0x1837a9d8ul
+    };
     secp256k1_hash_ctx hctx;
     secp256k1_sha256 sha;
     unsigned char b0[32], bi[32], lib[3], dl, idx;
@@ -71,8 +75,7 @@ static void bk_xmd(unsigned char *out, size_t outlen, const unsigned char *dst, 
     lib[1] = (unsigned char)outlen;
     lib[2] = 0;
 
-    secp256k1_sha256_initialize(&sha);
-    secp256k1_sha256_write(&hctx, &sha, zpad, 64);
+    secp256k1_sha256_initialize_midstate(&sha, 64, zpad_midstate);
     for (i = 0; i < n; i++) {
         secp256k1_sha256_write(&hctx, &sha, piece[i], piecelen[i]);
     }
@@ -181,36 +184,48 @@ int BK_FN(pubkey_parse)(BK_PUBKEY *pubkey, const unsigned char *input) {
 
 int BK_FN(schnorr_verify)(const unsigned char *sig, const unsigned char *msg, size_t msglen, const BK_PUBKEY *pubkey) {
     bk_pubkey_inner inner;
-    secp256k1_scalar s, e;
+    secp256k1_scalar s, e, v, w;
     secp256k1_ge pk, rge;
     secp256k1_gej pkj, rj;
-    unsigned char enc[BK_L];
+    uint64_t v1[3], v2[3], u1[3], u2[3];
     int over;
 
     VERIFY_CHECK(bk_initialized);
-    memcpy(&inner, pubkey->data, sizeof(inner));
-    secp256k1_ge_from_storage(&pk, &inner.point);
-
-    /* Step 3 of the BIP (decode r) is implied by the byte compare below: an
-     * encoding of a point is never an invalid encoding. */
     secp256k1_scalar_set_bytes(&s, sig + BK_L, &over);
     if (over) {
         return 0;
     }
-    bk_challenge(&e, sig, inner.enc, msg, msglen);
-    secp256k1_scalar_negate(&e, &e);
+    if (!bk_ge_decode(&rge, sig)) {
+        return 0;
+    }
+    memcpy(&inner, pubkey->data, sizeof(inner));
+    secp256k1_ge_from_storage(&pk, &inner.point);
 
-    /* R = s*G - e*P */
+    bk_challenge(&e, sig, inner.enc, msg, msglen);
+
+    /* Fast path: 4D Eisenstein-Antipa-GLV verification.
+     * R == s*G - e*P  <=>  v*R + u*P + (-v*s)*G == O  for v != 0 (mod n), u = v*e. */
+    if (!secp256k1_scalar_is_zero(&e) &&
+        bk_scalar_eisenstein_hgcd(v1, v2, u1, u2, &v, &e)) {
+        secp256k1_scalar_mul(&w, &v, &s);
+        secp256k1_scalar_negate(&w, &w);
+        return bk_ecmult_verify_4d(&rge, &pk, v1, v2, u1, u2, &w);
+    }
+
+    /* Fallback for e == 0 or rare oversized quotient: standard 2D ecmult. */
+    secp256k1_scalar_negate(&e, &e);
     secp256k1_gej_set_ge(&pkj, &pk);
     secp256k1_ecmult(&rj, &pkj, &e, &s);
     if (secp256k1_gej_is_infinity(&rj)) {
         return 0;
     }
-    secp256k1_ge_set_gej_var(&rge, &rj);
-    secp256k1_fe_normalize_var(&rge.x);
-    secp256k1_fe_normalize_var(&rge.y);
-    bk_ge_encode(enc, &rge);
-    return secp256k1_memcmp_var(enc, sig, BK_L) == 0;
+    {
+        secp256k1_ge rcheck;
+        secp256k1_ge_set_gej_var(&rcheck, &rj);
+        secp256k1_fe_normalize_var(&rcheck.y);
+        return (secp256k1_fe_is_odd(&rcheck.y) == secp256k1_fe_is_odd(&rge.y)) &&
+               secp256k1_fe_equal(&rge.x, &rcheck.x);
+    }
 }
 
 #endif /* BK_IMPL_H */
