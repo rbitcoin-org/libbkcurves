@@ -9,8 +9,51 @@
 
 #include "scalar.h"
 #include "util.h"
+#ifdef SECP256K1_WIDEMUL_INT128
 #include "int128.h"
 #include "int128_impl.h"
+#endif
+
+/* Portable 64x64->128 multiply-accumulate: returns low 64 bits of a*b + add1 + add2, sets *hi. */
+SECP256K1_INLINE static uint64_t bk_umul128(uint64_t a, uint64_t b, uint64_t *hi) {
+#if defined(SECP256K1_INT128_NATIVE)
+    uint128_t p = (uint128_t)a * b;
+    *hi = (uint64_t)(p >> 64);
+    return (uint64_t)p;
+#elif defined(SECP256K1_INT128_STRUCT)
+    secp256k1_uint128 p;
+    secp256k1_u128_mul(&p, a, b);
+    *hi = secp256k1_u128_hi_u64(&p);
+    return secp256k1_u128_to_u64(&p);
+#else
+    uint64_t a0 = a & 0xffffffffULL, a1 = a >> 32;
+    uint64_t b0 = b & 0xffffffffULL, b1 = b >> 32;
+    uint64_t p00 = a0 * b0;
+    uint64_t p01 = a0 * b1;
+    uint64_t p10 = a1 * b0;
+    uint64_t p11 = a1 * b1;
+    uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+    *hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    return (p00 & 0xffffffffULL) | (mid << 32);
+#endif
+}
+
+SECP256K1_INLINE static uint64_t bk_muladd_u64(uint64_t a, uint64_t b, uint64_t add1, uint64_t add2, uint64_t *hi) {
+#if defined(SECP256K1_INT128_NATIVE)
+    uint128_t p = (uint128_t)a * b + add1 + add2;
+    *hi = (uint64_t)(p >> 64);
+    return (uint64_t)p;
+#else
+    uint64_t lo, h, s1, s2;
+    lo = bk_umul128(a, b, &h);
+    s1 = lo + add1;
+    h += (s1 < lo);
+    s2 = s1 + add2;
+    h += (s2 < s1);
+    *hi = h;
+    return s2;
+#endif
+}
 
 /* Generic scalars modulo n = 2^BITS - NC, as BK_SC_WORDS 64-bit words.
  * This replaces upstream's scalar_4x64 / scalar_8x32 / scalar_low. NC is
@@ -26,19 +69,17 @@ static const uint64_t bk_sc_nc[BK_SC_NC_WORDS] = BK_SC_NC;
 static const secp256k1_scalar secp256k1_scalar_one = {{1}};
 static const secp256k1_scalar secp256k1_scalar_zero = {{0}};
 
-/* r = a + ~b + cin over BK_SC_WORDS words (a - b when cin = 1). Returns the
- * carry out, which is 1 exactly when a >= b (for cin = 1). */
+/* r = a - b over BK_SC_WORDS words. Returns 1 iff a >= b, 0 otherwise. */
 static uint64_t bk_sc_sub(uint64_t *r, const uint64_t *a, const uint64_t *b) {
-    secp256k1_uint128 t;
+    uint64_t bw = 0;
     int i;
-    secp256k1_u128_from_u64(&t, 1);
     for (i = 0; i < BK_SC_WORDS; i++) {
-        secp256k1_u128_accum_u64(&t, a[i]);
-        secp256k1_u128_accum_u64(&t, ~b[i]);
-        r[i] = secp256k1_u128_to_u64(&t);
-        secp256k1_u128_rshift(&t, 64);
+        uint64_t d = a[i] - b[i];
+        uint64_t d2 = d - bw;
+        bw = (a[i] < b[i]) | (d < bw);
+        r[i] = d2;
     }
-    return secp256k1_u128_to_u64(&t);
+    return 1 - bw;
 }
 
 /* Constant time: if a >= n, a -= n. Returns 1 if it subtracted. */
@@ -113,14 +154,12 @@ static void secp256k1_scalar_reduce_wide(secp256k1_scalar *r, const uint64_t *w)
             uint64_t cy = 0;
             uint64_t ncj = bk_sc_nc[j];
             for (i = 0; i < hilen && i + j < 2 * BK_SC_WORDS; i++) {
-                uint128_t p = (uint128_t)hi[i] * ncj + v[i + j] + cy;
-                v[i + j] = (uint64_t)p;
-                cy = (uint64_t)(p >> 64);
+                v[i + j] = bk_muladd_u64(hi[i], ncj, v[i + j], cy, &cy);
             }
             for (; cy && i + j < 2 * BK_SC_WORDS; i++) {
-                uint128_t p = (uint128_t)v[i + j] + cy;
-                v[i + j] = (uint64_t)p;
-                cy = (uint64_t)(p >> 64);
+                uint64_t s = v[i + j] + cy;
+                cy = (s < v[i + j]) ? 1 : 0;
+                v[i + j] = s;
             }
             VERIFY_CHECK(cy == 0);
         }
@@ -172,20 +211,20 @@ static void secp256k1_scalar_get_bytes(unsigned char *bin, const secp256k1_scala
 }
 
 static int secp256k1_scalar_add(secp256k1_scalar *r, const secp256k1_scalar *a, const secp256k1_scalar *b) {
-    secp256k1_uint128 c;
+    uint64_t cy = 0;
     uint64_t t[BK_SC_WORDS];
     int i, over;
     SECP256K1_SCALAR_VERIFY(a);
     SECP256K1_SCALAR_VERIFY(b);
     /* a + b < 2n < 2^(64*WORDS), as BITS < 64*WORDS for both curves. */
-    secp256k1_u128_from_u64(&c, 0);
     for (i = 0; i < BK_SC_WORDS; i++) {
-        secp256k1_u128_accum_u64(&c, a->d[i]);
-        secp256k1_u128_accum_u64(&c, b->d[i]);
-        t[i] = secp256k1_u128_to_u64(&c);
-        secp256k1_u128_rshift(&c, 64);
+        uint64_t s1 = a->d[i] + b->d[i];
+        uint64_t c1 = (s1 < a->d[i]);
+        uint64_t s2 = s1 + cy;
+        cy = c1 | (s2 < s1);
+        t[i] = s2;
     }
-    VERIFY_CHECK(secp256k1_u128_to_u64(&c) == 0);
+    VERIFY_CHECK(cy == 0);
     over = bk_sc_reduce_once(t);
     for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = t[i];
     SECP256K1_SCALAR_VERIFY(r);
@@ -199,9 +238,7 @@ static void bk_sc_mul_wide(uint64_t *w, const uint64_t *a, int an, const uint64_
         uint64_t ai = a[i];
         uint64_t cy = 0;
         for (j = 0; j < bn; j++) {
-            uint128_t p = (uint128_t)ai * b[j] + w[i + j] + cy;
-            w[i + j] = (uint64_t)p;
-            cy = (uint64_t)(p >> 64);
+            w[i + j] = bk_muladd_u64(ai, b[j], w[i + j], cy, &cy);
         }
         w[i + bn] = cy;
     }
@@ -365,9 +402,11 @@ static void bk_scalar_split_lambda_signed(uint64_t r1[BK_EIS_W], uint64_t r2[BK_
     bk_sc_mul_wide(p2, c2, BK_SC_HALF_WORDS, neg_b1, BK_SC_HALF_WORDS);
     cy = 0;
     for (i = 0; i < BK_EIS_W; i++) {
-        uint128_t s = (uint128_t)p1[i] + p2[i] + cy;
-        p1[i] = (uint64_t)s;
-        cy = (uint64_t)(s >> 64);
+        uint64_t s1 = p1[i] + p2[i];
+        uint64_t c1 = (s1 < p1[i]);
+        uint64_t s2 = s1 + cy;
+        cy = c1 | (s2 < s1);
+        p1[i] = s2;
     }
     bw = 0;
     for (i = 0; i < BK_EIS_W; i++) {
@@ -484,13 +523,26 @@ SECP256K1_INLINE static double bk_dabs(double x) { return x < 0.0 ? -x : x; }
 SECP256K1_INLINE static int64_t bk_dround(double x) { return (int64_t)(x >= 0.0 ? (x + 0.5) : (x - 0.5)); }
 SECP256K1_INLINE static int64_t bk_i64abs(int64_t x) { return x < 0 ? -x : x; }
 
-SECP256K1_INLINE static void bk_si_lincomb4_w(
+#if !defined(SECP256K1_INT128_NATIVE)
+/* Accumulate signed 64-bit c * unsigned 64-bit x into signed 128-bit (acc_hi, acc_lo). */
+SECP256K1_INLINE static void bk_smul_u64_accum(uint64_t *acc_lo, int64_t *acc_hi, int64_t c, uint64_t x) {
+    uint64_t hi, lo, nlo;
+    lo = bk_umul128((uint64_t)c, x, &hi);
+    if (c < 0) hi -= x;
+    nlo = *acc_lo + lo;
+    *acc_hi += (int64_t)hi + (int64_t)(nlo < *acc_lo);
+    *acc_lo = nlo;
+}
+#endif
+
+static void bk_si_lincomb4_w(
     uint64_t *out,
     int64_t c0, const uint64_t *a0,
     int64_t c1, const uint64_t *a1,
     int64_t c2, const uint64_t *b0,
     int64_t c3, const uint64_t *b1)
 {
+#if defined(SECP256K1_INT128_NATIVE)
     int128_t acc = 0;
     int k;
     for (k = 0; k < BK_EIS_W - 1; k++) {
@@ -506,15 +558,35 @@ SECP256K1_INLINE static void bk_si_lincomb4_w(
          + (int128_t)c2 * (int128_t)(int64_t)b0[BK_EIS_W - 1]
          + (int128_t)c3 * (int128_t)(int64_t)b1[BK_EIS_W - 1];
     out[BK_EIS_W - 1] = (uint64_t)acc;
+#else
+    uint64_t acc_lo = 0;
+    int64_t acc_hi = 0;
+    int k;
+    for (k = 0; k < BK_EIS_W - 1; k++) {
+        bk_smul_u64_accum(&acc_lo, &acc_hi, c0, a0[k]);
+        bk_smul_u64_accum(&acc_lo, &acc_hi, c1, a1[k]);
+        bk_smul_u64_accum(&acc_lo, &acc_hi, c2, b0[k]);
+        bk_smul_u64_accum(&acc_lo, &acc_hi, c3, b1[k]);
+        out[k] = acc_lo;
+        acc_lo = (uint64_t)acc_hi;
+        acc_hi = (acc_hi < 0) ? -1 : 0;
+    }
+    out[BK_EIS_W - 1] = acc_lo
+        + (uint64_t)c0 * a0[BK_EIS_W - 1]
+        + (uint64_t)c1 * a1[BK_EIS_W - 1]
+        + (uint64_t)c2 * b0[BK_EIS_W - 1]
+        + (uint64_t)c3 * b1[BK_EIS_W - 1];
+#endif
 }
 
-SECP256K1_INLINE static void bk_si_lincomb4_tw(
+static void bk_si_lincomb4_tw(
     uint64_t *out,
     int64_t c0, const uint64_t *a0,
     int64_t c1, const uint64_t *a1,
     int64_t c2, const uint64_t *b0,
     int64_t c3, const uint64_t *b1)
 {
+#if defined(SECP256K1_INT128_NATIVE)
     int128_t acc;
     acc = (int128_t)c0 * (int128_t)a0[0] + (int128_t)c1 * (int128_t)a1[0]
         + (int128_t)c2 * (int128_t)b0[0] + (int128_t)c3 * (int128_t)b1[0];
@@ -525,6 +597,25 @@ SECP256K1_INLINE static void bk_si_lincomb4_tw(
     acc += (int128_t)c0 * (int128_t)(int64_t)a0[2] + (int128_t)c1 * (int128_t)(int64_t)a1[2]
          + (int128_t)c2 * (int128_t)(int64_t)b0[2] + (int128_t)c3 * (int128_t)(int64_t)b1[2];
     out[2] = (uint64_t)acc;
+#else
+    uint64_t acc_lo = 0;
+    int64_t acc_hi = 0;
+    bk_smul_u64_accum(&acc_lo, &acc_hi, c0, a0[0]);
+    bk_smul_u64_accum(&acc_lo, &acc_hi, c1, a1[0]);
+    bk_smul_u64_accum(&acc_lo, &acc_hi, c2, b0[0]);
+    bk_smul_u64_accum(&acc_lo, &acc_hi, c3, b1[0]);
+    out[0] = acc_lo;
+    acc_lo = (uint64_t)acc_hi;
+    acc_hi = (acc_hi < 0) ? -1 : 0;
+    bk_smul_u64_accum(&acc_lo, &acc_hi, c0, a0[1]);
+    bk_smul_u64_accum(&acc_lo, &acc_hi, c1, a1[1]);
+    bk_smul_u64_accum(&acc_lo, &acc_hi, c2, b0[1]);
+    bk_smul_u64_accum(&acc_lo, &acc_hi, c3, b1[1]);
+    out[1] = acc_lo;
+    acc_lo = (uint64_t)acc_hi;
+    out[2] = acc_lo + (uint64_t)c0 * a0[2] + (uint64_t)c1 * a1[2]
+           + (uint64_t)c2 * b0[2] + (uint64_t)c3 * b1[2];
+#endif
 }
 
 /* Returns 1 iff |x| < 2^maxbits for nw-word signed two's-complement x. */
@@ -653,7 +744,7 @@ static int bk_scalar_eisenstein_hgcd(
             q0 = bk_dround(qf0);
             q1 = bk_dround(qf1);
             if (q0 == 0 && q1 == 0) break;
-            if (bk_dabs(qf0) > 16777216.0 || bk_dabs(qf1) > 16777216.0) {
+            if (bk_dabs(qf0) > 1048576.0 || bk_dabs(qf1) > 1048576.0) {
                 if (steps > 0) break;
                 if (bk_dabs(qf0) > 4.5e15 || bk_dabs(qf1) > 4.5e15) return 0;
                 u00r = 0; u00i = 0; u01r = 1; u01i = 0;
@@ -670,7 +761,7 @@ static int bk_scalar_eisenstein_hgcd(
                 if (bk_i64abs(nu10i) > mu) mu = bk_i64abs(nu10i);
                 if (bk_i64abs(nu11r) > mu) mu = bk_i64abs(nu11r);
                 if (bk_i64abs(nu11i) > mu) mu = bk_i64abs(nu11i);
-                if (mu >= ((int64_t)1 << 29)) break;
+                if (mu >= ((int64_t)1 << 40)) break;
             }
             nfb0 = fa0 - ((double)q0 * fb0 - (double)q1 * fb1);
             nfb1 = fa1 - ((double)q0 * fb1 + (double)q1 * (fb0 - fb1));
@@ -691,10 +782,18 @@ static int bk_scalar_eisenstein_hgcd(
         bk_si_lincomb4_w(nb0, u10r, a0, -u10i, a1, u11r, b0, -u11i, b1);
         bk_si_lincomb4_w(nb1, u10i, a0, u10r - u10i, a1, u11i, b0, u11r - u11i, b1);
 
-        bk_si_lincomb4_tw(nta0, u00r, ta0, -u00i, ta1, u01r, tb0, -u01i, tb1);
-        bk_si_lincomb4_tw(nta1, u00i, ta0, u00r - u00i, ta1, u01i, tb0, u01r - u01i, tb1);
-        bk_si_lincomb4_tw(ntb0, u10r, ta0, -u10i, ta1, u11r, tb0, -u11i, tb1);
-        bk_si_lincomb4_tw(ntb1, u10i, ta0, u10r - u10i, ta1, u11i, tb0, u11r - u11i, tb1);
+        if (outer == 0) {
+            /* ta = (0, 0), tb = (1, 0), so nta = u01 and ntb = u11 directly. */
+            nta0[0] = (uint64_t)u01r; nta0[1] = nta0[2] = (uint64_t)(u01r >> 63);
+            nta1[0] = (uint64_t)u01i; nta1[1] = nta1[2] = (uint64_t)(u01i >> 63);
+            ntb0[0] = (uint64_t)u11r; ntb0[1] = ntb0[2] = (uint64_t)(u11r >> 63);
+            ntb1[0] = (uint64_t)u11i; ntb1[1] = ntb1[2] = (uint64_t)(u11i >> 63);
+        } else {
+            bk_si_lincomb4_tw(nta0, u00r, ta0, -u00i, ta1, u01r, tb0, -u01i, tb1);
+            bk_si_lincomb4_tw(nta1, u00i, ta0, u00r - u00i, ta1, u01i, tb0, u01r - u01i, tb1);
+            bk_si_lincomb4_tw(ntb0, u10r, ta0, -u10i, ta1, u11r, tb0, -u11i, tb1);
+            bk_si_lincomb4_tw(ntb1, u10i, ta0, u10r - u10i, ta1, u11i, tb0, u11r - u11i, tb1);
+        }
 
         a0 = na0; a1 = na1; b0 = nb0; b1 = nb1;
         ta0 = nta0; ta1 = nta1; tb0 = ntb0; tb1 = ntb1;

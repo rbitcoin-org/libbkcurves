@@ -249,37 +249,46 @@ SECP256K1_INLINE static unsigned int bk_u192_get_bits(const uint64_t d[3], int o
 
 /* Fast wNAF for <= 128-bit unsigned magnitude d[0..1] (d[2] == 0) with sign in {+1, -1}. */
 static int bk_ecmult_wnaf_u192(int *wnaf, int len, const uint64_t d[3], int sign, int w) {
-    uint128_t v = ((uint128_t)d[1] << 64) | d[0];
+    uint64_t lo = d[0], hi = d[1];
     int bit = 0;
     int last_set_bit = -1;
-    const unsigned int mask = (1U << w) - 1U;
+    const uint64_t mask = ((uint64_t)1 << w) - 1;
     const int half = 1 << (w - 1);
     const int full = 1 << w;
     (void)len;
     VERIFY_CHECK(d[2] == 0);
-    while (v != 0) {
-        if (((uint64_t)v & 1U) == 0) {
+    while ((lo | hi) != 0) {
+        if ((lo & 1) == 0) {
             wnaf[bit++] = 0;
-            v >>= 1;
+            lo = (lo >> 1) | (hi << 63);
+            hi >>= 1;
         } else {
-            int word = (int)((uint64_t)v & mask);
+            int word = (int)(lo & mask);
             if (word >= half) {
                 uint64_t u = (uint64_t)(full - word);
+                uint64_t inc = (u + 1) >> 1;
                 word -= full;
-                /* (v + u) >> 1 without overflowing uint128_t even when v == 2^128 - 1. */
-                v = (v >> 1) + ((u + 1) >> 1);
+                lo = (lo >> 1) | (hi << 63);
+                hi >>= 1;
+                lo += inc;
+                if (lo < inc) hi++;
             } else {
-                v = (v >> 1) - ((uint64_t)word >> 1);
+                uint64_t dec = (uint64_t)word >> 1;
+                lo = (lo >> 1) | (hi << 63);
+                hi >>= 1;
+                if (lo < dec) hi--;
+                lo -= dec;
             }
             wnaf[bit] = sign * word;
             last_set_bit = bit;
             bit++;
-            if (v != 0) {
+            if ((lo | hi) != 0) {
                 int k;
                 for (k = 1; k < w; k++) {
                     wnaf[bit++] = 0;
                 }
-                v >>= (w - 1);
+                lo = (lo >> (w - 1)) | (hi << (65 - w));
+                hi >>= (w - 1);
             }
         }
     }
@@ -521,21 +530,31 @@ SECP256K1_INLINE static void bk_si3_sub_i8(uint64_t x[3], int8_t d) {
 }
 
 /* Convert signed 3-word Eisenstein integer (a_in + b_in*w) to w=3 Z[w]-wNAF.
- * Returns length (index of highest nonzero entry + 1). */
+ * Uses ctz64 to jump directly over zero runs. Returns highest nonzero index + 1. */
 static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint64_t b_in[3]) {
     uint64_t a[3], b[3];
     int pos = 0, last = -1;
+    memset(wnaf, 0, BK_WNAF4_LEN + 4);
     a[0] = a_in[0]; a[1] = a_in[1]; a[2] = a_in[2];
     b[0] = b_in[0]; b[1] = b_in[1]; b[2] = b_in[2];
     while ((a[0] | a[1] | a[2] | b[0] | b[1] | b[2]) != 0) {
-        if (((a[0] | b[0]) & 1) == 0) {
-            wnaf[pos++] = 0;
-            a[0] = (a[0] >> 1) | (a[1] << 63);
-            a[1] = (a[1] >> 1) | (a[2] << 63);
-            a[2] = (uint64_t)((int64_t)a[2] >> 1);
-            b[0] = (b[0] >> 1) | (b[1] << 63);
-            b[1] = (b[1] >> 1) | (b[2] << 63);
-            b[2] = (uint64_t)((int64_t)b[2] >> 1);
+        uint64_t low = a[0] | b[0];
+        if ((low & 1) == 0) {
+            if (low == 0) {
+                a[0] = a[1]; a[1] = a[2]; a[2] = (uint64_t)((int64_t)a[2] >> 63);
+                b[0] = b[1]; b[1] = b[2]; b[2] = (uint64_t)((int64_t)b[2] >> 63);
+                pos += 64;
+            } else {
+                int tz = secp256k1_ctz64_var(low);
+                int sh = 64 - tz;
+                a[0] = (a[0] >> tz) | (a[1] << sh);
+                a[1] = (a[1] >> tz) | (a[2] << sh);
+                a[2] = (uint64_t)((int64_t)a[2] >> tz);
+                b[0] = (b[0] >> tz) | (b[1] << sh);
+                b[1] = (b[1] >> tz) | (b[2] << sh);
+                b[2] = (uint64_t)((int64_t)b[2] >> tz);
+                pos += tz;
+            }
         } else {
             unsigned int idx = (unsigned int)(((a[0] & 7) << 3) | (b[0] & 7));
             uint8_t code = bk_eis_wnaf3_lut[idx].code;
@@ -543,8 +562,6 @@ static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint
             bk_si3_sub_i8(b, bk_eis_wnaf3_lut[idx].d1);
             wnaf[pos] = code;
             last = pos;
-            wnaf[pos + 1] = 0;
-            wnaf[pos + 2] = 0;
             pos += 3;
             a[0] = (a[0] >> 3) | (a[1] << 61);
             a[1] = (a[1] >> 3) | (a[2] << 61);
@@ -700,6 +717,76 @@ SECP256K1_INLINE static void bk_scale_pair(secp256k1_ge *p1, secp256k1_ge *p2, c
     secp256k1_fe_mul(&p2->y, &p2->y, &s3);
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#define BK_PREFETCH_PT(p) do { \
+    __builtin_prefetch((const char *)(p), 0, 0); \
+    __builtin_prefetch((const char *)(p) + 64, 0, 0); \
+} while (0)
+#else
+#define BK_PREFETCH_PT(p) ((void)(p))
+#endif
+
+typedef struct {
+    const secp256k1_ge_storage *pt;
+    uint16_t bit;
+    uint8_t neg;
+    uint8_t beta;
+} bk_g_op;
+
+/* Emit nonzero WINDOW_G wNAF events for a 128-bit unsigned chunk d[0..1] (with
+ * overall sign in {+1, -1}) into ops[*cnt..], jumping over zero runs via ctz64.
+ * Returns the highest bit index + 1 (or 0 if d == 0). */
+static int bk_wnaf_u128_emit(
+    bk_g_op *ops, int *cnt,
+    const secp256k1_ge_storage *table, uint8_t beta,
+    const uint64_t d[3], int sign)
+{
+    uint64_t lo = d[0], hi = d[1];
+    int pos = 0, last = -1;
+    const uint64_t mask = ((uint64_t)1 << WINDOW_G) - 1;
+    const uint64_t half = (uint64_t)1 << (WINDOW_G - 1);
+    const uint64_t mod = (uint64_t)1 << WINDOW_G;
+
+    VERIFY_CHECK(d[2] == 0);
+    while ((lo | hi) != 0) {
+        if ((lo & 1) == 0) {
+            if (lo == 0) {
+                lo = hi;
+                hi = 0;
+                pos += 64;
+            } else {
+                int tz = secp256k1_ctz64_var(lo);
+                lo = (lo >> tz) | (hi << (64 - tz));
+                hi >>= tz;
+                pos += tz;
+            }
+        } else {
+            uint64_t digit = lo & mask;
+            uint8_t neg = (sign < 0) ? 1 : 0;
+            uint64_t mag;
+            if (digit >= half) {
+                mag = mod - digit;
+                neg ^= 1;
+                lo += mag;
+                if (lo < mag) hi++;
+            } else {
+                mag = digit;
+                lo -= mag;
+            }
+            ops[*cnt].pt = &table[(mag - 1) >> 1];
+            ops[*cnt].bit = (uint16_t)pos;
+            ops[*cnt].neg = neg;
+            ops[*cnt].beta = beta;
+            (*cnt)++;
+            last = pos;
+            lo = (lo >> WINDOW_G) | (hi << (64 - WINDOW_G));
+            hi >>= WINDOW_G;
+            pos += WINDOW_G;
+        }
+    }
+    return last + 1;
+}
+
 /* 4D Eisenstein-Antipa-GLV verification with 2D w=3 Z[w]-wNAF: returns 1 iff
  *   (v1 + v2*lam)*R + (u1 + u2*lam)*P + w*G == infinity.
  * All scalar chunks are ~129 bits (bk511) / ~97 bits (bk383). */
@@ -711,83 +798,87 @@ static int bk_ecmult_verify_4d(
 {
     secp256k1_ge pts[16];
     secp256k1_fe pre_x[3][16];
-    secp256k1_fe hR[4], hP[4], zR1, rP, Z;
-    secp256k1_fe pR23, pR45, allR, pP23, pP45, allP, rPallP;
+    secp256k1_fe hR[4], hP[4], zR1, zP1, Z;
+    secp256k1_fe pR23, pR45, allR, pP23, pP45, allP, zRallR, zPallP;
     secp256k1_fe pR45_m, pR23_m, pP45_m, pP23_m, sc;
-    secp256k1_ge P_scaled, tmpa;
+    secp256k1_ge tmpa;
     secp256k1_gej r;
     uint8_t wnaf_R[BK_WNAF4_LEN + 4], wnaf_P[BK_WNAF4_LEN + 4];
-    int wnaf_wa0[BK_WNAF4_LEN], wnaf_wa1[BK_WNAF4_LEN];
-    int wnaf_wb0[BK_WNAF4_LEN], wnaf_wb1[BK_WNAF4_LEN];
-    int b_R, b_P, b_wa0, b_wa1, b_wb0, b_wb1;
+    bk_g_op g_ops[64];
+    int b_R, b_P, b_g, g_cnt = 0, g_pos = 0;
     uint64_t wa0[3], wa1[3], wb0[3], wb1[3];
-    int sa, sb, bits, i;
+    int sa, sb, bits, i, j;
 
-    /* 1. Build 2D Eisenstein w=3 wNAFs for R and P, and 4 quarter-width wNAFs for G. */
+    /* 1. Build 2D Eisenstein w=3 wNAFs for R and P, and sparse sorted G ops. */
     b_R = bk_eisenstein_wnaf3(wnaf_R, v1, v2);
     b_P = bk_eisenstein_wnaf3(wnaf_P, u1, u2);
     bits = b_R > b_P ? b_R : b_P;
 
     bk_scalar_split_g4(wa0, wa1, &sa, wb0, wb1, &sb, w);
-    b_wa0 = bk_ecmult_wnaf_u192(wnaf_wa0, BK_WNAF4_LEN, wa0, sa, WINDOW_G);
-    b_wa1 = bk_ecmult_wnaf_u192(wnaf_wa1, BK_WNAF4_LEN, wa1, sa, WINDOW_G);
-    b_wb0 = bk_ecmult_wnaf_u192(wnaf_wb0, BK_WNAF4_LEN, wb0, sb, WINDOW_G);
-    b_wb1 = bk_ecmult_wnaf_u192(wnaf_wb1, BK_WNAF4_LEN, wb1, sb, WINDOW_G);
-    if (b_wa0 > bits) bits = b_wa0;
-    if (b_wa1 > bits) bits = b_wa1;
-    if (b_wb0 > bits) bits = b_wb0;
-    if (b_wb1 > bits) bits = b_wb1;
+    b_g = bk_wnaf_u128_emit(g_ops, &g_cnt, bk_pre_g, 0, wa0, sa);
+    if (b_g > bits) bits = b_g;
+    b_g = bk_wnaf_u128_emit(g_ops, &g_cnt, bk_pre_g_split, 0, wa1, sa);
+    if (b_g > bits) bits = b_g;
+    b_g = bk_wnaf_u128_emit(g_ops, &g_cnt, bk_pre_g, 1, wb0, sb);
+    if (b_g > bits) bits = b_g;
+    b_g = bk_wnaf_u128_emit(g_ops, &g_cnt, bk_pre_g_split, 1, wb1, sb);
+    if (b_g > bits) bits = b_g;
+    /* Sort the ~34 G ops descending by bit via insertion sort, then prefetch top entries. */
+    for (i = 1; i < g_cnt; i++) {
+        bk_g_op key = g_ops[i];
+        j = i - 1;
+        while (j >= 0 && g_ops[j].bit < key.bit) {
+            g_ops[j + 1] = g_ops[j];
+            j--;
+        }
+        g_ops[j + 1] = key;
+    }
+    for (i = 0; i < 4 && i < g_cnt; i++) {
+        BK_PREFETCH_PT(g_ops[i].pt);
+    }
 
     /* 2. Precompute the 8 Eisenstein orbit reps for R and 8 for P via Co-Z trees. */
     bk_ecmult_eis8_raw(pts, hR, &zR1, R);
+    bk_ecmult_eis8_raw(pts + 8, hP, &zP1, P);
 
-    /* Rescale affine P by zR1 so P's tree starts at Z = zR1. */
-    {
-        secp256k1_fe z2, z3;
-        secp256k1_fe_sqr(&z2, &zR1);
-        secp256k1_fe_mul(&z3, &z2, &zR1);
-        secp256k1_fe_mul(&P_scaled.x, &P->x, &z2);
-        secp256k1_fe_mul(&P_scaled.y, &P->y, &z3);
-        P_scaled.infinity = 0;
-    }
-    bk_ecmult_eis8_raw(pts + 8, hP, &rP, &P_scaled);
-
-    /* Bring all 16 points to the single common Z = zR1 * allR * rP * allP. */
+    /* Bring all 16 points to the single common Z = zR1 * allR * zP1 * allP. */
     secp256k1_fe_mul(&pR23, &hR[0], &hR[1]);
     secp256k1_fe_mul(&pR45, &hR[2], &hR[3]);
     secp256k1_fe_mul(&allR, &pR23, &pR45);
+    secp256k1_fe_mul(&zRallR, &zR1, &allR);
 
     secp256k1_fe_mul(&pP23, &hP[0], &hP[1]);
     secp256k1_fe_mul(&pP45, &hP[2], &hP[3]);
     secp256k1_fe_mul(&allP, &pP23, &pP45);
-    secp256k1_fe_mul(&rPallP, &rP, &allP);
+    secp256k1_fe_mul(&zPallP, &zP1, &allP);
 
-    secp256k1_fe_mul(&sc, &allR, &rPallP);
-    secp256k1_fe_mul(&Z, &zR1, &sc);
+    secp256k1_fe_mul(&Z, &zRallR, &zPallP);
+
+    secp256k1_fe_mul(&sc, &allR, &zPallP);
     bk_scale_pair(&pts[0], &pts[4], &sc);
 
-    secp256k1_fe_mul(&pR45_m, &pR45, &rPallP);
+    secp256k1_fe_mul(&pR45_m, &pR45, &zPallP);
     secp256k1_fe_mul(&sc, &hR[1], &pR45_m);
     bk_scale_pair(&pts[3], &pts[5], &sc);
     secp256k1_fe_mul(&sc, &hR[0], &pR45_m);
     bk_scale_pair(&pts[2], &pts[6], &sc);
 
-    secp256k1_fe_mul(&pR23_m, &pR23, &rPallP);
+    secp256k1_fe_mul(&pR23_m, &pR23, &zPallP);
     secp256k1_fe_mul(&sc, &hR[3], &pR23_m);
     secp256k1_ge_set_ge_zinv(&pts[1], &pts[1], &sc);
     secp256k1_fe_mul(&sc, &hR[2], &pR23_m);
     secp256k1_ge_set_ge_zinv(&pts[7], &pts[7], &sc);
 
-    secp256k1_fe_mul(&sc, &allR, &allP);
+    secp256k1_fe_mul(&sc, &allP, &zRallR);
     bk_scale_pair(&pts[8], &pts[12], &sc);
 
-    secp256k1_fe_mul(&pP45_m, &pP45, &allR);
+    secp256k1_fe_mul(&pP45_m, &pP45, &zRallR);
     secp256k1_fe_mul(&sc, &hP[1], &pP45_m);
     bk_scale_pair(&pts[11], &pts[13], &sc);
     secp256k1_fe_mul(&sc, &hP[0], &pP45_m);
     bk_scale_pair(&pts[10], &pts[14], &sc);
 
-    secp256k1_fe_mul(&pP23_m, &pP23, &allR);
+    secp256k1_fe_mul(&pP23_m, &pP23, &zRallR);
     secp256k1_fe_mul(&sc, &hP[3], &pP23_m);
     secp256k1_ge_set_ge_zinv(&pts[9], &pts[9], &sc);
     secp256k1_fe_mul(&sc, &hP[2], &pP23_m);
@@ -807,7 +898,6 @@ static int bk_ecmult_verify_4d(
     /* 3. Quarter-length Strauss main loop (~129 doublings for bk511, ~97 for bk383). */
     secp256k1_gej_set_infinity(&r);
     for (i = bits - 1; i >= 0; i--) {
-        int n;
         uint8_t code;
         if (!r.infinity) {
             secp256k1_gej_double(&r, &r);
@@ -822,27 +912,16 @@ static int bk_ecmult_verify_4d(
             unsigned int unit = (code & 7) - 1;
             bk_gej_add_xy_var(&r, &pre_x[unit >> 1][rep], &pts[rep].y, (int)(unit & 1));
         }
-        if (i < b_wa0 && (n = wnaf_wa0[i])) {
-            int neg = n < 0;
-            secp256k1_ge_from_storage(&tmpa, &bk_pre_g[((neg ? -n : n) - 1) >> 1]);
-            bk_gej_add_zinv_xy_var(&r, &tmpa.x, &tmpa.y, neg, &Z);
-        }
-        if (i < b_wa1 && (n = wnaf_wa1[i])) {
-            int neg = n < 0;
-            secp256k1_ge_from_storage(&tmpa, &bk_pre_g_split[((neg ? -n : n) - 1) >> 1]);
-            bk_gej_add_zinv_xy_var(&r, &tmpa.x, &tmpa.y, neg, &Z);
-        }
-        if (i < b_wb0 && (n = wnaf_wb0[i])) {
-            int neg = n < 0;
-            secp256k1_ge_from_storage(&tmpa, &bk_pre_g[((neg ? -n : n) - 1) >> 1]);
-            secp256k1_fe_mul(&tmpa.x, &tmpa.x, &secp256k1_const_beta);
-            bk_gej_add_zinv_xy_var(&r, &tmpa.x, &tmpa.y, neg, &Z);
-        }
-        if (i < b_wb1 && (n = wnaf_wb1[i])) {
-            int neg = n < 0;
-            secp256k1_ge_from_storage(&tmpa, &bk_pre_g_split[((neg ? -n : n) - 1) >> 1]);
-            secp256k1_fe_mul(&tmpa.x, &tmpa.x, &secp256k1_const_beta);
-            bk_gej_add_zinv_xy_var(&r, &tmpa.x, &tmpa.y, neg, &Z);
+        while (g_pos < g_cnt && (int)g_ops[g_pos].bit == i) {
+            if (g_pos + 4 < g_cnt) {
+                BK_PREFETCH_PT(g_ops[g_pos + 4].pt);
+            }
+            secp256k1_ge_from_storage(&tmpa, g_ops[g_pos].pt);
+            if (g_ops[g_pos].beta) {
+                secp256k1_fe_mul(&tmpa.x, &tmpa.x, &secp256k1_const_beta);
+            }
+            bk_gej_add_zinv_xy_var(&r, &tmpa.x, &tmpa.y, (int)g_ops[g_pos].neg, &Z);
+            g_pos++;
         }
     }
 

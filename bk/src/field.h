@@ -38,10 +38,13 @@
 #  define SECP256K1_FE_VERIFY_FIELDS
 #endif
 
-#if !defined(SECP256K1_WIDEMUL_INT128)
-#error "The bk field implementation requires 128-bit wide multiplication"
-#endif
+#if defined(SECP256K1_WIDEMUL_INT128)
 #include "field_nxr.h"
+#elif defined(SECP256K1_WIDEMUL_INT64)
+#include "field_nxr32.h"
+#else
+#error "Please select wide multiplication implementation"
+#endif
 /* Constants as radix-2^R limbs. */
 #define BK_FE_GX_INIT BK_GX_LIMBS
 #define BK_FE_GY_INIT BK_GY_LIMBS

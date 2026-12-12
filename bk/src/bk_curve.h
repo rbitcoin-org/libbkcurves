@@ -6,6 +6,8 @@
 #ifndef BK_CURVE_H
 #define BK_CURVE_H
 
+#include "util.h"
+
 /* Selects the generated curve header. Each translation unit is compiled for
  * one curve: BK_CURVE=383 (bk383), 511 (bk511), or 256 (secp256k1, field
  * only, for calibrating the generic field code against upstream). */

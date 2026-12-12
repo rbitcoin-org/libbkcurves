@@ -10,7 +10,13 @@
 #include "field.h"
 #include "util.h"
 
+#if defined(SECP256K1_WIDEMUL_INT128)
 #include "field_nxr_impl.h"
+#elif defined(SECP256K1_WIDEMUL_INT64)
+#include "field_nxr32_impl.h"
+#else
+#error "Please select wide multiplication implementation"
+#endif
 
 SECP256K1_INLINE static void secp256k1_fe_clear(secp256k1_fe *a) {
     secp256k1_memclear_explicit(a, sizeof(secp256k1_fe));
