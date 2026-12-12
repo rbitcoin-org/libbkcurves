@@ -158,11 +158,30 @@ int BK_FN(pubkey_parse)(BK_PUBKEY *pubkey, const unsigned char *input) {
     return 1;
 }
 
+/* Cold fallback for e == 0 or rare oversized HGCD quotient: standard 2D ecmult. */
+static BK_NOINLINE int bk_schnorr_verify_2d(
+    const secp256k1_ge *rge, const secp256k1_ge *pk,
+    const secp256k1_scalar *e_in, const secp256k1_scalar *s)
+{
+    secp256k1_scalar e;
+    secp256k1_gej pkj, rj;
+    secp256k1_ge rcheck;
+    secp256k1_scalar_negate(&e, e_in);
+    secp256k1_gej_set_ge(&pkj, pk);
+    secp256k1_ecmult(&rj, &pkj, &e, s);
+    if (secp256k1_gej_is_infinity(&rj)) {
+        return 0;
+    }
+    secp256k1_ge_set_gej_var(&rcheck, &rj);
+    secp256k1_fe_normalize_var(&rcheck.y);
+    return (secp256k1_fe_is_odd(&rcheck.y) == secp256k1_fe_is_odd(&rge->y)) &&
+           secp256k1_fe_equal(&rge->x, &rcheck.x);
+}
+
 int BK_FN(schnorr_verify)(const unsigned char *sig, const unsigned char *msg, size_t msglen, const BK_PUBKEY *pubkey) {
     bk_pubkey_inner inner;
     secp256k1_scalar s, e, v, w;
     secp256k1_ge pk, rge;
-    secp256k1_gej pkj, rj;
     uint64_t v1[3], v2[3], u1[3], u2[3];
     int over;
 
@@ -188,20 +207,7 @@ int BK_FN(schnorr_verify)(const unsigned char *sig, const unsigned char *msg, si
         return bk_ecmult_verify_4d(&rge, &pk, v1, v2, u1, u2, &w);
     }
 
-    /* Fallback for e == 0 or rare oversized quotient: standard 2D ecmult. */
-    secp256k1_scalar_negate(&e, &e);
-    secp256k1_gej_set_ge(&pkj, &pk);
-    secp256k1_ecmult(&rj, &pkj, &e, &s);
-    if (secp256k1_gej_is_infinity(&rj)) {
-        return 0;
-    }
-    {
-        secp256k1_ge rcheck;
-        secp256k1_ge_set_gej_var(&rcheck, &rj);
-        secp256k1_fe_normalize_var(&rcheck.y);
-        return (secp256k1_fe_is_odd(&rcheck.y) == secp256k1_fe_is_odd(&rge.y)) &&
-               secp256k1_fe_equal(&rge.x, &rcheck.x);
-    }
+    return bk_schnorr_verify_2d(&rge, &pk, &e, &s);
 }
 
 #endif /* BK_IMPL_H */

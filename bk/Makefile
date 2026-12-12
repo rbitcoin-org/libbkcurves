@@ -21,10 +21,12 @@ BKINC = -Isrc -I../src
 SECPFLAGS = -DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SCHNORRSIG -I../include -I../src
 
 # On x86-64, upstream libsecp256k1 is built with its x86-64 assembly, as its
-# own configure does by default. ARCH=portable disables it.
+# own configure does by default. ARCH=portable or forced widemul disables it.
 ARCH := $(shell uname -m)
 ifneq ($(filter x86_64 amd64,$(ARCH)),)
+ifeq ($(findstring USE_FORCE_WIDEMUL_,$(CFLAGS)),)
 SECPFLAGS += -DUSE_ASM_X86_64
+endif
 endif
 
 BK_DEPS = src/*.h src/curves/*.h src/testdata/*.h include/*.h

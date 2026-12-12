@@ -299,6 +299,9 @@ static void secp256k1_fe_impl_get_bytes(unsigned char *r, const secp256k1_fe *a)
 #define BK_FE_MID(EXPR) do { \
     EXPR(1); EXPR(2); EXPR(3); EXPR(4); EXPR(5); EXPR(6); EXPR(7); \
 } while (0)
+#define BK_FE_MID2(EXPR) do { \
+    EXPR(2); EXPR(3); EXPR(4); EXPR(5); EXPR(6); EXPR(7); \
+} while (0)
 #define BK_FE_ALL(EXPR) do { \
     EXPR(0); EXPR(1); EXPR(2); EXPR(3); EXPR(4); EXPR(5); EXPR(6); EXPR(7); EXPR(8); \
 } while (0)
@@ -306,11 +309,15 @@ static void secp256k1_fe_impl_get_bytes(unsigned char *r, const secp256k1_fe *a)
 #define BK_FE_MID(EXPR) do { \
     EXPR(1); EXPR(2); EXPR(3); EXPR(4); EXPR(5); \
 } while (0)
+#define BK_FE_MID2(EXPR) do { \
+    EXPR(2); EXPR(3); EXPR(4); EXPR(5); \
+} while (0)
 #define BK_FE_ALL(EXPR) do { \
     EXPR(0); EXPR(1); EXPR(2); EXPR(3); EXPR(4); EXPR(5); EXPR(6); \
 } while (0)
 #else
 #define BK_FE_MID(EXPR) do { int _i; for (_i = 1; _i < BK_FE_N - 1; _i++) { EXPR(_i); } } while (0)
+#define BK_FE_MID2(EXPR) do { int _i; for (_i = 2; _i < BK_FE_N - 1; _i++) { EXPR(_i); } } while (0)
 #define BK_FE_ALL(EXPR) do { int _i; for (_i = 0; _i < BK_FE_N; _i++) { EXPR(_i); } } while (0)
 #endif
 
@@ -344,6 +351,106 @@ SECP256K1_INLINE static void secp256k1_fe_impl_sub2(secp256k1_fe *r, const secp2
     BK_FE_MID(BK_OP);
 #undef BK_OP
     r->n[BK_FE_N - 1] = a->n[BK_FE_N - 1] + (k * BK_FE_TOPM - 2 * b->n[BK_FE_N - 1]);
+}
+
+#define BK_FE_HAS_TIGHT_OPS 1
+
+/* r = a + 2*p - b for fresh mul/sqr b (limbs <= M+256, top <= TOPM+256). */
+SECP256K1_INLINE static void bk_fe_impl_sub_m1_tight(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
+    r->n[0] = a->n[0] + (2 * bk_fe_p[0] - b->n[0]);
+#define BK_OP(i) r->n[i] = a->n[i] + (2 * BK_FE_M - b->n[i])
+    BK_FE_MID(BK_OP);
+#undef BK_OP
+    r->n[BK_FE_N - 1] = a->n[BK_FE_N - 1] + (2 * BK_FE_TOPM - b->n[BK_FE_N - 1]);
+}
+
+/* r = 2*p - a for fresh mul/sqr a (limbs <= M+256, top <= TOPM+256). */
+SECP256K1_INLINE static void bk_fe_impl_neg_m1_tight(secp256k1_fe *r, const secp256k1_fe *a) {
+    r->n[0] = 2 * bk_fe_p[0] - a->n[0];
+#define BK_OP(i) r->n[i] = 2 * BK_FE_M - a->n[i]
+    BK_FE_MID(BK_OP);
+#undef BK_OP
+    r->n[BK_FE_N - 1] = 2 * BK_FE_TOPM - a->n[BK_FE_N - 1];
+}
+
+/* Carry-free 1-pass parallel limb reduction for t[0..N-1] with limbs <= 16*M,
+ * top <= 16*TOPM: produces r->n[0..N-2] <= M+17, r->n[N-1] <= TOPM+16 (mag 1)
+ * with zero serial carry chain. */
+SECP256K1_INLINE static void bk_fe_impl_store_par_reduce(secp256k1_fe *r, const uint64_t *t) {
+    uint64_t c0 = (t[0] & BK_FE_M) + (t[BK_FE_N - 1] >> BK_FE_TOP) * BK_FE_C;
+    r->n[0] = c0 & BK_FE_M;
+    r->n[1] = (t[1] & BK_FE_M) + (t[0] >> BK_FE_R) + (c0 >> BK_FE_R);
+#define BK_OP(i) r->n[i] = (t[i] & BK_FE_M) + (t[(i) - 1] >> BK_FE_R)
+    BK_FE_MID2(BK_OP);
+#undef BK_OP
+    r->n[BK_FE_N - 1] = (t[BK_FE_N - 1] & BK_FE_TOPM) + (t[BK_FE_N - 2] >> BK_FE_R);
+}
+
+/* r = parallel_reduce(a + b) for low-mag inputs (sum limbs <= 16*M). */
+SECP256K1_INLINE static void bk_fe_impl_add_reduce_par(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
+    uint64_t t[BK_FE_N];
+#define BK_OP(i) t[i] = a->n[i] + b->n[i]
+    BK_FE_ALL(BK_OP);
+#undef BK_OP
+    bk_fe_impl_store_par_reduce(r, t);
+}
+
+/* r = parallel_reduce(a + 2*p - b) for fresh mul/sqr b (limbs <= M+256, top <= TOPM+256). */
+SECP256K1_INLINE static void bk_fe_impl_sub_m1_reduce_par(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
+    uint64_t t[BK_FE_N];
+    t[0] = a->n[0] + (2 * bk_fe_p[0] - b->n[0]);
+#define BK_OP(i) t[i] = a->n[i] + (2 * BK_FE_M - b->n[i])
+    BK_FE_MID(BK_OP);
+#undef BK_OP
+    t[BK_FE_N - 1] = a->n[BK_FE_N - 1] + (2 * BK_FE_TOPM - b->n[BK_FE_N - 1]);
+    bk_fe_impl_store_par_reduce(r, t);
+}
+
+/* Fused doubling step for fresh l2=L^2 and t=X1*S (limbs <= M+256, top <= TOPM+256):
+ *   rx = parallel_reduce(l2 + 4*p - 2*t)  (limbs <= M+17, top <= TOPM+16, mag 1)
+ *   t  = 3*t + 2*p - l2                   (limbs <= 5*M+512, mag <= 3; equals T - X3 mod p). */
+SECP256K1_INLINE static void bk_fe_impl_double_x_t(secp256k1_fe *rx, secp256k1_fe *t) {
+    uint64_t x[BK_FE_N];
+    uint64_t l2_i, t_i;
+    l2_i = rx->n[0]; t_i = t->n[0];
+    x[0]    = l2_i + (4 * bk_fe_p[0] - 2 * t_i);
+    t->n[0] = 3 * t_i + (2 * bk_fe_p[0] - l2_i);
+#define BK_OP(i) do { \
+    l2_i = rx->n[i]; t_i = t->n[i]; \
+    x[i]    = l2_i + (4 * BK_FE_M - 2 * t_i); \
+    t->n[i] = 3 * t_i + (2 * BK_FE_M - l2_i); \
+} while (0)
+    BK_FE_MID(BK_OP);
+#undef BK_OP
+    l2_i = rx->n[BK_FE_N - 1]; t_i = t->n[BK_FE_N - 1];
+    x[BK_FE_N - 1]    = l2_i + (4 * BK_FE_TOPM - 2 * t_i);
+    t->n[BK_FE_N - 1] = 3 * t_i + (2 * BK_FE_TOPM - l2_i);
+    bk_fe_impl_store_par_reduce(rx, x);
+}
+
+/* Fused addition step for fresh i2=I^2, t=U1*H^2, h3=H^3 (limbs <= M+256, top <= TOPM+256):
+ *   rx = parallel_reduce(i2 + 4*p - 2*t - h3)  (limbs <= M+17, top <= TOPM+16, mag 1)
+ *   t  = i2 + 6*p - 3*t - h3                   (limbs <= 7*M+256, mag <= 4; equals X3 - T mod p). */
+SECP256K1_INLINE static void bk_fe_impl_add_x_t(secp256k1_fe *rx, secp256k1_fe *t, const secp256k1_fe *h3) {
+    uint64_t x[BK_FE_N];
+    uint64_t i2_i, t_i, h3_i, base;
+    i2_i = rx->n[0]; t_i = t->n[0]; h3_i = h3->n[0];
+    base = i2_i + (4 * bk_fe_p[0] - 2 * t_i - h3_i);
+    x[0]    = base;
+    t->n[0] = base + (2 * bk_fe_p[0] - t_i);
+#define BK_OP(i) do { \
+    i2_i = rx->n[i]; t_i = t->n[i]; h3_i = h3->n[i]; \
+    base = i2_i + (4 * BK_FE_M - 2 * t_i - h3_i); \
+    x[i]    = base; \
+    t->n[i] = base + (2 * BK_FE_M - t_i); \
+} while (0)
+    BK_FE_MID(BK_OP);
+#undef BK_OP
+    i2_i = rx->n[BK_FE_N - 1]; t_i = t->n[BK_FE_N - 1]; h3_i = h3->n[BK_FE_N - 1];
+    base = i2_i + (4 * BK_FE_TOPM - 2 * t_i - h3_i);
+    x[BK_FE_N - 1]    = base;
+    t->n[BK_FE_N - 1] = base + (2 * BK_FE_TOPM - t_i);
+    bk_fe_impl_store_par_reduce(rx, x);
 }
 
 SECP256K1_INLINE static void secp256k1_fe_impl_mul_int_unchecked(secp256k1_fe *r, int a) {
@@ -425,42 +532,99 @@ static SECP256K1_INLINE void secp256k1_fe_impl_from_storage(secp256k1_fe *r, con
 /* a^e for e = (2^ones - 1) * 2^lowbits + low. The exponent is public. */
 static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones, int lowbits, uint64_t low) {
     secp256k1_fe x, t, a2, odd[4];
-    int j = 1, b, top, i;
-    x = *a;
-    for (top = 0; (ones >> (top + 1)) != 0; top++) {}
-    for (b = top - 1; b >= 0; b--) {
-        /* x = a^(2^j - 1) -> a^(2^(2j) - 1) */
-        t = x;
-        if (j == 1) {
-            secp256k1_fe_sqr(&t, &t);
-            a2 = t;
-        } else {
-            bk_fe_sqr_n_inner(&t, j);
-#ifdef VERIFY
-            t.magnitude = 1;
-            t.normalized = 0;
-#endif
-        }
-        secp256k1_fe_mul(&x, &x, &t);
-        j *= 2;
-        if (j == 2) odd[1] = x; /* a^3 */
-        if ((ones >> b) & 1) {
-            secp256k1_fe_sqr(&x, &x);
-            secp256k1_fe_mul(&x, &x, a);
-            j += 1;
-            if (j == 3) odd[3] = x; /* a^7 */
-        }
-    }
-    VERIFY_CHECK(j == ones);
-    /* Sliding 3-bit window for low (reusing a, a^3, a^7 computed above when available). */
+    int i;
     odd[0] = *a;
-    if (ones < 2) {
-        secp256k1_fe_sqr(&a2, a);
-        secp256k1_fe_mul(&odd[1], &a2, a);
-    }
-    secp256k1_fe_mul(&odd[2], &odd[1], &a2); /* a^5 */
-    if (ones < 3 || ((ones >> (top - 1)) & 1) == 0) {
-        secp256k1_fe_mul(&odd[3], &odd[2], &a2); /* a^7 */
+    if (ones == 485) {
+        /* Optimal addition chain for 485 = 5 * 97 (11 muls instead of 13):
+         * 1 -> 2 -> 3 -> 5 -> 10 -> 15 -> 30 -> 60 -> 120 -> 240 -> 480 -> 485. */
+        secp256k1_fe x5;
+        secp256k1_fe_sqr(&a2, a);                 /* a^2 */
+        secp256k1_fe_mul(&odd[1], &a2, a);        /* x2 = a^3 */
+        bk_fe_mul_low(&odd[2], &odd[1], &a2);     /* a^5 */
+        bk_fe_sqr_low(&t, &odd[1]);
+        secp256k1_fe_mul(&odd[3], &t, a);         /* x3 = a^7 */
+        t = odd[3]; bk_fe_sqr_n_inner(&t, 2);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        bk_fe_mul_low(&x5, &t, &odd[1]);          /* x5 = a^(2^5 - 1) */
+        t = x5; bk_fe_sqr_n_inner(&t, 5);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        bk_fe_mul_low(&x, &t, &x5);               /* x10 */
+        t = x; bk_fe_sqr_n_inner(&t, 5);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        bk_fe_mul_low(&x, &t, &x5);               /* x15 */
+        t = x; bk_fe_sqr_n_inner(&t, 15);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        bk_fe_mul_low(&x, &x, &t);                /* x30 */
+        t = x; bk_fe_sqr_n_inner(&t, 30);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        bk_fe_mul_low(&x, &x, &t);                /* x60 */
+        t = x; bk_fe_sqr_n_inner(&t, 60);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        bk_fe_mul_low(&x, &x, &t);                /* x120 */
+        t = x; bk_fe_sqr_n_inner(&t, 120);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        bk_fe_mul_low(&x, &x, &t);                /* x240 */
+        t = x; bk_fe_sqr_n_inner(&t, 240);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        bk_fe_mul_low(&x, &x, &t);                /* x480 */
+        bk_fe_sqr_n_inner(&x, 5);
+#ifdef VERIFY
+        x.magnitude = 1; x.normalized = 0;
+#endif
+        bk_fe_mul_low(&x, &x, &x5);               /* x485 */
+    } else {
+        int j = 1, b, top;
+        x = *a;
+        for (top = 0; (ones >> (top + 1)) != 0; top++) {}
+        for (b = top - 1; b >= 0; b--) {
+            /* x = a^(2^j - 1) -> a^(2^(2j) - 1) */
+            t = x;
+            if (j == 1) {
+                secp256k1_fe_sqr(&t, &t);
+                a2 = t;
+            } else {
+                bk_fe_sqr_n_inner(&t, j);
+#ifdef VERIFY
+                t.magnitude = 1;
+                t.normalized = 0;
+#endif
+            }
+            secp256k1_fe_mul(&x, &x, &t);
+            j *= 2;
+            if (j == 2) odd[1] = x; /* a^3 */
+            if ((ones >> b) & 1) {
+                secp256k1_fe_sqr(&x, &x);
+                secp256k1_fe_mul(&x, &x, a);
+                j += 1;
+                if (j == 3) odd[3] = x; /* a^7 */
+            }
+        }
+        VERIFY_CHECK(j == ones);
+        /* Sliding 3-bit window for low (reusing a, a^3, a^7 computed above when available). */
+        if (ones < 2) {
+            secp256k1_fe_sqr(&a2, a);
+            secp256k1_fe_mul(&odd[1], &a2, a);
+        }
+        secp256k1_fe_mul(&odd[2], &odd[1], &a2); /* a^5 */
+        if (ones < 3 || ((ones >> (top - 1)) & 1) == 0) {
+            secp256k1_fe_mul(&odd[3], &odd[2], &a2); /* a^7 */
+        }
     }
     i = lowbits - 1;
     while (i >= 0) {
@@ -485,7 +649,11 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
             x.magnitude = 1;
             x.normalized = 0;
 #endif
-            secp256k1_fe_mul(&x, &x, &odd[w >> 1]);
+            if (w == 1) {
+                secp256k1_fe_mul(&x, &x, &odd[0]);
+            } else {
+                bk_fe_mul_low(&x, &x, &odd[w >> 1]);
+            }
             i -= wlen;
         }
     }

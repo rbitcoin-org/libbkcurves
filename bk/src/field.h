@@ -38,10 +38,13 @@
 #  define SECP256K1_FE_VERIFY_FIELDS
 #endif
 
-#if !defined(SECP256K1_WIDEMUL_INT128)
-#error "The bk field implementation requires 128-bit wide multiplication"
-#endif
+#if defined(SECP256K1_WIDEMUL_INT128)
 #include "field_nxr.h"
+#elif defined(SECP256K1_WIDEMUL_INT64)
+#include "field_nxr32.h"
+#else
+#error "Please select wide multiplication implementation"
+#endif
 /* Constants as radix-2^R limbs. */
 #define BK_FE_GX_INIT BK_GX_LIMBS
 #define BK_FE_GY_INIT BK_GY_LIMBS
@@ -361,5 +364,12 @@ static void secp256k1_fe_verify(const secp256k1_fe *a);
 /** Check that magnitude of a is at most m (no-op unless VERIFY is enabled). */
 static void secp256k1_fe_verify_magnitude(const secp256k1_fe *a, int m);
 #define SECP256K1_FE_VERIFY_MAGNITUDE(a, m) secp256k1_fe_verify_magnitude(a, m)
+
+/** Fast multiplication when a has limbs <= M+256 (top <= 2*TOPM) and b has
+ *  limbs <= 15*M+256 (top <= 15*TOPM+256). r must not alias b. */
+static void bk_fe_mul_low(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b);
+
+/** Fast squaring when a has limbs <= 3*M+256 (top <= 4*TOPM). */
+static void bk_fe_sqr_low(secp256k1_fe *r, const secp256k1_fe *a);
 
 #endif /* SECP256K1_FIELD_H */
