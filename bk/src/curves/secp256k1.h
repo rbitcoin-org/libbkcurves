@@ -17,6 +17,8 @@
 #define BK_MODINV32_LIMBS 9
 #define BK_MODINV32_P {0x3ffffc2fL, 0x3ffffffbL, 0x3fffffffL, 0x3fffffffL, 0x3fffffffL, 0x3fffffffL, 0x3fffffffL, 0x3fffffffL, 0x0000ffffL}
 #define BK_MODINV32_P_INV30 0x2ddacacfUL
+/* Proven safegcd-bounds half-delta bound: 590 divsteps (20 * 30 = 600). */
+#define BK_MODINV32_CT_ITERS 20
 #define BK_MODINV32_MAX_ITERS 28
 #else
 #define BK_FE_N 5
@@ -28,15 +30,14 @@
 #define BK_MODINV64_LIMBS 5
 #define BK_MODINV64_P {0x3ffffffefffffc2fULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x00000000000000ffULL}
 #define BK_MODINV64_P_INV62 0x27c7f6e22ddacacfULL
+/* Proven safegcd-bounds half-delta bound: 590 divsteps (10 * 59 = 590). */
+#define BK_MODINV64_CT_ITERS 10
 #define BK_MODINV64_MAX_ITERS 14
 #endif
 
 #define BK_FE_POW_SQRT_ONES 223
 #define BK_FE_POW_SQRT_LOWBITS 31
 #define BK_FE_POW_SQRT_LOW 0x3fffff0cULL
-#define BK_FE_POW_INV_ONES 223
-#define BK_FE_POW_INV_LOWBITS 33
-#define BK_FE_POW_INV_LOW 0xfffffc2dULL
 #define BK_FE_POW_LEGENDRE_ONES 223
 #define BK_FE_POW_LEGENDRE_LOWBITS 32
 #define BK_FE_POW_LEGENDRE_LOW 0x7ffffe17ULL

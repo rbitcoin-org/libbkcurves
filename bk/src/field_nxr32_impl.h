@@ -729,10 +729,14 @@ static const secp256k1_modinv32_modinfo bk_const_modinfo_fe = {
 };
 
 static void secp256k1_fe_impl_inv(secp256k1_fe *r, const secp256k1_fe *x) {
-    secp256k1_fe t;
-    bk_fe_pow_schedule(&t, x, BK_FE_POW_INV_ONES, BK_FE_POW_INV_LOWBITS, BK_FE_POW_INV_LOW);
-    secp256k1_fe_impl_normalize(&t);
-    *r = t;
+    secp256k1_fe tmp = *x;
+    secp256k1_modinv32_signed30 s;
+    secp256k1_fe_impl_normalize(&tmp);
+    bk_fe_to_signed30(&s, &tmp);
+    secp256k1_modinv32(&s, &bk_const_modinfo_fe);
+    bk_fe_from_signed30(r, &s);
+    secp256k1_memclear_explicit(&tmp, sizeof(tmp));
+    secp256k1_memclear_explicit(&s, sizeof(s));
 }
 
 static void secp256k1_fe_impl_inv_var(secp256k1_fe *r, const secp256k1_fe *x) {

@@ -60,6 +60,14 @@ jobs:
       - name: Check int128_struct (64-bit MSVC emulation)
         working-directory: bk
         run: make B=build-struct CFLAGS="-O2 -DUSE_FORCE_WIDEMUL_INT128_STRUCT" check
+      - name: Constant-time tests under Valgrind (64-bit, int128_struct, and 32-bit INT64)
+        working-directory: bk
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq valgrind
+          make B=build-ctime64 CFLAGS="-O2" check-ctime
+          make B=build-ctime-struct CFLAGS="-O2 -DUSE_FORCE_WIDEMUL_INT128_STRUCT" check-ctime
+          make B=build-ctime32 CFLAGS="-O2 -DUSE_FORCE_WIDEMUL_INT64" check-ctime
       - name: Bench 32-bit fallback (vs 32-bit and 64-bit secp256k1)
         working-directory: bk
         env:

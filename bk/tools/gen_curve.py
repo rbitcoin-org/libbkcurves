@@ -1846,6 +1846,16 @@ def gen(name, C, lay, lay32, glv):
     w("#define BK_FE_C 0x%xULL" % c)
     w("#define BK_FE_BYTES %d" % fe_bytes)
     w("")
+    # Proven upper bound on half-delta divsteps for 0 <= g <= f <= 2^K:
+    # floor((45907 * K + 26313) / 19929) from sipa/safegcd-bounds/genproofhd.md
+    # (formally verified in Coq for all M). Exact convex-hull thresholds from
+    # sipa/safegcd-bounds/half_delta_output.txt:
+    #   K=256:  590 (exact threshold 2^256.010, matches upstream libsecp256k1)
+    #   K=383:  883 (exact threshold 2^383.190; 15*59 = 885, 30*30 = 900)
+    #   K=511: 1178 (exact threshold 2^511.262; 20*59 = 1180, 40*30 = 1200)
+    hd_bound = 590 if K == 256 else (45907 * K + 26313) // 19929
+    ct_iters32 = (hd_bound + 29) // 30
+    ct_iters64 = (hd_bound + 58) // 59
     w("#if defined(SECP256K1_WIDEMUL_INT64)")
     w("#define BK_FE_N %d" % N32)
     w("#define BK_FE_R %d" % R32)
@@ -1860,6 +1870,8 @@ def gen(name, C, lay, lay32, glv):
     w("#define BK_MODINV32_LIMBS %d" % limbs30)
     w("#define BK_MODINV32_P %s" % c_array(signed30(p, limbs30), "0x%08xL"))
     w("#define BK_MODINV32_P_INV30 0x%08xUL" % (pow(p, -1, 2**30)))
+    w("/* Proven safegcd-bounds half-delta bound: %d divsteps (%d * 30 = %d). */" % (hd_bound, ct_iters32, ct_iters32 * 30))
+    w("#define BK_MODINV32_CT_ITERS %d" % ct_iters32)
     w("#define BK_MODINV32_MAX_ITERS %d" % ((3 * K) // 30 + 3))
     w("#else")
     w("#define BK_FE_N %d" % N)
@@ -1874,10 +1886,12 @@ def gen(name, C, lay, lay32, glv):
     w("#define BK_MODINV64_LIMBS %d" % limbs)
     w("#define BK_MODINV64_P %s" % c_array(signed62(p, limbs)))
     w("#define BK_MODINV64_P_INV62 0x%016xULL" % (pow(p, -1, 2**62)))
+    w("/* Proven safegcd-bounds half-delta bound: %d divsteps (%d * 59 = %d). */" % (hd_bound, ct_iters64, ct_iters64 * 59))
+    w("#define BK_MODINV64_CT_ITERS %d" % ct_iters64)
     w("#define BK_MODINV64_MAX_ITERS %d" % ((3 * K) // 62 + 2))
     w("#endif")
     w("")
-    for label, e in (("SQRT", (p + 1) // 4), ("INV", p - 2), ("LEGENDRE", (p - 1) // 2)):
+    for label, e in (("SQRT", (p + 1) // 4), ("LEGENDRE", (p - 1) // 2)):
         m, t, low = pow_schedule(e)
         w("#define BK_FE_POW_%s_ONES %d" % (label, m))
         w("#define BK_FE_POW_%s_LOWBITS %d" % (label, t))
@@ -1886,6 +1900,7 @@ def gen(name, C, lay, lay32, glv):
     if glv is not None:
         n = C.n
         Kn = n.bit_length()
+        assert Kn == K
         sw = (Kn + 63) // 64
         nc = 2**Kn - n
         half_bits, mb1, mb2, mlam = glv_checks(C, glv)
@@ -1898,10 +1913,14 @@ def gen(name, C, lay, lay32, glv):
         w("#define BK_GX_LIMBS %s" % c_array(fe_limbs(lay32, C.gx), "0x%08xUL"))
         w("#define BK_GY_LIMBS %s" % c_array(fe_limbs(lay32, C.gy), "0x%08xUL"))
         w("#define BK_BETA_LIMBS %s" % c_array(fe_limbs(lay32, C.beta), "0x%08xUL"))
+        w("#define BK_MODINV32_N %s" % c_array(signed30(n, limbs30), "0x%08xL"))
+        w("#define BK_MODINV32_N_INV30 0x%08xUL" % (pow(n, -1, 2**30)))
         w("#else")
         w("#define BK_GX_LIMBS %s" % c_array(fe_limbs(lay, C.gx)))
         w("#define BK_GY_LIMBS %s" % c_array(fe_limbs(lay, C.gy)))
         w("#define BK_BETA_LIMBS %s" % c_array(fe_limbs(lay, C.beta)))
+        w("#define BK_MODINV64_N %s" % c_array(signed62(n, limbs)))
+        w("#define BK_MODINV64_N_INV62 0x%016xULL" % (pow(n, -1, 2**62)))
         w("#endif")
         w("")
         w("#define BK_SC_BITS %d" % Kn)

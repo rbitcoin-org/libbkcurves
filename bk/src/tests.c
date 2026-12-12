@@ -230,6 +230,179 @@ static void test_field(void) {
             CHECK_T(!secp256k1_fe_set_bytes_limit(&r, td_fe_reject[i]), "reject >= p", i);
         }
     }
+    /* Crafted and randomized constant-time modinv / fe_inv checks (powers of 2,
+     * alternating bit patterns, Fibonacci-like long-gcd ratios, aliasing, and
+     * high-magnitude unnormalized inputs). */
+    {
+        secp256k1_fe a, inv_ct, inv_v, prod, one, prev, cur;
+        int j;
+        secp256k1_fe_set_int(&one, 1);
+
+        /* Powers of 2 across the full field bitwidth, and their negations. */
+        secp256k1_fe_set_int(&a, 1);
+        for (j = 0; j < BK_FE_K; j++) {
+            secp256k1_fe neg_a;
+            secp256k1_fe_inv(&inv_ct, &a);
+            secp256k1_fe_inv_var(&inv_v, &a);
+            CHECK_T(secp256k1_fe_equal(&inv_ct, &inv_v), "fe_inv pow2 == var", j);
+            secp256k1_fe_mul(&prod, &a, &inv_ct);
+            CHECK_T(secp256k1_fe_equal(&prod, &one), "fe_inv pow2 * inv == 1", j);
+
+            secp256k1_fe_negate(&neg_a, &a, 1);
+            secp256k1_fe_inv(&inv_ct, &neg_a);
+            secp256k1_fe_inv_var(&inv_v, &neg_a);
+            CHECK_T(secp256k1_fe_equal(&inv_ct, &inv_v), "fe_inv -pow2 == var", j);
+            secp256k1_fe_mul(&prod, &neg_a, &inv_ct);
+            CHECK_T(secp256k1_fe_equal(&prod, &one), "fe_inv -pow2 * inv == 1", j);
+
+            secp256k1_fe_add(&a, &a);
+            secp256k1_fe_normalize_weak(&a);
+        }
+
+        /* Alternating bit patterns and Fibonacci-like sequence (high divstep counts). */
+        {
+            unsigned char pat[BK_FE_BYTES];
+            memset(pat, 0x55, BK_FE_BYTES);
+            pat[0] &= 0x7f;
+            load(&cur, pat);
+            memset(pat, 0xAA, BK_FE_BYTES);
+            pat[0] &= 0x3f;
+            load(&prev, pat);
+            for (j = 0; j < 64; j++) {
+                secp256k1_fe next;
+                secp256k1_fe_inv(&inv_ct, &cur);
+                secp256k1_fe_inv_var(&inv_v, &cur);
+                CHECK_T(secp256k1_fe_equal(&inv_ct, &inv_v), "fe_inv fib == var", j);
+                if (!secp256k1_fe_normalizes_to_zero(&cur)) {
+                    secp256k1_fe_mul(&prod, &cur, &inv_ct);
+                    CHECK_T(secp256k1_fe_equal(&prod, &one), "fe_inv fib * inv == 1", j);
+                }
+                next = cur;
+                secp256k1_fe_add(&next, &prev);
+                secp256k1_fe_normalize_weak(&next);
+                prev = cur;
+                cur = next;
+            }
+        }
+
+        /* Aliased r == x and unnormalized inputs across all test vectors. */
+        for (j = 0; j < TD_FE_COUNT; j++) {
+            secp256k1_fe x, u, r;
+            load(&x, td_fe_a[j]);
+            u = x;
+            secp256k1_fe_inv(&u, &u);
+            CHECK_T(fe_is(&u, td_fe_inv[j]), "fe_inv aliased", j);
+            secp256k1_fe_negate(&u, &x, 1);
+            secp256k1_fe_negate(&u, &u, 2);
+            secp256k1_fe_inv(&r, &u);
+            CHECK_T(fe_is(&r, td_fe_inv[j]), "fe_inv unnormalized", j);
+        }
+
+        /* Deterministic pseudo-random field elements: fe_inv == fe_inv_var. */
+        {
+            uint64_t seed = 0x243f6a8885a308d3ULL;
+            for (j = 0; j < 128; j++) {
+                unsigned char buf[BK_FE_BYTES];
+                int k;
+                for (k = 0; k < BK_FE_BYTES; k++) {
+                    seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+                    buf[k] = (unsigned char)(seed >> 56);
+                }
+                buf[0] &= 0x3f;
+                load(&a, buf);
+                secp256k1_fe_inv(&inv_ct, &a);
+                secp256k1_fe_inv_var(&inv_v, &a);
+                CHECK_T(secp256k1_fe_equal(&inv_ct, &inv_v), "fe_inv rand == var", j);
+                if (!secp256k1_fe_normalizes_to_zero(&a)) {
+                    secp256k1_fe_mul(&prod, &a, &inv_ct);
+                    CHECK_T(secp256k1_fe_equal(&prod, &one), "fe_inv rand * inv == 1", j);
+                }
+            }
+        }
+    }
+#if BK_CURVE != 256
+    /* Exercise modinv64 / modinv32 directly against the dense group order n
+     * (whose middle limbs are non-trivial, unlike p = 2^K - C). */
+    {
+#if defined(SECP256K1_WIDEMUL_INT128)
+        static const secp256k1_modinv64_modinfo modinfo_n = {
+            {BK_MODINV64_N},
+            BK_MODINV64_N_INV62
+        };
+        int j;
+        for (j = 0; j < 32; j++) {
+            secp256k1_modinv64_signed62 x_ct, x_v, orig;
+            int k;
+            memset(&orig, 0, sizeof(orig));
+            if (j == 0) {
+                /* 0 -> 0 */
+            } else if (j == 1) {
+                orig.v[0] = 1;
+            } else if (j == 2) {
+                /* n - 1 */
+                orig = modinfo_n.modulus;
+                orig.v[0] -= 1;
+            } else if (j == 3) {
+                /* n - 2 */
+                orig = modinfo_n.modulus;
+                orig.v[0] -= 2;
+            } else {
+                /* Crafted dense values < n with varied top/middle limbs. */
+                uint64_t seed = (uint64_t)j * 0x9e3779b97f4a7c15ULL + 1;
+                for (k = 0; k < BK_MODINV64_LIMBS - 1; k++) {
+                    seed = seed * 6364136223846793005ULL + 1;
+                    orig.v[k] = (int64_t)(seed & (UINT64_MAX >> 2));
+                }
+                orig.v[BK_MODINV64_LIMBS - 1] = modinfo_n.modulus.v[BK_MODINV64_LIMBS - 1] >> 1;
+            }
+            x_ct = orig;
+            x_v = orig;
+            secp256k1_modinv64(&x_ct, &modinfo_n);
+            secp256k1_modinv64_var(&x_v, &modinfo_n);
+            CHECK_T(memcmp(&x_ct, &x_v, sizeof(x_ct)) == 0, "modinv64(n) ct == var", j);
+            /* Double inversion recovers original x. */
+            secp256k1_modinv64(&x_ct, &modinfo_n);
+            CHECK_T(memcmp(&x_ct, &orig, sizeof(x_ct)) == 0, "modinv64(n) inv(inv(x)) == x", j);
+        }
+#elif defined(SECP256K1_WIDEMUL_INT64)
+        static const secp256k1_modinv32_modinfo modinfo_n = {
+            {BK_MODINV32_N},
+            BK_MODINV32_N_INV30
+        };
+        int j;
+        for (j = 0; j < 32; j++) {
+            secp256k1_modinv32_signed30 x_ct, x_v, orig;
+            int k;
+            memset(&orig, 0, sizeof(orig));
+            if (j == 0) {
+                /* 0 -> 0 */
+            } else if (j == 1) {
+                orig.v[0] = 1;
+            } else if (j == 2) {
+                orig = modinfo_n.modulus;
+                orig.v[0] -= 1;
+            } else if (j == 3) {
+                orig = modinfo_n.modulus;
+                orig.v[0] -= 2;
+            } else {
+                uint64_t seed = (uint64_t)j * 0x9e3779b97f4a7c15ULL + 1;
+                for (k = 0; k < BK_MODINV32_LIMBS - 1; k++) {
+                    seed = seed * 6364136223846793005ULL + 1;
+                    orig.v[k] = (int32_t)(seed & (UINT32_MAX >> 2));
+                }
+                orig.v[BK_MODINV32_LIMBS - 1] = modinfo_n.modulus.v[BK_MODINV32_LIMBS - 1] >> 1;
+            }
+            x_ct = orig;
+            x_v = orig;
+            secp256k1_modinv32(&x_ct, &modinfo_n);
+            secp256k1_modinv32_var(&x_v, &modinfo_n);
+            CHECK_T(memcmp(&x_ct, &x_v, sizeof(x_ct)) == 0, "modinv32(n) ct == var", j);
+            secp256k1_modinv32(&x_ct, &modinfo_n);
+            CHECK_T(memcmp(&x_ct, &orig, sizeof(x_ct)) == 0, "modinv32(n) inv(inv(x)) == x", j);
+        }
+#endif
+    }
+#endif
 }
 
 #if BK_CURVE != 256

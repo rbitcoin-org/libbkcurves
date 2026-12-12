@@ -84,6 +84,16 @@ check: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
 	@echo "check: all tests passed"
 
+$(B)/ctime_tests_383: src/ctime_tests.c $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) -DVALGRIND -DBK_CURVE=383 $(BKINC) src/ctime_tests.c -o $@
+$(B)/ctime_tests_511: src/ctime_tests.c $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) -DVALGRIND -DBK_CURVE=511 $(BKINC) src/ctime_tests.c -o $@
+
+check-ctime: $(B)/ctime_tests_383 $(B)/ctime_tests_511
+	valgrind --error-exitcode=42 ./$(B)/ctime_tests_383
+	valgrind --error-exitcode=42 ./$(B)/ctime_tests_511
+	@echo "check-ctime: all constant-time tests passed"
+
 # ---- Benchmarks --------------------------------------------------------------
 
 $(B)/vb383.o: perf/verify_bench_one.c perf/bench_timer.h $(BK_DEPS) $(B)/.dir
@@ -116,4 +126,4 @@ bench: check $(B)/verify_bench $(B)/fe_bench
 clean:
 	rm -rf $(B)
 
-.PHONY: all check bench clean
+.PHONY: all check check-ctime bench clean

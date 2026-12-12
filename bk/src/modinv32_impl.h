@@ -100,6 +100,70 @@ static void secp256k1_modinv32_normalize_30(secp256k1_modinv32_signed30 *r, int3
     VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(r, BK_MODINV32_LIMBS, &modinfo->modulus, 1) < 0);
 }
 
+/* Compute the transition matrix and zeta for 30 divsteps (where zeta=-(delta+1/2)).
+ *
+ * Input:  zeta: initial zeta
+ *         f0:   bottom limb of initial f
+ *         g0:   bottom limb of initial g
+ * Output: t: transition matrix
+ * Return: final zeta
+ *
+ * Implements the divsteps_n_matrix function from doc/safegcd_implementation.md.
+ */
+static int32_t secp256k1_modinv32_divsteps_30(int32_t zeta, uint32_t f0, uint32_t g0, secp256k1_modinv32_trans2x2 *t) {
+    /* u,v,q,r are the elements of the transformation matrix being built up,
+     * starting with the identity matrix. Semantically they are signed integers
+     * in range [-2^30,2^30], but here represented as unsigned mod 2^32. This
+     * permits left shifting (which is UB for negative numbers). The range
+     * being inside [-2^31,2^31) means that casting to signed works correctly.
+     */
+    uint32_t u = 1, v = 0, q = 0, r = 1;
+    volatile uint32_t c1, c2;
+    uint32_t mask1, mask2, f = f0, g = g0, x, y, z;
+    int i;
+
+    for (i = 0; i < 30; ++i) {
+        VERIFY_CHECK((f & 1) == 1); /* f must always be odd */
+        VERIFY_CHECK((u * f0 + v * g0) == f << i);
+        VERIFY_CHECK((q * f0 + r * g0) == g << i);
+        /* Compute conditional masks for (zeta < 0) and for (g & 1). */
+        c1 = zeta >> 31;
+        mask1 = c1;
+        c2 = g & 1;
+        mask2 = -c2;
+        /* Compute x,y,z, conditionally negated versions of f,u,v. */
+        x = (f ^ mask1) - mask1;
+        y = (u ^ mask1) - mask1;
+        z = (v ^ mask1) - mask1;
+        /* Conditionally add x,y,z to g,q,r. */
+        g += x & mask2;
+        q += y & mask2;
+        r += z & mask2;
+        /* In what follows, mask1 is a condition mask for (zeta < 0) and (g & 1). */
+        mask1 &= mask2;
+        /* Conditionally change zeta into -zeta-2 or zeta-1. */
+        zeta = (zeta ^ mask1) - 1;
+        /* Conditionally add g,q,r to f,u,v. */
+        f += g & mask1;
+        u += q & mask1;
+        v += r & mask1;
+        /* Shifts */
+        g >>= 1;
+        u <<= 1;
+        v <<= 1;
+        /* Bounds on zeta that follow from the bounds on iteration count. */
+        VERIFY_CHECK(zeta >= -(BK_MODINV32_CT_ITERS * 30 + 1) && zeta <= (BK_MODINV32_CT_ITERS * 30 + 1));
+    }
+    /* Return data in t and return value. */
+    t->u = (int32_t)u;
+    t->v = (int32_t)v;
+    t->q = (int32_t)q;
+    t->r = (int32_t)r;
+    /* Determinant of 30 divsteps is 2^30. */
+    VERIFY_CHECK((int64_t)t->u * t->r - (int64_t)t->v * t->q == ((int64_t)1) << 30);
+    return zeta;
+}
+
 static const uint8_t secp256k1_modinv32_inv256[128] = {
     0xFF, 0x55, 0x33, 0x49, 0xC7, 0x5D, 0x3B, 0x11, 0x0F, 0xE5, 0xC3, 0x59,
     0xD7, 0xED, 0xCB, 0x21, 0x1F, 0x75, 0x53, 0x69, 0xE7, 0x7D, 0x5B, 0x31,
@@ -234,6 +298,77 @@ static void secp256k1_modinv32_update_fg_30_var(int len, secp256k1_modinv32_sign
     VERIFY_CHECK(cg == (int32_t)cg);
     f->v[len - 1] = (int32_t)cf;
     g->v[len - 1] = (int32_t)cg;
+}
+
+/* Compute (t/2^30) * [f, g], fixed-length constant-time version over BK_MODINV32_LIMBS limbs. */
+static void secp256k1_modinv32_update_fg_30(secp256k1_modinv32_signed30 *f, secp256k1_modinv32_signed30 *g, const secp256k1_modinv32_trans2x2 *t) {
+    const int32_t M30 = (int32_t)(UINT32_MAX >> 2);
+    const int32_t u = t->u, v = t->v, q = t->q, r = t->r;
+    int32_t fi, gi;
+    int64_t cf, cg;
+    int i;
+
+    fi = f->v[0];
+    gi = g->v[0];
+    cf = (int64_t)u * fi + (int64_t)v * gi;
+    cg = (int64_t)q * fi + (int64_t)r * gi;
+    VERIFY_CHECK(((int32_t)cf & M30) == 0); cf >>= 30;
+    VERIFY_CHECK(((int32_t)cg & M30) == 0); cg >>= 30;
+
+    for (i = 1; i < BK_MODINV32_LIMBS; ++i) {
+        fi = f->v[i];
+        gi = g->v[i];
+        cf += (int64_t)u * fi + (int64_t)v * gi;
+        cg += (int64_t)q * fi + (int64_t)r * gi;
+        f->v[i - 1] = (int32_t)cf & M30; cf >>= 30;
+        g->v[i - 1] = (int32_t)cg & M30; cg >>= 30;
+    }
+    VERIFY_CHECK(cf == (int32_t)cf);
+    VERIFY_CHECK(cg == (int32_t)cg);
+    f->v[BK_MODINV32_LIMBS - 1] = (int32_t)cf;
+    g->v[BK_MODINV32_LIMBS - 1] = (int32_t)cg;
+}
+
+/* Compute the inverse of x modulo modinfo->modulus, and replace x with it (constant time in x). */
+static void secp256k1_modinv32(secp256k1_modinv32_signed30 *x, const secp256k1_modinv32_modinfo *modinfo) {
+    secp256k1_modinv32_signed30 d = {{0}};
+    secp256k1_modinv32_signed30 e = {{1}};
+    secp256k1_modinv32_signed30 f = modinfo->modulus;
+    secp256k1_modinv32_signed30 g = *x;
+    int i;
+    int32_t zeta = -1; /* zeta = -(delta+1/2); delta starts at 1/2. */
+
+    /* Do BK_MODINV32_CT_ITERS iterations of 30 divsteps each. */
+    for (i = 0; i < BK_MODINV32_CT_ITERS; ++i) {
+        secp256k1_modinv32_trans2x2 t;
+        zeta = secp256k1_modinv32_divsteps_30(zeta, (uint32_t)f.v[0], (uint32_t)g.v[0], &t);
+        secp256k1_modinv32_update_de_30(&d, &e, &t, modinfo);
+        VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&f, BK_MODINV32_LIMBS, &modinfo->modulus, -1) > 0);
+        VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&f, BK_MODINV32_LIMBS, &modinfo->modulus, 1) <= 0);
+        VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&g, BK_MODINV32_LIMBS, &modinfo->modulus, -1) > 0);
+        VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&g, BK_MODINV32_LIMBS, &modinfo->modulus, 1) < 0);
+
+        secp256k1_modinv32_update_fg_30(&f, &g, &t);
+
+        VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&f, BK_MODINV32_LIMBS, &modinfo->modulus, -1) > 0);
+        VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&f, BK_MODINV32_LIMBS, &modinfo->modulus, 1) <= 0);
+        VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&g, BK_MODINV32_LIMBS, &modinfo->modulus, -1) > 0);
+        VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&g, BK_MODINV32_LIMBS, &modinfo->modulus, 1) < 0);
+    }
+
+    VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&g, BK_MODINV32_LIMBS, &SECP256K1_SIGNED30_ONE, 0) == 0);
+    VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&f, BK_MODINV32_LIMBS, &SECP256K1_SIGNED30_ONE, -1) == 0 ||
+                 secp256k1_modinv32_mul_cmp_30(&f, BK_MODINV32_LIMBS, &SECP256K1_SIGNED30_ONE, 1) == 0 ||
+                 (secp256k1_modinv32_mul_cmp_30(x, BK_MODINV32_LIMBS, &SECP256K1_SIGNED30_ONE, 0) == 0 &&
+                  secp256k1_modinv32_mul_cmp_30(&d, BK_MODINV32_LIMBS, &SECP256K1_SIGNED30_ONE, 0) == 0 &&
+                  secp256k1_modinv32_mul_cmp_30(&f, BK_MODINV32_LIMBS, &modinfo->modulus, 1) == 0));
+
+    secp256k1_modinv32_normalize_30(&d, f.v[BK_MODINV32_LIMBS - 1], modinfo);
+    *x = d;
+    secp256k1_memclear_explicit(&d, sizeof(d));
+    secp256k1_memclear_explicit(&e, sizeof(e));
+    secp256k1_memclear_explicit(&f, sizeof(f));
+    secp256k1_memclear_explicit(&g, sizeof(g));
 }
 
 static void secp256k1_modinv32_var(secp256k1_modinv32_signed30 *x, const secp256k1_modinv32_modinfo *modinfo) {
