@@ -402,41 +402,6 @@ static int secp256k1_ge_is_valid_var(const secp256k1_ge *a) {
 }
 
 static SECP256K1_INLINE void secp256k1_gej_double(secp256k1_gej *r, const secp256k1_gej *a) {
-#if BK_CURVE == 511
-    /* Operations: 2 mul, 5 sqr (beats 3M+4S for bk511's wide mul-sqr gap).
-     * A = X1^2, B = Y1^2, C = B^2,
-     * T2 = (X1 + B)^2 - (A + C) = 2*X1*B,
-     * L = (3/2)*A,
-     * X3 = L^2 - T2,
-     * Y3 = L*(T2/2 - X3) - C,
-     * Z3 = Y1*Z1 (same Z-ratio as 3M+4S for secp256k1_gej_double_var).
-     */
-    secp256k1_fe a2, s, s2, t, l;
-    SECP256K1_GEJ_VERIFY(a);
-
-    r->infinity = a->infinity;
-
-    secp256k1_fe_mul(&r->z, &a->z, &a->y);   /* Z3 = Y1*Z1 (1) */
-    secp256k1_fe_sqr(&s, &a->y);             /* B = Y1^2 (1) */
-    secp256k1_fe_sqr(&a2, &a->x);            /* A = X1^2 (1) */
-    t = a->x;
-    secp256k1_fe_add(&t, &s);                /* X1 + B (<= 7) */
-    secp256k1_fe_sqr(&t, &t);                /* (X1 + B)^2 (1) */
-    secp256k1_fe_sqr(&s2, &s);               /* C = B^2 (1) */
-    l = a2;
-    secp256k1_fe_add(&a2, &s2);              /* A + C (2) */
-    secp256k1_fe_sub(&t, &t, &a2, 2);        /* T2 = 2*X1*B (4) */
-    secp256k1_fe_mul_3_half(&l);             /* L = (3/2)*A (2) */
-    secp256k1_fe_sqr(&r->x, &l);             /* L^2 (1) */
-    secp256k1_fe_sub(&r->x, &r->x, &t, 4);   /* X3 = L^2 - T2 (6) */
-    secp256k1_fe_half(&t);                   /* T = X1*B (3) */
-    secp256k1_fe_normalize_weak(&r->x);      /* X3 (1) */
-    secp256k1_fe_sub(&t, &t, &r->x, 1);      /* T - X3 (5) */
-    secp256k1_fe_mul(&r->y, &t, &l);         /* L*(T - X3) (1) */
-    secp256k1_fe_sub(&r->y, &r->y, &s2, 1);  /* Y3 = L*(T - X3) - C (3) */
-
-    SECP256K1_GEJ_VERIFY(r);
-#else
     /* Operations: 3 mul, 4 sqr, 6 add/sub/half/mul_int */
     secp256k1_fe l, s, t;
     SECP256K1_GEJ_VERIFY(a);
@@ -458,15 +423,14 @@ static SECP256K1_INLINE void secp256k1_gej_double(secp256k1_gej *r, const secp25
     secp256k1_fe_sqr(&l, &a->x);           /* L = X1^2 (1) */
     secp256k1_fe_mul_3_half(&l);           /* L = 3/2*X1^2 (2) */
     secp256k1_fe_mul(&t, &s, &a->x);       /* T = X1*S (1) */
-    secp256k1_fe_sqr(&r->x, &l);           /* X3 = L^2 (1) */
-    secp256k1_fe_sqr(&s, &s);              /* S' = S^2 (1) */
+    bk_fe_sqr_low(&r->x, &l);              /* X3 = L^2 (1) */
+    bk_fe_sqr_low(&s, &s);                 /* S' = S^2 (1) */
     secp256k1_fe_sub2(&r->x, &r->x, &t, 1); /* X3 = L^2 - 2*T (4) */
     secp256k1_fe_sub(&t, &t, &r->x, 4);    /* T' = T - X3 (6) */
     secp256k1_fe_mul(&r->y, &t, &l);       /* Y3 = L*(T - X3) (1) */
     secp256k1_fe_sub(&r->y, &r->y, &s, 1); /* Y3 = L*(T - X3) - S^2 (3) */
 
     SECP256K1_GEJ_VERIFY(r);
-#endif
 }
 
 static void secp256k1_gej_double_var(secp256k1_gej *r, const secp256k1_gej *a, secp256k1_fe *rzr) {
@@ -712,7 +676,7 @@ static void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const se
         return;
     }
 
-    secp256k1_fe_sqr(&z12, &r->z);
+    bk_fe_sqr_low(&z12, &r->z);
     secp256k1_fe_mul(&u2, bx, &z12);
     secp256k1_fe_mul(&s2, by, &z12);
     secp256k1_fe_mul(&s2, &s2, &r->z);
@@ -732,19 +696,8 @@ static void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const se
         return;
     }
 
-#if BK_CURVE == 511
-    /* 7M + 4S: Z3 = ((Z1 + H)^2 - (Z1^2 + H^2)) / 2 = Z1*H (mag <= 3). */
-    secp256k1_fe_normalize_weak(&h);
-    secp256k1_fe_sqr(&h2, &h);
-    secp256k1_fe_add(&r->z, &h);
-    secp256k1_fe_sqr(&r->z, &r->z);
-    secp256k1_fe_add(&z12, &h2);
-    secp256k1_fe_sub(&r->z, &r->z, &z12, 2);
-    secp256k1_fe_half(&r->z);
-#else
     secp256k1_fe_mul(&r->z, &r->z, &h);
     secp256k1_fe_sqr(&h2, &h);
-#endif
     secp256k1_fe_mul(&h3, &h2, &h);
     secp256k1_fe_mul(&t, &r->x, &h2);
 
@@ -781,7 +734,7 @@ static void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, con
     }
 
     secp256k1_fe_mul(&az, &r->z, bzinv);
-    secp256k1_fe_sqr(&z12, &az);
+    bk_fe_sqr_low(&z12, &az);
     secp256k1_fe_mul(&u2, bx, &z12);
     secp256k1_fe_mul(&s2, by, &z12);
     secp256k1_fe_mul(&s2, &s2, &az);

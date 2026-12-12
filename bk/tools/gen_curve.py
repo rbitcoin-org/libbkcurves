@@ -522,7 +522,83 @@ def emit_mul_kara3_9reg(lay, K, c, fold):
     return "\n".join(o)
 
 
-def emit_sqr_n_lowspill(lay, K, c, fold):
+def emit_sqr_low_9(lay, K, c, fold):
+    """Standalone carry-free low-spill squaring for bk511 (N=9) when every limb
+    satisfies a[0..7] <= 3*M, a[8] <= 4*TOPM (covers all mag=1 values plus
+    fe_mul_3_half of a mag=1 value). Uses no d0..d7 temporaries so peak live
+    registers stay under ARM64's 29 GPRs."""
+    N, R = lay["N"], lay["R"]
+    assert N == 9
+    TOP = K - R * (N - 1)
+    M = 2**R - 1
+    TOPM = 2**TOP - 1
+    lim = [3 * M] * (N - 1) + [4 * TOPM]
+    assert all(2 * x < 2**64 for x in lim)
+    max_p = [0] * (2 * N - 1)
+    for i in range(N):
+        for j in range(i, N):
+            max_p[i + j] += (2 if i < j else 1) * lim[i] * lim[j]
+    assert all(v < 2**128 for v in max_p)
+    max_h = [0] * N
+    max_h[0] = min(max_p[N], M)
+    for k in range(1, N - 1):
+        max_h[k] = min(max_p[N + k], M) + (max_p[N + k - 1] >> R)
+    max_h[N - 1] = max_p[2 * N - 2] >> R
+    assert all(v < 2**64 for v in max_h)
+    max_q = [max_p[k] + max_h[k] * fold for k in range(N)]
+    assert all(v < 2**128 for v in max_q)
+    max_s = [min(max_q[0], M)] + [min(max_q[k], M) + (max_q[k - 1] >> R) for k in range(1, N)]
+    assert all(v < 2**64 for v in max_s)
+    max_top = max_q[N - 1] >> R
+    assert max_top < 2**64
+    max_f = max_s[0] + max_top * fold + (max_s[N - 1] >> TOP) * c
+    assert max_f < 2**128
+    max_f1 = (max_f >> R) + M
+    assert M + (max_f1 >> R) + (max_s[1] >> R) <= 2 * M
+    for k in range(3, N - 1):
+        assert M + (max_s[k - 1] >> R) <= 2 * M
+    assert TOPM + (max_s[N - 2] >> R) <= 2 * TOPM
+
+    def sum_tree(terms):
+        if len(terms) == 1:
+            return terms[0]
+        mid = len(terms) // 2
+        return "(%s + %s)" % (sum_tree(terms[:mid]), sum_tree(terms[mid:]))
+
+    def col_expr(k):
+        ts = []
+        for i in range(max(0, k - N + 1), min(k, N - 1) + 1):
+            j = k - i
+            if i < j:
+                ts.append("(uint128_t)(a%d * 2) * a%d" % (i, j))
+            elif i == j:
+                ts.append("(uint128_t)a%d * a%d" % (i, i))
+        return sum_tree(ts)
+
+    o = []
+    w = o.append
+    w("    uint64_t " + ", ".join("a%d = a->n[%d]" % (i, i) for i in range(N)) + ";")
+    w("    uint64_t " + ", ".join("h%d" % i for i in range(N)) + ";")
+    w("    uint64_t " + ", ".join("s%d" % i for i in range(N)) + ", top;")
+    w("    uint128_t q, f;")
+    w("    q = %s; h0 = (uint64_t)q & 0x%xULL; h1 = (uint64_t)(q >> %d);" % (col_expr(N), M, R))
+    for k in range(1, N - 2):
+        w("    q = %s; h%d += (uint64_t)q & 0x%xULL; h%d = (uint64_t)(q >> %d);" % (col_expr(N + k), k, M, k + 1, R))
+    w("    q = %s; h%d += (uint64_t)q & 0x%xULL; h%d = (uint64_t)(q >> %d);" % (col_expr(2 * N - 2), N - 2, M, N - 1, R))
+    w("    q = %s + (uint128_t)h0 * 0x%xULL; s0 = (uint64_t)q & 0x%xULL; s1 = (uint64_t)(q >> %d);" % (col_expr(0), fold, M, R))
+    for k in range(1, N - 1):
+        w("    q = %s + (uint128_t)h%d * 0x%xULL; s%d += (uint64_t)q & 0x%xULL; s%d = (uint64_t)(q >> %d);" % (col_expr(k), k, fold, k, M, k + 1, R))
+    w("    q = %s + (uint128_t)h%d * 0x%xULL; s%d += (uint64_t)q & 0x%xULL; top = (uint64_t)(q >> %d);" % (col_expr(N - 1), N - 1, fold, N - 1, M, R))
+    w("    f = (uint128_t)s0 + (uint128_t)top * 0x%xULL + (uint128_t)(s%d >> %d) * 0x%xULL; s%d &= 0x%xULL;" % (fold, N - 1, TOP, c, N - 1, TOPM))
+    w("    r->n[0] = (uint64_t)f & 0x%xULL; f = (f >> %d) + (s1 & 0x%xULL); r->n[1] = (uint64_t)f & 0x%xULL;" % (M, R, M, M))
+    w("    r->n[2] = (s2 & 0x%xULL) + (s1 >> %d) + (uint64_t)(f >> %d);" % (M, R, R))
+    for k in range(3, N - 1):
+        w("    r->n[%d] = (s%d & 0x%xULL) + (s%d >> %d);" % (k, k, M, k - 1, R))
+    w("    r->n[%d] = s%d + (s%d >> %d);" % (N - 1, N - 1, N - 2, R))
+    return "\n".join(o)
+
+
+def emit_sqr_n_lowspill(lay, K, c, fold, use_d=False):
     """Low-spill carry-free parallel squaring loop for bk_fe_sqr_n_inner (N=7 or N=9).
     First iteration uses bk_fe_sqr_body (handles arbitrary mag <= MUL_MAG);
     subsequent iterations keep limbs in locals with mag=1 bounds and compute
@@ -569,7 +645,7 @@ def emit_sqr_n_lowspill(lay, K, c, fold):
         for i in range(max(0, k - N + 1), min(k, N - 1) + 1):
             j = k - i
             if i < j:
-                ts.append("(uint128_t)d%d * a%d" % (i, j))
+                ts.append("(uint128_t)d%d * a%d" % (i, j) if use_d else "(uint128_t)(a%d * 2) * a%d" % (i, j))
             elif i == j:
                 ts.append("(uint128_t)a%d * a%d" % (i, i))
         return sum_tree(ts)
@@ -583,7 +659,8 @@ def emit_sqr_n_lowspill(lay, K, c, fold):
     w("    if (n == 1) return;")
     w("    " + " ".join("a%d = r->n[%d];" % (i, i) for i in range(N)))
     w("    for (iter = 1; iter < n; iter++) {")
-    w("        uint64_t " + ", ".join("d%d = a%d * 2" % (i, i) for i in range(N - 1)) + ";")
+    if use_d:
+        w("        uint64_t " + ", ".join("d%d = a%d * 2" % (i, i) for i in range(N - 1)) + ";")
     w("        uint64_t " + ", ".join("h%d" % i for i in range(N)) + ";")
     w("        uint64_t " + ", ".join("s%d" % i for i in range(N)) + ", top;")
     w("        uint128_t q, f;")
@@ -803,25 +880,33 @@ def emit_field_mul_header(name, lay, lay32, p):
     if lay["N"] == 9:
         mul_body = "\n".join([
             "#if defined(SECP256K1_INT128_NATIVE)",
-            "#if defined(__aarch64__) && defined(__clang__)",
-            emit_mul_kara3x3_9(lay, K, c, fold),
-            "#elif defined(__aarch64__)",
-            emit_mul_kara3_9reg(lay, K, c, fold),
-            "#else",
+            "#if defined(__APPLE__) && defined(__aarch64__)",
             emit_mul_kara3_9(lay, K, c, fold, pipelined=False),
+            "#else",
+            emit_mul_kara3_9reg(lay, K, c, fold),
             "#endif",
             "#else",
             emit_mulsqr(lay, K, c, fold, False),
             "#endif",
         ])
         sqr_inner_body = "    bk_fe_sqr_body(r, a);"
+        sqr_low_block = [
+            "#if defined(SECP256K1_INT128_NATIVE) && defined(__aarch64__)",
+            "#define BK_FE_HAS_SQR_LOW 1",
+            "static void bk_fe_sqr_low_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
+            emit_sqr_low_9(lay, K, c, fold),
+            "}",
+            "#endif",
+            "",
+        ]
     else:
         mul_body = emit_mulsqr(lay, K, c, fold, False)
         sqr_inner_body = "    bk_fe_sqr_body(r, a);"
+        sqr_low_block = []
     if lay["N"] in (7, 9):
         sqr_n_body = "\n".join([
             "#if defined(SECP256K1_INT128_NATIVE) && !defined(__x86_64__) && !defined(_M_X64)",
-            emit_sqr_n_lowspill(lay, K, c, fold),
+            emit_sqr_n_lowspill(lay, K, c, fold, use_d=False),
             "#else",
             sqr_n_loop,
             "#endif",
@@ -864,7 +949,7 @@ def emit_field_mul_header(name, lay, lay32, p):
          "static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
          sqr_inner_body,
          "}",
-         "",
+         ""] + sqr_low_block + [
          "static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {",
          sqr_n_body,
          "}",

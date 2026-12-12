@@ -554,6 +554,23 @@ static void bk_si_lincomb4_w(
 {
 #if defined(SECP256K1_INT128_NATIVE)
     int128_t acc = 0;
+#if BK_EIS_W == 5
+    acc = (int128_t)c0 * (int128_t)a0[0] + (int128_t)c1 * (int128_t)a1[0]
+        + (int128_t)c2 * (int128_t)b0[0] + (int128_t)c3 * (int128_t)b1[0];
+    out[0] = (uint64_t)acc; acc >>= 64;
+    acc += (int128_t)c0 * (int128_t)a0[1] + (int128_t)c1 * (int128_t)a1[1]
+         + (int128_t)c2 * (int128_t)b0[1] + (int128_t)c3 * (int128_t)b1[1];
+    out[1] = (uint64_t)acc; acc >>= 64;
+    acc += (int128_t)c0 * (int128_t)a0[2] + (int128_t)c1 * (int128_t)a1[2]
+         + (int128_t)c2 * (int128_t)b0[2] + (int128_t)c3 * (int128_t)b1[2];
+    out[2] = (uint64_t)acc; acc >>= 64;
+    acc += (int128_t)c0 * (int128_t)a0[3] + (int128_t)c1 * (int128_t)a1[3]
+         + (int128_t)c2 * (int128_t)b0[3] + (int128_t)c3 * (int128_t)b1[3];
+    out[3] = (uint64_t)acc; acc >>= 64;
+    acc += (int128_t)c0 * (int128_t)(int64_t)a0[4] + (int128_t)c1 * (int128_t)(int64_t)a1[4]
+         + (int128_t)c2 * (int128_t)(int64_t)b0[4] + (int128_t)c3 * (int128_t)(int64_t)b1[4];
+    out[4] = (uint64_t)acc;
+#else
     int k;
     for (k = 0; k < BK_EIS_W - 1; k++) {
         acc += (int128_t)c0 * (int128_t)a0[k]
@@ -568,6 +585,7 @@ static void bk_si_lincomb4_w(
          + (int128_t)c2 * (int128_t)(int64_t)b0[BK_EIS_W - 1]
          + (int128_t)c3 * (int128_t)(int64_t)b1[BK_EIS_W - 1];
     out[BK_EIS_W - 1] = (uint64_t)acc;
+#endif
 #else
     uint64_t acc_lo = 0;
     int64_t acc_hi = 0;
@@ -688,7 +706,7 @@ static int bk_scalar_eisenstein_hgcd(
 #else
 #error "unsupported BK_SC_SPLIT_G4"
 #endif
-    const double eps_factor = 1.0 / 35184372088832.0; /* 2^-45 */
+    const double eps_factor = 1.0 / 562949953421312.0; /* 2^-49 */
     int outer, k;
 
     /* a = pi = (a1, b1) */
@@ -715,6 +733,7 @@ static int bk_scalar_eisenstein_hgcd(
         double fa0, fa1, fb0, fb1, eps_scale, m1, m2;
         int64_t u00r = 1, u00i = 0, u01r = 0, u01i = 0;
         int64_t u10r = 0, u10i = 0, u11r = 1, u11i = 0;
+        int64_t cur_mu = 1;
         int steps = 0, nxt;
         uint64_t *na0, *na1, *nb0, *nb1, *nta0, *nta1, *ntb0, *ntb1;
 
@@ -737,13 +756,7 @@ static int bk_scalar_eisenstein_hgcd(
             int64_t q0, q1, nu10r, nu10i, nu11r, nu11i, mu;
 
             if (mb < stop_lim_d) break;
-            if (steps > 0) {
-                mu = bk_i64abs(u10r);
-                if (bk_i64abs(u10i) > mu) mu = bk_i64abs(u10i);
-                if (bk_i64abs(u11r) > mu) mu = bk_i64abs(u11r);
-                if (bk_i64abs(u11i) > mu) mu = bk_i64abs(u11i);
-                if ((double)mu * eps_scale >= mb) break;
-            }
+            if (steps > 0 && (double)cur_mu * eps_scale >= mb) break;
             nb = fb0 * fb0 - fb0 * fb1 + fb1 * fb1;
             if (nb == 0.0) break;
             inv_nb = 1.0 / nb;
@@ -751,28 +764,29 @@ static int bk_scalar_eisenstein_hgcd(
             num1 = fa1 * fb0 - fa0 * fb1;
             qf0 = num0 * inv_nb;
             qf1 = num1 * inv_nb;
-            q0 = bk_dround(qf0);
-            q1 = bk_dround(qf1);
-            if (q0 == 0 && q1 == 0) break;
-            if (bk_dabs(qf0) > 1048576.0 || bk_dabs(qf1) > 1048576.0) {
+            if (EXPECT(bk_dabs(qf0) > 1048576.0 || bk_dabs(qf1) > 1048576.0, 0)) {
                 if (steps > 0) break;
                 if (bk_dabs(qf0) > 4.5e15 || bk_dabs(qf1) > 4.5e15) return 0;
+                q0 = bk_dround(qf0);
+                q1 = bk_dround(qf1);
                 u00r = 0; u00i = 0; u01r = 1; u01i = 0;
                 u10r = 1; u10i = 0; u11r = -q0; u11i = -q1;
                 steps = 1;
                 break;
             }
+            q0 = bk_dround(qf0);
+            q1 = bk_dround(qf1);
+            if (q0 == 0 && q1 == 0) break;
             nu10r = u00r - (q0 * u10r - q1 * u10i);
             nu10i = u00i - (q0 * u10i + q1 * (u10r - u10i));
             nu11r = u01r - (q0 * u11r - q1 * u11i);
             nu11i = u01i - (q0 * u11i + q1 * (u11r - u11i));
-            if (steps > 0) {
-                mu = bk_i64abs(nu10r);
-                if (bk_i64abs(nu10i) > mu) mu = bk_i64abs(nu10i);
-                if (bk_i64abs(nu11r) > mu) mu = bk_i64abs(nu11r);
-                if (bk_i64abs(nu11i) > mu) mu = bk_i64abs(nu11i);
-                if (mu >= ((int64_t)1 << 40)) break;
-            }
+            mu = bk_i64abs(nu10r);
+            if (bk_i64abs(nu10i) > mu) mu = bk_i64abs(nu10i);
+            if (bk_i64abs(nu11r) > mu) mu = bk_i64abs(nu11r);
+            if (bk_i64abs(nu11i) > mu) mu = bk_i64abs(nu11i);
+            if (steps > 0 && mu >= ((int64_t)1 << 48)) break;
+            cur_mu = mu;
             nfb0 = fa0 - ((double)q0 * fb0 - (double)q1 * fb1);
             nfb1 = fa1 - ((double)q0 * fb1 + (double)q1 * (fb0 - fb1));
             fa0 = fb0; fa1 = fb1;

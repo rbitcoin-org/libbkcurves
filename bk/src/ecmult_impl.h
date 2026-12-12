@@ -537,6 +537,72 @@ static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint
     memset(wnaf, 0, BK_WNAF4_LEN + 4);
     a[0] = a_in[0]; a[1] = a_in[1]; a[2] = a_in[2];
     b[0] = b_in[0]; b[1] = b_in[1]; b[2] = b_in[2];
+#if defined(SECP256K1_INT128_NATIVE)
+    /* Peel the first 1-2 digits in 3-word arithmetic until |a|, |b| < 2^126,
+     * then run the remaining ~124 bits branchlessly in two int128_t regs. */
+    while ((a[2] != (uint64_t)((int64_t)a[1] >> 63)) ||
+           (b[2] != (uint64_t)((int64_t)b[1] >> 63)) ||
+           (((int64_t)a[1] >> 62) != ((int64_t)a[1] >> 63)) ||
+           (((int64_t)b[1] >> 62) != ((int64_t)b[1] >> 63))) {
+        uint64_t low = a[0] | b[0];
+        if ((low & 1) == 0) {
+            if (low == 0) {
+                a[0] = a[1]; a[1] = a[2]; a[2] = (uint64_t)((int64_t)a[2] >> 63);
+                b[0] = b[1]; b[1] = b[2]; b[2] = (uint64_t)((int64_t)b[2] >> 63);
+                pos += 64;
+            } else {
+                int tz = secp256k1_ctz64_var(low);
+                int sh = 64 - tz;
+                a[0] = (a[0] >> tz) | (a[1] << sh);
+                a[1] = (a[1] >> tz) | (a[2] << sh);
+                a[2] = (uint64_t)((int64_t)a[2] >> tz);
+                b[0] = (b[0] >> tz) | (b[1] << sh);
+                b[1] = (b[1] >> tz) | (b[2] << sh);
+                b[2] = (uint64_t)((int64_t)b[2] >> tz);
+                pos += tz;
+            }
+        } else {
+            unsigned int idx = (unsigned int)(((a[0] & 7) << 3) | (b[0] & 7));
+            bk_si3_sub_i8(a, bk_eis_wnaf3_lut[idx].d0);
+            bk_si3_sub_i8(b, bk_eis_wnaf3_lut[idx].d1);
+            wnaf[pos] = bk_eis_wnaf3_lut[idx].code;
+            last = pos;
+            pos += 3;
+            a[0] = (a[0] >> 3) | (a[1] << 61);
+            a[1] = (a[1] >> 3) | (a[2] << 61);
+            a[2] = (uint64_t)((int64_t)a[2] >> 3);
+            b[0] = (b[0] >> 3) | (b[1] << 61);
+            b[1] = (b[1] >> 3) | (b[2] << 61);
+            b[2] = (uint64_t)((int64_t)b[2] >> 3);
+        }
+    }
+    {
+        int128_t A = (int128_t)((uint128_t)a[0] | ((uint128_t)a[1] << 64));
+        int128_t B = (int128_t)((uint128_t)b[0] | ((uint128_t)b[1] << 64));
+        while ((A | B) != 0) {
+            uint64_t low = (uint64_t)(A | B);
+            unsigned int idx;
+            if (EXPECT(low == 0, 0)) {
+                A >>= 64;
+                B >>= 64;
+                pos += 64;
+                continue;
+            }
+            {
+                int tz = secp256k1_ctz64_var(low);
+                A >>= tz;
+                B >>= tz;
+                pos += tz;
+            }
+            idx = (unsigned int)((((uint64_t)A & 7) << 3) | ((uint64_t)B & 7));
+            wnaf[pos] = bk_eis_wnaf3_lut[idx].code;
+            A = (A - bk_eis_wnaf3_lut[idx].d0) >> 3;
+            B = (B - bk_eis_wnaf3_lut[idx].d1) >> 3;
+            last = pos;
+            pos += 3;
+        }
+    }
+#else
     while ((a[0] | a[1] | a[2] | b[0] | b[1] | b[2]) != 0) {
         uint64_t low = a[0] | b[0];
         if ((low & 1) == 0) {
@@ -571,6 +637,7 @@ static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint
             b[2] = (uint64_t)((int64_t)b[2] >> 3);
         }
     }
+#endif
     return last + 1;
 }
 
@@ -709,7 +776,7 @@ static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1
 
 static void bk_scale_pair(secp256k1_ge *p1, secp256k1_ge *p2, const secp256k1_fe *s) {
     secp256k1_fe s2, s3;
-    secp256k1_fe_sqr(&s2, s);
+    bk_fe_sqr_low(&s2, s);
     secp256k1_fe_mul(&s3, &s2, s);
     secp256k1_fe_mul(&p1->x, &p1->x, &s2);
     secp256k1_fe_mul(&p1->y, &p1->y, &s3);
@@ -743,12 +810,65 @@ static int bk_wnaf_half_emit(
     bk_g_op *ops, int *cnt, uint8_t beta,
     const uint64_t d_in[BK_SC_HALF_WORDS], int sign)
 {
-    uint64_t d[BK_SC_HALF_WORDS + 1];
-    int pos = 0, max_bit = 0, k;
+    int pos = 0, max_bit = 0;
     const uint64_t mask = ((uint64_t)1 << WINDOW_G) - 1;
     const uint64_t half = (uint64_t)1 << (WINDOW_G - 1);
     const uint64_t mod = (uint64_t)1 << WINDOW_G;
+    const uint8_t sneg = (sign < 0) ? 1 : 0;
 
+#if defined(SECP256K1_INT128_NATIVE) && BK_SC_HALF_WORDS == 4
+    uint128_t lo = (uint128_t)d_in[0] | ((uint128_t)d_in[1] << 64);
+    uint128_t hi = (uint128_t)d_in[2] | ((uint128_t)d_in[3] << 64);
+    uint64_t top = 0;
+    while ((lo | hi | top) != 0) {
+        uint64_t w0 = (uint64_t)lo;
+        uint64_t digit, is_neg, mag;
+        int out_bit;
+        if (EXPECT(w0 == 0, 0)) {
+            lo = (lo >> 64) | (hi << 64);
+            hi = (hi >> 64) | ((uint128_t)top << 64);
+            top = 0;
+            pos += 64;
+            continue;
+        }
+        {
+            int tz = secp256k1_ctz64_var(w0);
+            if (tz != 0) {
+                lo = (lo >> tz) | (hi << (128 - tz));
+                hi = (hi >> tz) | ((uint128_t)top << (128 - tz));
+                top >>= tz;
+                pos += tz;
+            }
+        }
+        digit = (uint64_t)lo & mask;
+        is_neg = (digit >= half) ? 1 : 0;
+        mag = is_neg ? (mod - digit) : digit;
+        if (pos < BK_SC_SPLIT_G4) {
+            ops[*cnt].pt = &bk_pre_g[(mag - 1) >> 1];
+            out_bit = pos;
+        } else {
+            ops[*cnt].pt = &bk_pre_g_split[(mag - 1) >> 1];
+            out_bit = pos - BK_SC_SPLIT_G4;
+        }
+        ops[*cnt].bit = (uint16_t)out_bit;
+        ops[*cnt].neg = (uint8_t)(sneg ^ (uint8_t)is_neg);
+        ops[*cnt].beta = beta;
+        (*cnt)++;
+        if (out_bit + 1 > max_bit) max_bit = out_bit + 1;
+        /* (lo - digit) >> W == lo >> W, and (lo + mod - digit) >> W == (lo >> W) + 1. */
+        lo = (lo >> WINDOW_G) | (hi << (128 - WINDOW_G));
+        hi = (hi >> WINDOW_G) | ((uint128_t)top << (128 - WINDOW_G));
+        top = 0;
+        lo += is_neg;
+        if (EXPECT(lo < is_neg, 0)) {
+            hi++;
+            if (hi == 0) top = 1;
+        }
+        pos += WINDOW_G;
+    }
+#else
+    uint64_t d[BK_SC_HALF_WORDS + 1];
+    int k;
     for (k = 0; k < BK_SC_HALF_WORDS; k++) d[k] = d_in[k];
     d[BK_SC_HALF_WORDS] = 0;
 
@@ -772,23 +892,9 @@ static int bk_wnaf_half_emit(
             }
         } else {
             uint64_t digit = d[0] & mask;
-            uint8_t neg = (sign < 0) ? 1 : 0;
-            uint64_t mag;
+            uint64_t is_neg = (digit >= half) ? 1 : 0;
+            uint64_t mag = is_neg ? (mod - digit) : digit;
             int out_bit;
-            if (digit >= half) {
-                uint64_t cy;
-                mag = mod - digit;
-                neg ^= 1;
-                d[0] += mag;
-                cy = (d[0] < mag) ? 1 : 0;
-                for (k = 1; cy && k <= BK_SC_HALF_WORDS; k++) {
-                    d[k] += cy;
-                    cy = (d[k] == 0) ? 1 : 0;
-                }
-            } else {
-                mag = digit;
-                d[0] -= mag;
-            }
             if (pos < BK_SC_SPLIT_G4) {
                 ops[*cnt].pt = &bk_pre_g[(mag - 1) >> 1];
                 out_bit = pos;
@@ -797,7 +903,7 @@ static int bk_wnaf_half_emit(
                 out_bit = pos - BK_SC_SPLIT_G4;
             }
             ops[*cnt].bit = (uint16_t)out_bit;
-            ops[*cnt].neg = neg;
+            ops[*cnt].neg = (uint8_t)(sneg ^ (uint8_t)is_neg);
             ops[*cnt].beta = beta;
             (*cnt)++;
             if (out_bit + 1 > max_bit) max_bit = out_bit + 1;
@@ -805,9 +911,17 @@ static int bk_wnaf_half_emit(
                 d[k] = (d[k] >> WINDOW_G) | (d[k + 1] << (64 - WINDOW_G));
             }
             d[BK_SC_HALF_WORDS] >>= WINDOW_G;
+            if (is_neg) {
+                uint64_t cy = 1;
+                for (k = 0; cy && k <= BK_SC_HALF_WORDS; k++) {
+                    d[k] += cy;
+                    cy = (d[k] == 0) ? 1 : 0;
+                }
+            }
             pos += WINDOW_G;
         }
     }
+#endif
     return max_bit;
 }
 
@@ -843,7 +957,13 @@ static int bk_ecmult_verify_4d(
     if (b_g > bits) bits = b_g;
     b_g = bk_wnaf_half_emit(g_ops, &g_cnt, 1, mb, sb);
     if (b_g > bits) bits = b_g;
-    /* Sort the ~34 G ops descending by bit via insertion sort, then prefetch top entries. */
+    /* Reverse (turns ascending runs into mostly descending) then insertion-sort
+     * descending by bit, and prefetch top entries. */
+    for (i = 0, j = g_cnt - 1; i < j; i++, j--) {
+        bk_g_op tmp = g_ops[i];
+        g_ops[i] = g_ops[j];
+        g_ops[j] = tmp;
+    }
     for (i = 1; i < g_cnt; i++) {
         bk_g_op key = g_ops[i];
         j = i - 1;

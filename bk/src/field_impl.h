@@ -418,4 +418,29 @@ SECP256K1_INLINE static void secp256k1_fe_mul_3_half(secp256k1_fe *r) {
 #endif
 }
 
+/* Fast squaring for low-magnitude inputs (limbs <= 3*M, top <= 4*TOPM; covers
+ * all mag <= 1 inputs plus fe_mul_3_half of a mag <= 1 input). */
+SECP256K1_INLINE static void bk_fe_sqr_low(secp256k1_fe *r, const secp256k1_fe *a) {
+#ifdef BK_FE_HAS_SQR_LOW
+#ifdef VERIFY
+    {
+        int i;
+        SECP256K1_FE_VERIFY(a);
+        for (i = 0; i < BK_FE_N - 1; i++) {
+            VERIFY_CHECK(a->n[i] <= 3 * BK_FE_M);
+        }
+        VERIFY_CHECK(a->n[BK_FE_N - 1] <= 4 * BK_FE_TOPM);
+    }
+#endif
+    bk_fe_sqr_low_inner(r, a);
+#ifdef VERIFY
+    r->magnitude = 1;
+    r->normalized = 0;
+    SECP256K1_FE_VERIFY(r);
+#endif
+#else
+    secp256k1_fe_sqr(r, a);
+#endif
+}
+
 #endif /* SECP256K1_FIELD_IMPL_H */

@@ -245,6 +245,9 @@ static void mul_k3x3_9reg(secp256k1_fe *r, const secp256k1_fe *a, const secp256k
 static void sqr_body(secp256k1_fe *r, const secp256k1_fe *a) {
     bk_fe_sqr_body(r, a);
 }
+static void sqr_low_nod(secp256k1_fe *r, const secp256k1_fe *a) {
+''' + gen_curve.emit_sqr_low_9(LAY, K, C, FOLD) + r'''
+}
 static void sqr_2pass(secp256k1_fe *r, const secp256k1_fe *a) {
 ''' + gen_sqr_2pass(False) + r'''
 }
@@ -364,19 +367,34 @@ static void bench_sqrn(const char *name, void (*fn)(secp256k1_fe*, int)) {
     }
     printf("SQRN %-17s %6.2f ns/sqr  (sink=%d)\n", name, best, (int)(x.n[0] & 1));
 }
+static void bench_sqr_nocheck(const char *name, void (*fn)(secp256k1_fe*, const secp256k1_fe*)) {
+    secp256k1_fe x;
+    int rep, i, iters = 1500000;
+    double best = 1e30;
+    for (i = 0; i < TD_FE_COUNT; i++) {
+        secp256k1_fe a, r; unsigned char buf[BK_FE_BYTES];
+        secp256k1_fe_set_bytes_limit(&a, td_fe_a[i]);
+        fn(&r, &a); secp256k1_fe_normalize(&r); secp256k1_fe_get_bytes(buf, &r);
+        if (memcmp(buf, td_fe_sqr[i], BK_FE_BYTES) != 0) { printf("FAIL %s [%d]\n", name, i); exit(1); }
+    }
+    secp256k1_fe_set_bytes_limit(&x, td_fe_a[20]);
+    for (rep = 0; rep < 5; rep++) {
+        int64_t t0 = bench_now_ns();
+        for (i = 0; i < iters; i++) fn(&x, &x);
+        best = bench_min(best, (double)(bench_now_ns() - t0) / iters);
+    }
+    printf("SQR %-18s %6.2f ns  (sink=%d)\n", name, best, (int)(x.n[0] & 1));
+}
 int main(void) {
     bench_mul("k3_orig (64m)", mul_k3_orig);
     bench_mul("k3_9reg (64m)", mul_k3_9reg);
     bench_mul("k3x3 (46m)", mul_k3x3);
     bench_mul("k3x3_9reg (46m)", mul_k3x3_9reg);
     bench_sqr("body (55m)", sqr_body);
-    bench_sqr("2pass (55m)", sqr_2pass);
-    bench_sqr("2pass_d (55m)", sqr_2pass_d);
+    bench_sqr_nocheck("low_nod (55m,m<=2)", sqr_low_nod);
     bench_sqr("k3_9reg (46m)", sqr_k3_9reg);
     bench_sqrn("body (55m)", sqrn_body);
-    bench_sqrn("lowspill (55m)", sqrn_lowspill);
     bench_sqrn("lowspill_nod (55m)", sqrn_lowspill_nod);
-    bench_sqrn("2pass (55m)", sqrn_2pass);
     return 0;
 }
 '''
