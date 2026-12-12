@@ -7,14 +7,17 @@ set the sigop weights in the BIP drafts.
 
 ## What you need
 
-- A 64-bit machine: x86-64 or ARM64, on Linux, macOS or BSD.
-- A C compiler with `__int128`: gcc or clang. MSVC is not supported.
-- GNU `make` (`gmake` on the BSDs) and `git`. Python is not needed.
+- A C89 compiler: gcc, clang, or MSVC.
+  - On 64-bit gcc/clang, `libbkcurves` uses `__int128` (`7×55` / `9×57` limbs).
+  - On 64-bit MSVC (`x64`), it uses upstream's `SECP256K1_INT128_STRUCT` (`_umul128`).
+  - On 32-bit targets (or when forced with `-DUSE_FORCE_WIDEMUL_INT64`), it falls
+    back to the portable 32-bit path (`15×26` / `20×26` limbs and `modinv32`).
+- GNU `make` (`gmake` on the BSDs) and `git` on Unix-like systems. Python is not needed.
 
-It is tested with gcc 15 on x86-64 Linux, and by the `bk bench` GitHub
-Actions workflow on x86-64 Linux, ARM64 Linux and Apple Silicon macOS. If it
-does not build on your machine, the error output is a useful result too:
-send it.
+It is tested on Linux x86-64, Linux ARM64 (gcc and clang), Apple Silicon macOS,
+Linux 32-bit fallback (`INT64`), and Windows MSVC (x64 `INT128_STRUCT` and
+32-bit `INT64` fallback) by the `bk bench` GitHub Actions workflow. If it does
+not build on your machine, the error output is a useful result too: send it.
 
 ## Run it
 
@@ -66,9 +69,11 @@ bk511                       12.68      87.04       100.43     3.81      191
 - **weight**: 50 × ratio. It is the sigops budget the key would charge,
   against 50 for BIP 340.
 
-Both `bk383` (7×55 limbs) and `bk511` (9×57 limbs) are portable C. On x86-64,
-upstream libsecp256k1 is built with its own x86-64 assembly (`USE_ASM_X86_64`),
-as its configure script does by default.
+Both `bk383` (7×55 limbs) and `bk511` (9×57 limbs) are strictly portable C
+(no assembly). On x86-64, upstream libsecp256k1 is built with its own x86-64
+assembly (`USE_ASM_X86_64`), as its configure script does by default. Building
+with `CFLAGS="-O2 -DUSE_FORCE_WIDEMUL_INT64"` benchmarks the 32-bit fallback
+(15×26 / 20×26 limbs) against 32-bit libsecp256k1 (10×26 limbs).
 
 `fe_bench` times single field operations. It first runs the generic code at
 secp256k1's size, so you can see that the generic code matches upstream there.

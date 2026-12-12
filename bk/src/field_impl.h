@@ -549,9 +549,8 @@ SECP256K1_INLINE static void bk_fe_add_reduce_par(secp256k1_fe *r, const secp256
 #endif
 }
 
-SECP256K1_INLINE static void bk_fe_sub_m1_reduce_par(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m_fallback) {
+SECP256K1_INLINE static void bk_fe_sub_m1_reduce_par(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
 #ifdef BK_FE_HAS_TIGHT_OPS
-    (void)m_fallback;
 #ifdef VERIFY
     {
         int i;
@@ -572,7 +571,7 @@ SECP256K1_INLINE static void bk_fe_sub_m1_reduce_par(secp256k1_fe *r, const secp
     SECP256K1_FE_VERIFY(r);
 #endif
 #else
-    secp256k1_fe_sub_unchecked(r, a, b, m_fallback);
+    secp256k1_fe_sub(r, a, b, 1);
 #endif
 }
 

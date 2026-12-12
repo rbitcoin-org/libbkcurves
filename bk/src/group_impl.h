@@ -697,11 +697,15 @@ static BK_NOINLINE void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *
     bk_fe_mul_low(&u2, &z12, bx);
     bk_fe_mul_low(&s2, &z12, by);
     bk_fe_mul_low(&s2, &s2, &r->z);
-    bk_fe_sub_m1_reduce_par(&h, &u2, &r->x, SECP256K1_GEJ_X_MAGNITUDE_MAX);
+#ifdef BK_FE_HAS_TIGHT_OPS
+    bk_fe_sub_m1_tight(&h, &u2, &r->x);
+#else
+    secp256k1_fe_sub(&h, &u2, &r->x, SECP256K1_GEJ_X_MAGNITUDE_MAX);
+#endif
     if (neg_y) {
         bk_fe_add_reduce_par(&i, &r->y, &s2);
     } else {
-        bk_fe_sub_m1_reduce_par(&i, &r->y, &s2, 1);
+        bk_fe_sub_m1_reduce_par(&i, &r->y, &s2);
     }
     if (EXPECT(secp256k1_fe_normalizes_to_zero_var(&h), 0)) {
         if (secp256k1_fe_normalizes_to_zero_var(&i)) {
@@ -751,11 +755,15 @@ static BK_NOINLINE void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1
     bk_fe_mul_low(&u2, &z12, bx);
     bk_fe_mul_low(&s2, &z12, by);
     bk_fe_mul_low(&s2, &s2, &az);
-    bk_fe_sub_m1_reduce_par(&h, &u2, &r->x, SECP256K1_GEJ_X_MAGNITUDE_MAX);
+#ifdef BK_FE_HAS_TIGHT_OPS
+    bk_fe_sub_m1_tight(&h, &u2, &r->x);
+#else
+    secp256k1_fe_sub(&h, &u2, &r->x, SECP256K1_GEJ_X_MAGNITUDE_MAX);
+#endif
     if (neg_y) {
         bk_fe_add_reduce_par(&i, &r->y, &s2);
     } else {
-        bk_fe_sub_m1_reduce_par(&i, &r->y, &s2, 1);
+        bk_fe_sub_m1_reduce_par(&i, &r->y, &s2);
     }
     if (EXPECT(secp256k1_fe_normalizes_to_zero_var(&h), 0)) {
         if (secp256k1_fe_normalizes_to_zero_var(&i)) {
