@@ -937,80 +937,12 @@ static void bk_xmd(const secp256k1_hash_ctx *hash_ctx, unsigned char *out, size_
     secp256k1_memclear_explicit(in, sizeof(in));
 }
 
-/* ---- Temporary Schnorr verify bridge (replaced by schnorrsig module) ---- */
+#ifdef ENABLE_MODULE_EXTRAKEYS
+# include "modules/extrakeys/main_impl.h"
+#endif
 
-static void bk_challenge(const secp256k1_hash_ctx *hash_ctx, secp256k1_scalar *e,
-                         const unsigned char *r, const unsigned char *pk,
-                         const unsigned char *msg, size_t msglen) {
-    static const unsigned char dst[] = BK_NAME "/challenge";
-    const unsigned char *piece[3];
-    size_t len[3];
-    unsigned char buf[BK_L];
-    int over;
-    piece[0] = r;   len[0] = BK_L;
-    piece[1] = pk;  len[1] = BK_L;
-    piece[2] = msg; len[2] = msglen;
-    bk_xmd(hash_ctx, buf, BK_L, dst, sizeof(dst) - 1, piece, len, msglen ? 3 : 2);
-    buf[0] &= 0x7f;
-    secp256k1_scalar_set_bytes(e, buf, &over);
-}
-
-/* Cold fallback for e == 0 or rare oversized HGCD quotient: standard 2D ecmult. */
-static BK_NOINLINE int bk_schnorr_verify_2d(
-    const secp256k1_ge *rge, const secp256k1_ge *pk,
-    const secp256k1_scalar *e_in, const secp256k1_scalar *s)
-{
-    secp256k1_scalar e;
-    secp256k1_gej pkj, rj;
-    secp256k1_ge rcheck;
-    secp256k1_scalar_negate(&e, e_in);
-    secp256k1_gej_set_ge(&pkj, pk);
-    secp256k1_ecmult(&rj, &pkj, &e, s);
-    if (secp256k1_gej_is_infinity(&rj)) {
-        return 0;
-    }
-    secp256k1_ge_set_gej_var(&rcheck, &rj);
-    secp256k1_fe_normalize_var(&rcheck.y);
-    return (secp256k1_fe_is_odd(&rcheck.y) == secp256k1_fe_is_odd(&rge->y)) &&
-           secp256k1_fe_equal(&rge->x, &rcheck.x);
-}
-
-int BK_FN(schnorr_verify)(const unsigned char *sig, const unsigned char *msg, size_t msglen, const BK_PUBKEY *pubkey) {
-    const BK_CONTEXT *ctx = BK_FN(context_static);
-    secp256k1_scalar s, e, v, w;
-    secp256k1_ge pk, rge;
-    unsigned char pk_enc[BK_L];
-    uint64_t v1[3], v2[3], u1[3], u2[3];
-    int over;
-
-    ARG_CHECK(sig != NULL);
-    ARG_CHECK(msg != NULL || msglen == 0);
-    ARG_CHECK(pubkey != NULL);
-
-    secp256k1_scalar_set_bytes(&s, sig + BK_L, &over);
-    if (over) {
-        return 0;
-    }
-    if (!secp256k1_eckey_pubkey_parse(&rge, sig, BK_L)) {
-        return 0;
-    }
-    if (!secp256k1_pubkey_load(ctx, &pk, pubkey)) {
-        return 0;
-    }
-    secp256k1_eckey_pubkey_serialize_compressed(&pk, pk_enc);
-
-    bk_challenge(secp256k1_get_hash_context(ctx), &e, sig, pk_enc, msg, msglen);
-
-    /* Fast path: 4D Eisenstein-Antipa-GLV verification.
-     * R == s*G - e*P  <=>  v*R + u*P + (-v*s)*G == O  for v != 0 (mod n), u = v*e. */
-    if (!secp256k1_scalar_is_zero(&e) &&
-        bk_scalar_eisenstein_hgcd(v1, v2, u1, u2, &v, &e)) {
-        secp256k1_scalar_mul(&w, &v, &s);
-        secp256k1_scalar_negate(&w, &w);
-        return bk_ecmult_verify_4d(&rge, &pk, v1, v2, u1, u2, &w);
-    }
-
-    return bk_schnorr_verify_2d(&rge, &pk, &e, &s);
-}
+#ifdef ENABLE_MODULE_SCHNORRSIG
+# include "modules/schnorrsig/main_impl.h"
+#endif
 
 #endif /* BK_IMPL_H */

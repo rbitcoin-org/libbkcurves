@@ -20,6 +20,7 @@ static int failures = 0;
 #define CHECK_T(cond, what, i) do { if (!(cond)) { \
     fprintf(stderr, "FAIL: %s (case %d) at %s:%d\n", what, (int)(i), __FILE__, __LINE__); failures++; } } while (0)
 
+#ifdef ENABLE_MODULE_SCHNORRSIG
 static int verify_case(const unsigned char *pk, const unsigned char *sig, size_t siglen,
                        const unsigned char *msg, size_t msglen) {
     BK_PUBKEY p;
@@ -29,8 +30,9 @@ static int verify_case(const unsigned char *pk, const unsigned char *sig, size_t
     if (!BK_FN(ec_pubkey_parse)(BK_FN(context_static), &p, pk, BK_L)) {
         return 0;
     }
-    return BK_FN(schnorr_verify)(sig, msg, msglen, &p);
+    return BK_FN(schnorrsig_verify)(BK_FN(context_static), sig, msg, msglen, &p);
 }
+#endif
 
 static void test_xmd(void) {
     int i;
@@ -638,6 +640,7 @@ static void test_ecmult_const(void) {
     }
 }
 
+#ifdef ENABLE_MODULE_SCHNORRSIG
 static void test_verify(void) {
     int i;
     for (i = 0; i < TD_BIP_COUNT; i++) {
@@ -660,6 +663,7 @@ static void test_verify(void) {
         CHECK_T(!verify_case(td_bench[i].pk, sig, 2 * BK_L, m, 32), "altered r", i);
     }
 }
+#endif
 
 static void test_counting_cb(const char *str, void *data) {
     int *count = (int *)data;
@@ -1561,6 +1565,415 @@ static void test_ecdsa_api(void) {
     BK_FN(context_destroy)(ctx);
 }
 
+#ifdef ENABLE_MODULE_EXTRAKEYS
+static void test_extrakeys_api(void) {
+    BK_CONTEXT *ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+    BK_CONTEXT static_copy = *BK_FN(context_static);
+    int ecount = 0;
+    unsigned char sk[BK_L], sk_out[BK_L], sk_tw[BK_L], tweak[BK_L], zero[BK_L], order[BK_L];
+    BK_KEYPAIR kp, kp_zero;
+    BK_PUBKEY pk, pk_expected;
+    int i;
+
+    BK_FN(context_set_illegal_callback)(ctx, test_counting_cb, &ecount);
+    BK_FN(context_set_illegal_callback)(&static_copy, test_counting_cb, &ecount);
+
+    memset(zero, 0, sizeof(zero));
+    memset(&kp_zero, 0, sizeof(kp_zero));
+    {
+        secp256k1_scalar minus_one;
+        secp256k1_scalar_set_int(&minus_one, 1);
+        secp256k1_scalar_negate(&minus_one, &minus_one);
+        secp256k1_scalar_get_bytes(order, &minus_one);
+        for (i = BK_L - 1; i >= 0; i--) {
+            order[i]++;
+            if (order[i] != 0) break;
+        }
+    }
+    for (i = 0; i < BK_L; i++) {
+        sk[i] = (unsigned char)(i * 31 + 5);
+        tweak[i] = (unsigned char)(i * 13 + 7);
+    }
+    sk[0] &= 0x3f;
+    tweak[0] &= 0x3f;
+
+    /* Invalid secret keys fail and zero entire keypair. */
+    memset(&kp, 0xaa, sizeof(kp));
+    CHECK_T(BK_FN(keypair_create)(ctx, &kp, zero) == 0, "keypair_create zero fails", 0);
+    CHECK_T(memcmp(&kp, &kp_zero, sizeof(kp)) == 0, "keypair_create zero clears", 0);
+    memset(&kp, 0xaa, sizeof(kp));
+    CHECK_T(BK_FN(keypair_create)(ctx, &kp, order) == 0, "keypair_create n fails", 0);
+    CHECK_T(memcmp(&kp, &kp_zero, sizeof(kp)) == 0, "keypair_create n clears", 0);
+
+    /* Static context rejected via illegal_callback. */
+    ecount = 0;
+    CHECK_T(BK_FN(keypair_create)(&static_copy, &kp, sk) == 0 && ecount == 1, "keypair_create static illegal", 0);
+
+    /* Valid create + sec + pub. */
+    ecount = 0;
+    CHECK_T(BK_FN(keypair_create)(ctx, &kp, sk) == 1, "keypair_create valid", 0);
+    CHECK_T(BK_FN(keypair_sec)(ctx, sk_out, &kp) == 1, "keypair_sec", 0);
+    CHECK_T(memcmp(sk_out, sk, BK_L) == 0, "keypair_sec eq", 0);
+    CHECK_T(BK_FN(keypair_pub)(ctx, &pk, &kp) == 1, "keypair_pub", 0);
+    CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk_expected, sk) == 1, "ec_pubkey_create", 0);
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk, &pk_expected) == 0, "keypair_pub eq", 0);
+
+    /* keypair_tweak_add matches ec_seckey_tweak_add and ec_pubkey_tweak_add. */
+    memcpy(sk_tw, sk, BK_L);
+    CHECK_T(BK_FN(ec_seckey_tweak_add)(ctx, sk_tw, tweak) == 1, "ref seckey tweak", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_add)(ctx, &pk_expected, tweak) == 1, "ref pubkey tweak", 0);
+    CHECK_T(BK_FN(keypair_tweak_add)(ctx, &kp, tweak) == 1, "keypair_tweak_add", 0);
+    CHECK_T(BK_FN(keypair_sec)(ctx, sk_out, &kp) == 1 && memcmp(sk_out, sk_tw, BK_L) == 0, "tweaked kp sec eq", 0);
+    CHECK_T(BK_FN(keypair_pub)(ctx, &pk, &kp) == 1 && BK_FN(ec_pubkey_cmp)(ctx, &pk, &pk_expected) == 0, "tweaked kp pub eq", 0);
+
+    /* Tweak by zero is identity. */
+    CHECK_T(BK_FN(keypair_tweak_add)(ctx, &kp, zero) == 1, "keypair_tweak_add 0", 0);
+    CHECK_T(BK_FN(keypair_sec)(ctx, sk_out, &kp) == 1 && memcmp(sk_out, sk_tw, BK_L) == 0, "tweaked 0 sec eq", 0);
+
+    /* Tweak by -sk_tw fails and zeroes keypair. */
+    memcpy(tweak, sk_tw, BK_L);
+    CHECK_T(BK_FN(ec_seckey_negate)(ctx, tweak) == 1, "negate sk_tw", 0);
+    CHECK_T(BK_FN(keypair_tweak_add)(ctx, &kp, tweak) == 0, "keypair_tweak_add -sk fails", 0);
+    CHECK_T(memcmp(&kp, &kp_zero, sizeof(kp)) == 0, "keypair_tweak_add -sk clears", 0);
+
+    /* Tweak by n fails and zeroes keypair. */
+    CHECK_T(BK_FN(keypair_create)(ctx, &kp, sk) == 1, "keypair recreate", 0);
+    CHECK_T(BK_FN(keypair_tweak_add)(ctx, &kp, order) == 0, "keypair_tweak_add n fails", 0);
+    CHECK_T(memcmp(&kp, &kp_zero, sizeof(kp)) == 0, "keypair_tweak_add n clears", 0);
+
+    /* Tweak on zeroed keypair triggers illegal_callback. */
+    ecount = 0;
+    CHECK_T(BK_FN(keypair_tweak_add)(ctx, &kp_zero, zero) == 0 && ecount == 1, "tweak zero kp illegal", 0);
+    CHECK_T(BK_FN(keypair_create)(ctx, NULL, sk) == 0 && ecount == 2, "null kp_create kp", 0);
+    CHECK_T(BK_FN(keypair_create)(ctx, &kp, NULL) == 0 && ecount == 3, "null kp_create sk", 0);
+    CHECK_T(BK_FN(keypair_sec)(ctx, NULL, &kp) == 0 && ecount == 4, "null kp_sec out", 0);
+    CHECK_T(BK_FN(keypair_sec)(ctx, sk_out, NULL) == 0 && ecount == 5, "null kp_sec kp", 0);
+    CHECK_T(BK_FN(keypair_pub)(ctx, NULL, &kp) == 0 && ecount == 6, "null kp_pub out", 0);
+    CHECK_T(BK_FN(keypair_pub)(ctx, &pk, NULL) == 0 && ecount == 7, "null kp_pub kp", 0);
+    CHECK_T(BK_FN(keypair_tweak_add)(ctx, NULL, zero) == 0 && ecount == 8, "null kp_tweak kp", 0);
+    CHECK_T(BK_FN(keypair_tweak_add)(ctx, &kp, NULL) == 0 && ecount == 9, "null kp_tweak tw", 0);
+
+    BK_FN(context_destroy)(ctx);
+}
+#endif
+
+#ifdef ENABLE_MODULE_SCHNORRSIG
+static int test_schnorr_nonce_fail(
+    unsigned char *nonce, const unsigned char *msg, size_t msglen,
+    const unsigned char *key, const unsigned char *pk,
+    const unsigned char *algo, size_t algolen, void *data
+) {
+    (void)nonce; (void)msg; (void)msglen; (void)key; (void)pk; (void)algo; (void)algolen; (void)data;
+    return 0;
+}
+
+static int test_schnorr_nonce_zero(
+    unsigned char *nonce, const unsigned char *msg, size_t msglen,
+    const unsigned char *key, const unsigned char *pk,
+    const unsigned char *algo, size_t algolen, void *data
+) {
+    (void)msg; (void)msglen; (void)key; (void)pk; (void)algo; (void)algolen; (void)data;
+    memset(nonce, 0, BK_L);
+    return 1;
+}
+
+static int test_schnorr_nonce_fixed(
+    unsigned char *nonce, const unsigned char *msg, size_t msglen,
+    const unsigned char *key, const unsigned char *pk,
+    const unsigned char *algo, size_t algolen, void *data
+) {
+    const unsigned char *val = (const unsigned char *)data;
+    (void)msg; (void)msglen; (void)key; (void)pk; (void)algo; (void)algolen;
+    memcpy(nonce, val, BK_L);
+    return 1;
+}
+
+static int test_schnorr_nonce_overflow(
+    unsigned char *nonce, const unsigned char *msg, size_t msglen,
+    const unsigned char *key, const unsigned char *pk,
+    const unsigned char *algo, size_t algolen, void *data
+) {
+    (void)msg; (void)msglen; (void)key; (void)pk; (void)algo; (void)algolen; (void)data;
+    memset(nonce, 0xff, BK_L);
+    return 1;
+}
+
+/* Distinct function pointer forwarding to the public bk*_nonce_function_bkschnorr
+ * so sign_internal exercises the external noncefp path rather than its fast check. */
+static int test_schnorr_nonce_forward(
+    unsigned char *nonce, const unsigned char *msg, size_t msglen,
+    const unsigned char *key, const unsigned char *pk,
+    const unsigned char *algo, size_t algolen, void *data
+) {
+    return BK_FN(nonce_function_bkschnorr)(nonce, msg, msglen, key, pk, algo, algolen, data);
+}
+
+static void test_schnorrsig_api(void) {
+    BK_CONTEXT *ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+    BK_CONTEXT static_copy = *BK_FN(context_static);
+    int ecount = 0;
+    unsigned char sig[2 * BK_L], sig2[2 * BK_L], zero_sig[2 * BK_L];
+    unsigned char pk_ser[BK_L], fixed_k[BK_L], seed[32];
+    BK_KEYPAIR kp, kp_zero;
+    BK_PUBKEY pk, pk_zero;
+    BK_SCHNORRSIG_EXTRAPARAMS ep = { BK_SCHNORRSIG_EXTRAPARAMS_MAGIC_INIT, NULL, NULL };
+    int i;
+
+    BK_FN(context_set_illegal_callback)(ctx, test_counting_cb, &ecount);
+    BK_FN(context_set_illegal_callback)(&static_copy, test_counting_cb, &ecount);
+    memset(zero_sig, 0, sizeof(zero_sig));
+    memset(&kp_zero, 0, sizeof(kp_zero));
+    memset(&pk_zero, 0, sizeof(pk_zero));
+
+    /* Vector assumptions used by targeted checks below. */
+    {
+        unsigned char zero32[32] = { 0 };
+        CHECK_T(TD_SIGN_COUNT >= 2, "td_sign has >= 2 vectors", 0);
+        CHECK_T(memcmp(td_sign[0].aux, zero32, 32) == 0, "td_sign[0] has all-zero aux", 0);
+        CHECK_T(td_sign[1].msglen == 32, "td_sign[1] has 32-byte msg", 0);
+    }
+
+    /* Official bip-bk-schnorr signing vectors from bk/vectors/test-vectors.csv:
+     * byte-for-byte match for pubkey, sign32, sign_custom (including empty/1B/100B
+     * messages and NULL aux_rand == all-zero aux_rand). */
+    for (i = 0; i < TD_SIGN_COUNT; i++) {
+        const unsigned char *m = td_sign[i].msglen ? (td_sign_msgs + td_sign[i].msgoff) : NULL;
+        size_t pk_len = sizeof(pk_ser);
+        CHECK_T(BK_FN(keypair_create)(ctx, &kp, td_sign[i].sk) == 1, "bip sign kp_create", i);
+        CHECK_T(BK_FN(keypair_pub)(ctx, &pk, &kp) == 1, "bip sign kp_pub", i);
+        CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, pk_ser, &pk_len, &pk, BK_EC_COMPRESSED) == 1 && pk_len == BK_L, "bip sign pk ser", i);
+        CHECK_T(memcmp(pk_ser, td_sign[i].pk, BK_L) == 0, "bip sign pk exact", i);
+
+        ep.noncefp = NULL;
+        ep.ndata = (void *)td_sign[i].aux;
+        CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig, m, td_sign[i].msglen, &kp, &ep) == 1, "bip sign_custom", i);
+        CHECK_T(memcmp(sig, td_sign[i].sig, 2 * BK_L) == 0, "bip sign_custom exact", i);
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, m, td_sign[i].msglen, &pk) == 1, "bip sign verify", i);
+
+        if (td_sign[i].msglen == 32) {
+            CHECK_T(BK_FN(schnorrsig_sign32)(ctx, sig2, m, &kp, td_sign[i].aux) == 1, "bip sign32", i);
+            CHECK_T(memcmp(sig2, td_sign[i].sig, 2 * BK_L) == 0, "bip sign32 exact", i);
+        }
+        /* Vector 0 has all-zero aux_rand: NULL aux_rand / NULL extraparams must match identically. */
+        if (i == 0) {
+            CHECK_T(BK_FN(schnorrsig_sign32)(ctx, sig2, m, &kp, NULL) == 1, "bip sign32 NULL aux", i);
+            CHECK_T(memcmp(sig2, td_sign[i].sig, 2 * BK_L) == 0, "bip sign32 NULL aux exact", i);
+            CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig2, m, td_sign[i].msglen, &kp, NULL) == 1, "bip sign_custom NULL ep", i);
+            CHECK_T(memcmp(sig2, td_sign[i].sig, 2 * BK_L) == 0, "bip sign_custom NULL ep exact", i);
+        }
+    }
+
+    /* Sign with a tweaked keypair (covering odd/even y) and verify with tweaked pubkey. */
+    {
+        unsigned char tweak[BK_L];
+        unsigned char msg32[32];
+        for (i = 0; i < BK_L; i++) tweak[i] = (unsigned char)(i * 7 + 3);
+        tweak[0] &= 0x3f;
+        for (i = 0; i < 32; i++) msg32[i] = (unsigned char)(i + 9);
+        CHECK_T(BK_FN(keypair_create)(ctx, &kp, td_sign[1].sk) == 1, "tweak sign kp", 0);
+        CHECK_T(BK_FN(keypair_pub)(ctx, &pk, &kp) == 1, "tweak sign pk", 0);
+        CHECK_T(BK_FN(keypair_tweak_add)(ctx, &kp, tweak) == 1, "tweak sign kp_tweak", 0);
+        CHECK_T(BK_FN(ec_pubkey_tweak_add)(ctx, &pk, tweak) == 1, "tweak sign pk_tweak", 0);
+        CHECK_T(BK_FN(schnorrsig_sign32)(ctx, sig, msg32, &kp, NULL) == 1, "tweak sign32", 0);
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, msg32, 32, &pk) == 1, "tweak verify", 0);
+        /* Context randomization preserves deterministic signature. */
+        for (i = 0; i < 32; i++) seed[i] = (unsigned char)(i * 17 + 1);
+        CHECK_T(BK_FN(context_randomize)(ctx, seed) == 1, "schnorr randomize", 0);
+        CHECK_T(BK_FN(schnorrsig_sign32)(ctx, sig2, msg32, &kp, NULL) == 1, "schnorr sign post-rand", 0);
+        CHECK_T(memcmp(sig, sig2, 2 * BK_L) == 0, "schnorr sign deterministic post-rand", 0);
+    }
+
+    /* Custom noncefp: fail, zero nonce, exact-n nonce (0 mod n), overflowing 0xff..ff
+     * nonce (full multi-subtraction reduction), fixed nonce, and forwarding wrapper. */
+    CHECK_T(BK_FN(keypair_create)(ctx, &kp, td_sign[1].sk) == 1, "custom nonce kp", 0);
+    CHECK_T(BK_FN(keypair_pub)(ctx, &pk, &kp) == 1, "custom nonce pk", 0);
+    memset(sig, 0xaa, sizeof(sig));
+    ep.noncefp = test_schnorr_nonce_fail;
+    ep.ndata = NULL;
+    CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, 32, &kp, &ep) == 0, "noncefp fail", 0);
+    CHECK_T(memcmp(sig, zero_sig, sizeof(sig)) == 0, "noncefp fail clears sig", 0);
+
+    memset(sig, 0xaa, sizeof(sig));
+    ep.noncefp = test_schnorr_nonce_zero;
+    CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, 32, &kp, &ep) == 0, "noncefp zero", 0);
+    CHECK_T(memcmp(sig, zero_sig, sizeof(sig)) == 0, "noncefp zero clears sig", 0);
+
+    /* Exact n: reduces to 0 mod n -> sign must fail and zero sig. */
+    {
+        unsigned char order[BK_L];
+        secp256k1_scalar minus_one;
+        secp256k1_scalar_set_int(&minus_one, 1);
+        secp256k1_scalar_negate(&minus_one, &minus_one);
+        secp256k1_scalar_get_bytes(order, &minus_one);
+        for (i = BK_L - 1; i >= 0; i--) {
+            order[i]++;
+            if (order[i] != 0) break;
+        }
+        memset(sig, 0xaa, sizeof(sig));
+        ep.noncefp = test_schnorr_nonce_fixed;
+        ep.ndata = order;
+        CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, 32, &kp, &ep) == 0, "noncefp exact n fails", 0);
+        CHECK_T(memcmp(sig, zero_sig, sizeof(sig)) == 0, "noncefp exact n clears sig", 0);
+    }
+
+    /* Overflowing 0xff..ff nonce (8*L-bit input >= 2*n): reduces mod n to valid k != 0. */
+    ep.noncefp = test_schnorr_nonce_overflow;
+    ep.ndata = NULL;
+    CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, 32, &kp, &ep) == 1, "noncefp overflow ok", 0);
+    CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, 32, &pk) == 1, "noncefp overflow verify", 0);
+
+    /* Public bk*_nonce_function_bkschnorr forwarded via distinct pointer matches internal path. */
+    ep.noncefp = test_schnorr_nonce_forward;
+    ep.ndata = (void *)td_sign[1].aux;
+    CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, 32, &kp, &ep) == 1, "noncefp forward ok", 0);
+    CHECK_T(memcmp(sig, td_sign[1].sig, 2 * BK_L) == 0, "noncefp forward exact", 0);
+
+    memset(fixed_k, 0, sizeof(fixed_k));
+    fixed_k[BK_L - 1] = 19;
+    ep.noncefp = test_schnorr_nonce_fixed;
+    ep.ndata = fixed_k;
+    CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, 32, &kp, &ep) == 1, "noncefp fixed", 0);
+    CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, 32, &pk) == 1, "noncefp fixed verify", 0);
+
+    /* Verify rejects s == 0xff..ff (td_bip row 13 already covers s == n). */
+    memcpy(sig2, td_sign[1].sig, 2 * BK_L);
+    memset(sig2 + BK_L, 0xff, BK_L);
+    CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig2, td_sign_msgs + td_sign[1].msgoff, 32, &pk) == 0, "verify rejects s=0xff..ff", 0);
+
+    /* Direct nonce_function_bkschnorr argument & bit-flip checks. */
+    {
+        unsigned char nbase[BK_L], nout[BK_L];
+        unsigned char m[32], k[BK_L], p[BK_L], a[32], algo_buf[16];
+        static const unsigned char algo[] = BK_NAME "/nonce";
+        size_t alen = sizeof(algo) - 1;
+
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nout, NULL, 0, td_sign[0].sk, td_sign[0].pk, NULL, alen, NULL) == 0, "noncefn null algo", 0);
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nout, NULL, 0, td_sign[0].sk, td_sign[0].pk, algo, 0, NULL) == 0, "noncefn empty algo", 0);
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nout, NULL, 0, td_sign[0].sk, td_sign[0].pk, algo, 256, NULL) == 0, "noncefn algolen>255", 0);
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nout, NULL, 1, td_sign[0].sk, td_sign[0].pk, algo, alen, NULL) == 0, "noncefn null msg nonzero", 0);
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(NULL, NULL, 0, td_sign[0].sk, td_sign[0].pk, algo, alen, NULL) == 0, "noncefn null out", 0);
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nout, NULL, 0, td_sign[0].sk, td_sign[0].pk, algo, alen, NULL) == 1, "noncefn valid empty", 0);
+
+        memcpy(m, td_sign_msgs + td_sign[1].msgoff, 32);
+        memcpy(k, td_sign[1].sk, BK_L);
+        memcpy(p, td_sign[1].pk, BK_L);
+        memcpy(a, td_sign[1].aux, 32);
+        memcpy(algo_buf, algo, alen);
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nbase, m, 32, k, p, algo_buf, alen, a) == 1, "noncefn base", 0);
+
+        m[15] ^= 0x04;
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nout, m, 32, k, p, algo_buf, alen, a) == 1 && memcmp(nout, nbase, BK_L) != 0, "noncefn flip msg", 0);
+        m[15] ^= 0x04;
+
+        k[BK_L - 1] ^= 0x01;
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nout, m, 32, k, p, algo_buf, alen, a) == 1 && memcmp(nout, nbase, BK_L) != 0, "noncefn flip key", 0);
+        k[BK_L - 1] ^= 0x01;
+
+        p[0] ^= 0x80;
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nout, m, 32, k, p, algo_buf, alen, a) == 1 && memcmp(nout, nbase, BK_L) != 0, "noncefn flip pk", 0);
+        p[0] ^= 0x80;
+
+        algo_buf[alen - 1] ^= 0x01;
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nout, m, 32, k, p, algo_buf, alen, a) == 1 && memcmp(nout, nbase, BK_L) != 0, "noncefn flip algo", 0);
+        algo_buf[alen - 1] ^= 0x01;
+
+        a[0] ^= 0x01;
+        CHECK_T(BK_FN(nonce_function_bkschnorr)(nout, m, 32, k, p, algo_buf, alen, a) == 1 && memcmp(nout, nbase, BK_L) != 0, "noncefn flip aux", 0);
+    }
+
+    /* Deterministic pseudo-random loop: sign, verify, tamper R/s/msg/pk, and assert
+     * both even and odd y parities are exercised for both pubkey and R. */
+    {
+        int seen_pk_parity = 0, seen_r_parity = 0;
+        unsigned char rsk[BK_L], rmsg[32], raux[32], rpk_ser[BK_L];
+        BK_KEYPAIR rkp;
+        BK_PUBKEY rpk, rpk_bad;
+        for (i = 0; i < 16; i++) {
+            size_t j, rpk_len = sizeof(rpk_ser);
+            for (j = 0; j < BK_L; j++) rsk[j] = (unsigned char)((i + 1) * 43 + j * 19);
+            rsk[0] &= 0x3f;
+            for (j = 0; j < 32; j++) {
+                rmsg[j] = (unsigned char)((i + 3) * 29 + j * 7);
+                raux[j] = (unsigned char)((i + 5) * 17 + j * 13);
+            }
+            CHECK_T(BK_FN(keypair_create)(ctx, &rkp, rsk) == 1, "rand loop kp", i);
+            CHECK_T(BK_FN(keypair_pub)(ctx, &rpk, &rkp) == 1, "rand loop pk", i);
+            CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, rpk_ser, &rpk_len, &rpk, BK_EC_COMPRESSED) == 1, "rand loop ser", i);
+            seen_pk_parity |= (rpk_ser[0] & 0x80) ? 2 : 1;
+
+            CHECK_T(BK_FN(schnorrsig_sign32)(ctx, sig, rmsg, &rkp, raux) == 1, "rand loop sign", i);
+            seen_r_parity |= (sig[0] & 0x80) ? 2 : 1;
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, rmsg, 32, &rpk) == 1, "rand loop verify", i);
+
+            /* Tamper R parity bit -> must fail. */
+            memcpy(sig2, sig, 2 * BK_L);
+            sig2[0] ^= 0x80;
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig2, rmsg, 32, &rpk) == 0, "rand loop bad R parity", i);
+
+            /* Tamper s -> must fail. */
+            memcpy(sig2, sig, 2 * BK_L);
+            sig2[2 * BK_L - 1] ^= 1;
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig2, rmsg, 32, &rpk) == 0, "rand loop bad s", i);
+
+            /* Tamper msg -> must fail. */
+            rmsg[i % 32] ^= 1;
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, rmsg, 32, &rpk) == 0, "rand loop bad msg", i);
+            rmsg[i % 32] ^= 1;
+
+            /* Tamper pubkey (negate -> flipped y parity) -> must fail. */
+            rpk_bad = rpk;
+            CHECK_T(BK_FN(ec_pubkey_negate)(ctx, &rpk_bad) == 1, "rand loop neg pk", i);
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, rmsg, 32, &rpk_bad) == 0, "rand loop bad pk", i);
+        }
+        CHECK_T(seen_pk_parity == 3, "rand loop hit both pk y parities", seen_pk_parity);
+        CHECK_T(seen_r_parity == 3, "rand loop hit both R y parities", seen_r_parity);
+    }
+
+    /* Custom SHA256 compression callback is honored in both sign and verify. */
+    BK_FN(context_set_sha256_compression)(ctx, test_sha256_counting_compression);
+    test_sha256_count = 0;
+    CHECK_T(BK_FN(schnorrsig_sign32)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, &kp, td_sign[1].aux) == 1, "custom sha256 sign32", 0);
+    CHECK_T(test_sha256_count > 0 && memcmp(sig, td_sign[1].sig, 2 * BK_L) == 0, "custom sha256 sign32 used & exact", 0);
+    test_sha256_count = 0;
+    CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, 32, &pk) == 1, "custom sha256 verify", 0);
+    CHECK_T(test_sha256_count > 0, "custom sha256 verify used", 0);
+    BK_FN(context_set_sha256_compression)(ctx, NULL);
+
+    /* Direct check of bk_schnorr_verify_2d cold fallback (including e == 0 edge case). */
+    {
+        secp256k1_ge pk_ge, r_ge;
+        secp256k1_scalar zero_e, s_val;
+        secp256k1_pubkey_load(ctx, &pk_ge, &pk);
+        secp256k1_scalar_set_int(&zero_e, 0);
+        secp256k1_scalar_set_int(&s_val, 5);
+        secp256k1_ecmult_gen_ge(&ctx->ecmult_gen_ctx, &r_ge, &s_val);
+        secp256k1_fe_normalize_var(&r_ge.x);
+        secp256k1_fe_normalize_var(&r_ge.y);
+        CHECK_T(bk_schnorr_verify_2d(&r_ge, &pk_ge, &zero_e, &s_val) == 1, "verify_2d e==0 ok", 0);
+        secp256k1_ge_neg(&r_ge, &r_ge);
+        secp256k1_fe_normalize_var(&r_ge.y);
+        CHECK_T(bk_schnorr_verify_2d(&r_ge, &pk_ge, &zero_e, &s_val) == 0, "verify_2d e==0 neg y fails", 0);
+    }
+
+    /* Illegal-argument callback coverage for sign32, sign_custom, verify. */
+    ecount = 0;
+    CHECK_T(BK_FN(schnorrsig_sign32)(&static_copy, sig, td_sign_msgs, &kp, NULL) == 0 && ecount == 1, "sign32 static illegal", 0);
+    CHECK_T(BK_FN(schnorrsig_sign32)(ctx, NULL, td_sign_msgs, &kp, NULL) == 0 && ecount == 2, "sign32 null sig", 0);
+    CHECK_T(BK_FN(schnorrsig_sign32)(ctx, sig, NULL, &kp, NULL) == 0 && ecount == 3, "sign32 null msg32", 0);
+    CHECK_T(BK_FN(schnorrsig_sign32)(ctx, sig, td_sign_msgs, NULL, NULL) == 0 && ecount == 4, "sign32 null kp", 0);
+    CHECK_T(BK_FN(schnorrsig_sign32)(ctx, sig, td_sign_msgs, &kp_zero, NULL) == 0 && ecount == 5, "sign32 zero kp", 0);
+    CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig, NULL, 1, &kp, NULL) == 0 && ecount == 6, "sign_custom null msg len 1", 0);
+    ep.magic[0] ^= 1;
+    CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig, NULL, 0, &kp, &ep) == 0 && ecount == 7, "sign_custom bad magic", 0);
+    CHECK_T(BK_FN(schnorrsig_verify)(ctx, NULL, NULL, 0, &pk) == 0 && ecount == 8, "verify null sig", 0);
+    CHECK_T(BK_FN(schnorrsig_verify)(ctx, td_sign[0].sig, NULL, 1, &pk) == 0 && ecount == 9, "verify null msg len 1", 0);
+    CHECK_T(BK_FN(schnorrsig_verify)(ctx, td_sign[0].sig, NULL, 0, NULL) == 0 && ecount == 10, "verify null pk", 0);
+    CHECK_T(BK_FN(schnorrsig_verify)(ctx, td_sign[0].sig, NULL, 0, &pk_zero) == 0 && ecount == 11, "verify zero pk", 0);
+
+    BK_FN(context_destroy)(ctx);
+}
+#endif
+
 int main(void) {
     BK_FN(selftest)();
     test_xmd();
@@ -1574,7 +1987,13 @@ int main(void) {
     test_context_api();
     test_ec_keys_api();
     test_ecdsa_api();
+#ifdef ENABLE_MODULE_EXTRAKEYS
+    test_extrakeys_api();
+#endif
+#ifdef ENABLE_MODULE_SCHNORRSIG
+    test_schnorrsig_api();
     test_verify();
+#endif
     if (failures) {
         printf("%s: %d verify tests FAILED\n", BK_NAME, failures);
         return EXIT_FAILURE;

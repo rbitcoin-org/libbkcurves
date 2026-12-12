@@ -16,7 +16,8 @@ ECMULT_WINDOW_SIZE ?= 15
 B = build
 
 WARN = -std=c89 -pedantic -Wall -Wextra -Wno-long-long -Wno-unused-function
-DEFS = -DECMULT_WINDOW_SIZE=$(ECMULT_WINDOW_SIZE)
+BK_MODULES ?= -DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SCHNORRSIG
+DEFS = -DECMULT_WINDOW_SIZE=$(ECMULT_WINDOW_SIZE) $(BK_MODULES)
 BKINC = -Isrc -I../src
 SECPFLAGS = -DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SCHNORRSIG -I../include -I../src
 
@@ -29,7 +30,7 @@ SECPFLAGS += -DUSE_ASM_X86_64
 endif
 endif
 
-BK_DEPS = src/*.h src/curves/*.h src/testdata/*.h include/*.h
+BK_DEPS = src/*.h src/curves/*.h src/testdata/*.h src/modules/*/*.h include/*.h
 TESTS = $(B)/test_field_383 $(B)/test_field_511 $(B)/test_field_256 \
         $(B)/test_field_383_verify $(B)/test_field_511_verify $(B)/test_field_256_verify \
         $(B)/test_verify_383 $(B)/test_verify_511 \

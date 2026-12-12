@@ -686,17 +686,6 @@ BK383_API int bk383_tagged_sha256(
     size_t msglen
 ) BK383_ARG_NONNULL(1) BK383_ARG_NONNULL(2) BK383_ARG_NONNULL(3) BK383_ARG_NONNULL(5);
 
-/** Temporary bridge to verify a 96-byte bk383 Schnorr signature until the
- *  schnorrsig module (bk383_schnorrsig.h) is added. Uses bk383_context_static
- *  internally (so NULL or uninitialized pubkey aborts via the default illegal
- *  callback); msg may be NULL only if msglen is 0. */
-BK383_API BK383_WARN_UNUSED_RESULT int bk383_schnorr_verify(
-    const unsigned char *sig96,
-    const unsigned char *msg,
-    size_t msglen,
-    const bk383_pubkey *pubkey
-) BK383_ARG_NONNULL(1) BK383_ARG_NONNULL(4);
-
 #ifdef __cplusplus
 }
 #endif

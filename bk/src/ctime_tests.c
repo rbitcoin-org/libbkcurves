@@ -454,6 +454,141 @@ static void run_api_ctime_tests(void) {
     BK_FN(context_destroy)(ctx);
 }
 
+#ifdef ENABLE_MODULE_SCHNORRSIG
+static int ctime_schnorr_nonce_zero(
+    unsigned char *nonce, const unsigned char *msg, size_t msglen,
+    const unsigned char *key, const unsigned char *pk,
+    const unsigned char *algo, size_t algolen, void *data
+) {
+    (void)msg; (void)msglen; (void)key; (void)pk; (void)algo; (void)algolen; (void)data;
+    memset(nonce, 0, BK_L);
+    SECP256K1_CHECKMEM_UNDEFINE(nonce, BK_L);
+    return 1;
+}
+#endif
+
+static void run_extrakeys_schnorrsig_ctime_tests(void) {
+#ifdef ENABLE_MODULE_EXTRAKEYS
+    BK_CONTEXT *ctx;
+    unsigned char key_src[BK_L], key_work[BK_L], tweak[BK_L];
+    BK_KEYPAIR kp;
+    int i, ret;
+
+    ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT | BK_FLAGS_BIT_CONTEXT_DECLASSIFY);
+    CHECK(ctx != NULL);
+
+    for (i = 0; i < BK_L; i++) {
+        key_src[i] = (unsigned char)(i + 53);
+        tweak[i] = (unsigned char)(i + 29);
+    }
+    key_src[0] &= 0x3f;
+    tweak[0] &= 0x3f;
+
+    /* keypair_create: valid, zero, and overflow (>= n) secret keys */
+    memcpy(key_work, key_src, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+
+    memset(key_work, 0, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    memset(key_work, 0xff, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    /* keypair_tweak_add: keypair secret key is poisoned; tweak is public
+     * (matching upstream secp256k1_keypair_xonly_tweak_add). */
+    memcpy(key_work, key_src, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+    ret = BK_FN(keypair_tweak_add)(ctx, &kp, tweak);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+
+    /* keypair_tweak_add with overflow tweak (>= n) on poisoned keypair */
+    memcpy(key_work, key_src, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+    memset(tweak, 0xff, sizeof(tweak));
+    ret = BK_FN(keypair_tweak_add)(ctx, &kp, tweak);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+#ifdef ENABLE_MODULE_SCHNORRSIG
+    {
+        unsigned char sig[2 * BK_L], msg32[32], aux[32];
+        BK_SCHNORRSIG_EXTRAPARAMS ep = { BK_SCHNORRSIG_EXTRAPARAMS_MAGIC_INIT, NULL, NULL };
+
+        for (i = 0; i < 32; i++) {
+            msg32[i] = (unsigned char)(i + 19);
+            aux[i] = (unsigned char)(i + 71);
+        }
+
+        /* schnorrsig_sign32 with poisoned keypair and poisoned aux_rand */
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        CHECK(ret == 1);
+        SECP256K1_CHECKMEM_UNDEFINE(aux, sizeof(aux));
+        ret = BK_FN(schnorrsig_sign32)(ctx, sig, msg32, &kp, aux);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(sig, sizeof(sig));
+        SECP256K1_CHECKMEM_DEFINE(aux, sizeof(aux));
+        CHECK(ret == 1);
+
+        /* schnorrsig_sign32 with NULL aux_rand */
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        CHECK(ret == 1);
+        ret = BK_FN(schnorrsig_sign32)(ctx, sig, msg32, &kp, NULL);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(sig, sizeof(sig));
+        CHECK(ret == 1);
+
+        /* schnorrsig_sign_custom with empty msg (NULL, 0) */
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        CHECK(ret == 1);
+        ret = BK_FN(schnorrsig_sign_custom)(ctx, sig, NULL, 0, &kp, NULL);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(sig, sizeof(sig));
+        CHECK(ret == 1);
+
+        /* schnorrsig_sign_custom with poisoned zero-nonce failure path */
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        CHECK(ret == 1);
+        ep.noncefp = ctime_schnorr_nonce_zero;
+        ep.ndata = NULL;
+        ret = BK_FN(schnorrsig_sign_custom)(ctx, sig, msg32, 32, &kp, &ep);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(sig, sizeof(sig));
+        CHECK(ret == 0);
+    }
+#endif
+
+    BK_FN(context_destroy)(ctx);
+#endif
+}
+
 int main(void) {
     if (!SECP256K1_CHECKMEM_RUNNING()) {
         fprintf(stderr, "This test can only usefully be run inside valgrind because it was not compiled under msan.\n");
@@ -465,6 +600,7 @@ int main(void) {
     run_field_scalar_ctime_tests();
     run_ecmult_ctime_tests();
     run_api_ctime_tests();
+    run_extrakeys_schnorrsig_ctime_tests();
     printf("bk%d: ctime tests passed\n", BK_CURVE);
     return EXIT_SUCCESS;
 }

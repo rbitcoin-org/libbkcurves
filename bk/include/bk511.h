@@ -687,17 +687,6 @@ BK511_API int bk511_tagged_sha256(
     size_t msglen
 ) BK511_ARG_NONNULL(1) BK511_ARG_NONNULL(2) BK511_ARG_NONNULL(3) BK511_ARG_NONNULL(5);
 
-/** Temporary bridge to verify a 128-byte bk511 Schnorr signature until the
- *  schnorrsig module (bk511_schnorrsig.h) is added. Uses bk511_context_static
- *  internally (so NULL or uninitialized pubkey aborts via the default illegal
- *  callback); msg may be NULL only if msglen is 0. */
-BK511_API BK511_WARN_UNUSED_RESULT int bk511_schnorr_verify(
-    const unsigned char *sig128,
-    const unsigned char *msg,
-    size_t msglen,
-    const bk511_pubkey *pubkey
-) BK511_ARG_NONNULL(1) BK511_ARG_NONNULL(4);
-
 #ifdef __cplusplus
 }
 #endif
