@@ -40,7 +40,11 @@ typedef struct {
 #define SECP256K1_GE_Y_MAGNITUDE_MAX  3
 #define SECP256K1_GEJ_X_MAGNITUDE_MAX 6 /* 4 upstream; the variable-time additions here leave X3 at 6 */
 #define SECP256K1_GEJ_Y_MAGNITUDE_MAX 4
+#if BK_CURVE == 511
+#define SECP256K1_GEJ_Z_MAGNITUDE_MAX 3 /* 7M+4S bk_gej_add_xy_var leaves Z3 at 3 */
+#else
 #define SECP256K1_GEJ_Z_MAGNITUDE_MAX 1
+#endif
 
 /** Set a group element equal to the point with given X and Y coordinates */
 static void secp256k1_ge_set_xy(secp256k1_ge *r, const secp256k1_fe *x, const secp256k1_fe *y);
