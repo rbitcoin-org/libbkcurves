@@ -441,6 +441,87 @@ def emit_mul_kara3x3_9(lay, K, c, fold):
     return "\n".join(o)
 
 
+def emit_mul_kara3x3_9reg(lay, K, c, fold):
+    """Low-register-pressure 2-level 3x3 Karatsuba (36 + 10 = 46 muls) for N=9
+    (bk511): accumulates directly into p3..p13 using exact mod-2^128 uint128_t
+    arithmetic (no m0/m1/m2 arrays, killing p11..p16 before creating p3..p4)."""
+    N, R = lay["N"], lay["R"]
+    assert N == 9
+    TOP = K - R * (N - 1)
+    SHIFT = R * N - K
+    M = 2**R - 1
+    TOPM = 2**TOP - 1
+    lim = [2 * MUL_MAG * M] * (N - 1) + [2 * MUL_MAG * TOPM]
+    assert 4 * lim[0] < 2**64
+    assert (4 * lim[0]) ** 2 < 2**128
+    p8_max = sum(lim[i] * lim[8 - i] for i in range(9))
+    h8_max = (lim[8] * lim[8] + (9 * lim[0] * lim[0]) // (2**R - 1)) >> R
+    assert h8_max < 2**64
+    q8_max = p8_max + h8_max * fold + (p8_max >> R)
+    assert q8_max < 2**128
+    u1_max = (q8_max >> R) >> R
+    c0_carry = (((M << SHIFT) | (2**SHIFT - 1)) * c + M) >> R
+    assert M + c0_carry + u1_max * fold < 2 * (2**R)
+
+    o = []
+    w = o.append
+
+    def bk3(a0, a1, a2, b0, b1, b2):
+        w("    sa0 = %s; sa1 = %s; sa2 = %s; sb0 = %s; sb1 = %s; sb2 = %s;" % (a0, a1, a2, b0, b1, b2))
+        w("    d0 = (uint128_t)sa0 * sb0; d1 = (uint128_t)sa1 * sb1; d2 = (uint128_t)sa2 * sb2;")
+        return [
+            "d0",
+            "(uint128_t)(sa0 + sa1) * (sb0 + sb1) - d0 - d1",
+            "(uint128_t)(sa0 + sa2) * (sb0 + sb2) - d0 - d2 + d1",
+            "(uint128_t)(sa1 + sa2) * (sb1 + sb2) - d1 - d2",
+            "d2",
+        ]
+
+    w("    const uint64_t *an = a->n, *bn = b->n;")
+    w("    uint64_t sa0, sa1, sa2, sb0, sb1, sb2;")
+    w("    uint128_t p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16, d0, d1, d2, c, v;")
+    w("    uint64_t h0, h1, h2, h3, h4, h5, h6, h7, h8;")
+    w("    uint64_t t0, t1, t2, t3, t4, t5, t6, t7, t8, tx, u0, u1;")
+    e = bk3("an[6]", "an[7]", "an[8]", "bn[6]", "bn[7]", "bn[8]")
+    w("    v = %s; p12 = v; p6 = (uint128_t)0 - v; p9 = (uint128_t)0 - v;" % e[0])
+    w("    v = %s; p13 = v; p7 = (uint128_t)0 - v; p10 = (uint128_t)0 - v;" % e[1])
+    w("    v = %s; p14 = v; p8 = (uint128_t)0 - v; p11 = (uint128_t)0 - v;" % e[2])
+    w("    v = %s; p15 = v; p9 -= v; p12 -= v;" % e[3])
+    w("    v = %s; p16 = v; p10 -= v; p13 -= v;" % e[4])
+    e = bk3("an[3]+an[6]", "an[4]+an[7]", "an[5]+an[8]", "bn[3]+bn[6]", "bn[4]+bn[7]", "bn[5]+bn[8]")
+    w("    p9 += %s; p10 += %s; p11 += %s; p12 += %s; p13 += %s;" % tuple(e))
+    e = bk3("an[3]", "an[4]", "an[5]", "bn[3]", "bn[4]", "bn[5]")
+    w("    v = %s; p5 = (uint128_t)0 - v; p8 += v; c = p11 - v; h2 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[2], M, R))
+    w("    v = %s; p6 -= v; p9 += v; c += p12 - v; h3 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[3], M, R))
+    w("    v = %s; p7 -= v; p10 += v; c += p13 - v; h4 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[4], M, R))
+    w("    c += p14; h5 = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    c += p15; h6 = (uint64_t)c & 0x%xULL; c >>= %d;" % (M, R))
+    w("    c += p16; h7 = (uint64_t)c & 0x%xULL; h8 = (uint64_t)(c >> %d);" % (M, R))
+    w("    v = %s; p3 = (uint128_t)0 - v; p6 += v; p9 -= v;" % e[0])
+    w("    v = %s; p4 = (uint128_t)0 - v; p7 += v; p10 -= v;" % e[1])
+    e = bk3("an[0]+an[6]", "an[1]+an[7]", "an[2]+an[8]", "bn[0]+bn[6]", "bn[1]+bn[7]", "bn[2]+bn[8]")
+    w("    p6 += %s; p7 += %s; p8 += %s; p9 += %s; p10 += %s;" % tuple(e))
+    e = bk3("an[0]", "an[1]", "an[2]", "bn[0]", "bn[1]", "bn[2]")
+    w("    v = %s; p3 += v; p6 -= v; c = p9 - v; h0 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[3], M, R))
+    w("    v = %s; p4 += v; p7 -= v; c += p10 - v; h1 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[4], M, R))
+    w("    c += h2; h2 = (uint64_t)c & 0x%xULL; c >>= %d; h3 += (uint64_t)c;" % (M, R))
+    w("    v = %s; p3 -= v; p6 -= v; c = v + (uint128_t)h0 * 0x%xULL; t0 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[0], fold, M, R))
+    w("    v = %s; p4 -= v; p7 -= v; c += v + (uint128_t)h1 * 0x%xULL; t1 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[1], fold, M, R))
+    w("    v = %s; p5 -= v; p8 -= v; c += v + (uint128_t)h2 * 0x%xULL; t2 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[2], fold, M, R))
+    e = bk3("an[0]+an[3]", "an[1]+an[4]", "an[2]+an[5]", "bn[0]+bn[3]", "bn[1]+bn[4]", "bn[2]+bn[5]")
+    w("    c += p3 + (%s) + (uint128_t)h3 * 0x%xULL; t3 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[0], fold, M, R))
+    w("    c += p4 + (%s) + (uint128_t)h4 * 0x%xULL; t4 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[1], fold, M, R))
+    w("    c += p5 + (%s) + (uint128_t)h5 * 0x%xULL; t5 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[2], fold, M, R))
+    w("    c += p6 + (%s) + (uint128_t)h6 * 0x%xULL; t6 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[3], fold, M, R))
+    w("    c += p7 + (%s) + (uint128_t)h7 * 0x%xULL; t7 = (uint64_t)c & 0x%xULL; c >>= %d;" % (e[4], fold, M, R))
+    w("    c += p8 + (uint128_t)h8 * 0x%xULL; t8 = (uint64_t)c & 0x%xULL; c >>= %d;" % (fold, M, R))
+    w("    tx = t8 >> %d; t8 &= 0x%xULL; u0 = (uint64_t)c & 0x%xULL; u1 = (uint64_t)(c >> %d);" % (TOP, TOPM, M, R))
+    w("    c = (uint128_t)t0 + (uint128_t)((u0 << %d) | tx) * 0x%xULL; r->n[0] = (uint64_t)c & 0x%xULL; c >>= %d;" % (SHIFT, c, M, R))
+    w("    c += t1 + u1 * 0x%xULL; r->n[1] = (uint64_t)c & 0x%xULL; c >>= %d; r->n[2] = t2 + (uint64_t)c;" % (fold, M, R))
+    w("    r->n[3] = t3; r->n[4] = t4; r->n[5] = t5; r->n[6] = t6; r->n[7] = t7; r->n[8] = t8;")
+    return "\n".join(o)
+
+
 def emit_mul_kara3_9reg(lay, K, c, fold):
     """Low-register-pressure 3-way Karatsuba (54 + 10 = 64 muls) for N=9
     (bk511): accumulates directly into p3..p13 using exact mod-2^128 uint128_t
@@ -881,9 +962,11 @@ def emit_field_mul_header(name, lay, lay32, p):
         mul_body = "\n".join([
             "#if defined(SECP256K1_INT128_NATIVE)",
             "#if defined(__APPLE__) && defined(__aarch64__)",
-            emit_mul_kara3_9(lay, K, c, fold, pipelined=False),
-            "#else",
+            emit_mul_kara3x3_9reg(lay, K, c, fold),
+            "#elif defined(__aarch64__)",
             emit_mul_kara3_9reg(lay, K, c, fold),
+            "#else",
+            emit_mul_kara3_9(lay, K, c, fold, pipelined=False),
             "#endif",
             "#else",
             emit_mulsqr(lay, K, c, fold, False),
