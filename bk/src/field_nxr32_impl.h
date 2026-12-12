@@ -633,40 +633,40 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
         bk_fe_mul_low(&x, &x, &x5);               /* x485 */
     } else {
         int j = 1, b, top;
+        bk_fe_sqr_low(&a2, &odd[0]);             /* a^2 */
+        bk_fe_mul_low(&odd[1], &a2, &odd[0]);    /* a^3 */
+        bk_fe_mul_low(&odd[2], &odd[1], &a2);    /* a^5 */
+        bk_fe_mul_low(&odd[3], &odd[2], &a2);    /* a^7 */
         x = odd[0];
         for (top = 0; (ones >> (top + 1)) != 0; top++) {}
-        for (b = top - 1; b >= 0; b--) {
-            t = x;
-            if (j == 1) {
-                bk_fe_sqr_low(&t, &t);
-                a2 = t;
+        if (top > 0) {
+            if ((ones >> (top - 1)) & 1) {
+                x = odd[3];
+                j = 3;
             } else {
-                bk_fe_sqr_n_inner(&t, j);
-#ifdef VERIFY
-                t.magnitude = 1;
-                t.normalized = 0;
-#endif
+                x = odd[1];
+                j = 2;
             }
+        }
+        for (b = top - 2; b >= 0; b--) {
+            /* x = a^(2^j - 1) -> a^(2^(2j) - 1) */
+            t = x;
+            bk_fe_sqr_n_inner(&t, j);
+#ifdef VERIFY
+            t.magnitude = 1;
+            t.normalized = 0;
+#endif
             bk_fe_mul_low(&x, &x, &t);
             j *= 2;
-            if (j == 2) odd[1] = x;
             if ((ones >> b) & 1) {
                 bk_fe_sqr_low(&x, &x);
                 bk_fe_mul_low(&x, &x, &odd[0]);
                 j += 1;
-                if (j == 3) odd[3] = x;
             }
         }
         VERIFY_CHECK(j == ones);
-        if (ones < 2) {
-            bk_fe_sqr_low(&a2, &odd[0]);
-            bk_fe_mul_low(&odd[1], &a2, &odd[0]);
-        }
-        bk_fe_mul_low(&odd[2], &odd[1], &a2);
-        if (ones < 3 || ((ones >> (top - 1)) & 1) == 0) {
-            bk_fe_mul_low(&odd[3], &odd[2], &a2);
-        }
     }
+    /* Sliding 3-bit window for low. */
     i = lowbits - 1;
     while (i >= 0) {
         if (!((low >> i) & 1)) {
