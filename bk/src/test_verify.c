@@ -2263,6 +2263,707 @@ static void test_recovery_api(void) {
 }
 #endif
 
+#ifdef ENABLE_MODULE_MUSIG
+static void test_musig_api(void) {
+    BK_CONTEXT *ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+    BK_CONTEXT static_copy = *BK_FN(context_static);
+    int ecount = 0;
+    unsigned char sk[5][BK_L];
+    unsigned char zero[sizeof(BK_MUSIG_KEYAGG_CACHE)];
+    unsigned char maxbuf[2 * BK_L];
+    unsigned char order[BK_L];
+    unsigned char msg[32], msg2[32], extra[32];
+    unsigned char secrand[5][32];
+    BK_KEYPAIR kp[5], kp_invalid;
+    BK_PUBKEY pk[5], pk_invalid, agg_pk, agg_pk2, pk_get;
+    const BK_PUBKEY *pk_ptrs[5];
+    BK_MUSIG_KEYAGG_CACHE cache, cache2, cache_invalid;
+    BK_MUSIG_SECNONCE secnonce[5], secnonce_tmp, secnonce_invalid;
+    BK_MUSIG_PUBNONCE pubnonce[5], pubnonce_invalid;
+    const BK_MUSIG_PUBNONCE *pubnonce_ptrs[5];
+    BK_MUSIG_AGGNONCE aggnonce, aggnonce_invalid;
+    BK_MUSIG_SESSION session, session_invalid;
+    BK_MUSIG_PARTIAL_SIG psig[5], psig_invalid;
+    const BK_MUSIG_PARTIAL_SIG *psig_ptrs[5];
+    unsigned char sig[2 * BK_L];
+    unsigned char pubnonce_ser[2 * BK_L], aggnonce_ser[2 * BK_L], psig_ser[BK_L];
+    int i, j;
+
+    BK_FN(context_set_illegal_callback)(ctx, test_counting_cb, &ecount);
+    BK_FN(context_set_illegal_callback)(&static_copy, test_counting_cb, &ecount);
+
+    memset(zero, 0, sizeof(zero));
+    memset(maxbuf, 0xff, sizeof(maxbuf));
+    memset(&kp_invalid, 0, sizeof(kp_invalid));
+    memset(&pk_invalid, 0, sizeof(pk_invalid));
+    memset(&cache_invalid, 0, sizeof(cache_invalid));
+    memset(&secnonce_invalid, 0, sizeof(secnonce_invalid));
+    memset(&pubnonce_invalid, 0, sizeof(pubnonce_invalid));
+    memset(&aggnonce_invalid, 0, sizeof(aggnonce_invalid));
+    memset(&session_invalid, 0, sizeof(session_invalid));
+    memset(&psig_invalid, 0, sizeof(psig_invalid));
+
+    {
+        secp256k1_scalar minus_one;
+        secp256k1_scalar_set_int(&minus_one, 1);
+        secp256k1_scalar_negate(&minus_one, &minus_one);
+        secp256k1_scalar_get_bytes(order, &minus_one);
+        for (i = BK_L - 1; i >= 0; i--) {
+            order[i]++;
+            if (order[i] != 0) break;
+        }
+    }
+
+    for (i = 0; i < 32; i++) {
+        msg[i] = (unsigned char)(i * 11 + 3);
+        msg2[i] = (unsigned char)(i * 17 + 9);
+        extra[i] = (unsigned char)(i * 23 + 5);
+    }
+    for (i = 0; i < 5; i++) {
+        for (j = 0; j < BK_L; j++) {
+            sk[i][j] = (unsigned char)((i + 1) * 37 + j * 13 + 7);
+        }
+        sk[i][0] &= 0x3f;
+        for (j = 0; j < 32; j++) {
+            secrand[i][j] = (unsigned char)((i + 1) * 41 + j * 7 + 1);
+        }
+        CHECK_T(BK_FN(keypair_create)(ctx, &kp[i], sk[i]) == 1, "musig kp create", i);
+        CHECK_T(BK_FN(keypair_pub)(ctx, &pk[i], &kp[i]) == 1, "musig kp pub", i);
+        pk_ptrs[i] = &pk[i];
+        pubnonce_ptrs[i] = &pubnonce[i];
+        psig_ptrs[i] = &psig[i];
+    }
+
+    /* 1. Multi-signer sessions for 1, 2, 3, and 5 signers (mix of nonce_gen
+     *    and nonce_gen_counter, NULL vs non-NULL optional arguments). */
+    {
+        static const int counts[4] = { 1, 2, 3, 5 };
+        int c;
+        for (c = 0; c < 4; c++) {
+            int n = counts[c];
+            CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache, pk_ptrs, (size_t)n) == 1, "musig agg", n);
+            CHECK_T(BK_FN(musig_pubkey_get)(ctx, &pk_get, &cache) == 1, "musig pk get", n);
+            CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &agg_pk, &pk_get) == 0, "musig pk get eq", n);
+
+            for (i = 0; i < n; i++) {
+                unsigned char sr[32];
+                memcpy(sr, secrand[i], 32);
+                sr[0] ^= (unsigned char)n;
+                if ((i & 1) == 0) {
+                    CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce[i], &pubnonce[i], sr,
+                            (i == 0) ? sk[i] : NULL, &pk[i],
+                            (c & 1) ? msg : NULL, (c & 1) ? &cache : NULL,
+                            (c & 1) ? extra : NULL) == 1, "musig nonce_gen", i);
+                    CHECK_T(memcmp(sr, zero, 32) == 0, "musig nonce_gen zeroes sr", i);
+                } else {
+                    CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce[i], &pubnonce[i],
+                            (uint64_t)(100 * n + i), &kp[i],
+                            (c & 1) ? msg : NULL, (c & 1) ? &cache : NULL,
+                            (c & 1) ? extra : NULL) == 1, "musig nonce_gen_counter", i);
+                }
+            }
+            CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptrs, (size_t)n) == 1, "musig nonce_agg", n);
+            CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, &cache) == 1, "musig nonce_process", n);
+
+            for (i = 0; i < n; i++) {
+                CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[i], &secnonce[i], &kp[i], &cache, &session) == 1, "musig partial_sign", i);
+                CHECK_T(memcmp(&secnonce[i], zero, sizeof(secnonce[i])) == 0, "musig secnonce zeroed", i);
+                CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[i], &pubnonce[i], &pk[i], &cache, &session) == 1, "musig psig verify", i);
+            }
+            if (n >= 2) {
+                CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[1], &pubnonce[0], &pk[0], &cache, &session) == 0, "musig wrong psig fails", n);
+                CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[0], &cache, &session) == 0, "musig wrong pubnonce fails", n);
+                CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[0], &pk[1], &cache, &session) == 0, "musig wrong pk fails", n);
+            }
+            CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, psig_ptrs, (size_t)n) == 1, "musig psig agg", n);
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, msg, 32, &agg_pk) == 1, "musig final schnorr verify", n);
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, msg2, 32, &agg_pk) == 0, "musig wrong msg fails", n);
+        }
+    }
+
+    /* 2. Order sensitivity, ec_pubkey_sort invariance, and duplicate keys
+     *    (including all-identical keys where second_pk is infinity). */
+    {
+        const BK_PUBKEY *ord1[3], *ord2[3], *dup_all[3], *dup_mix[4];
+        BK_PUBKEY agg1, agg2;
+        ord1[0] = &pk[0]; ord1[1] = &pk[1]; ord1[2] = &pk[2];
+        ord2[0] = &pk[2]; ord2[1] = &pk[0]; ord2[2] = &pk[1];
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg1, NULL, ord1, 3) == 1, "musig ord1", 0);
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg2, NULL, ord2, 3) == 1, "musig ord2", 0);
+        CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &agg1, &agg2) != 0, "musig order matters", 0);
+        CHECK_T(BK_FN(ec_pubkey_sort)(ctx, ord1, 3) == 1, "musig sort1", 0);
+        CHECK_T(BK_FN(ec_pubkey_sort)(ctx, ord2, 3) == 1, "musig sort2", 0);
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg1, NULL, ord1, 3) == 1, "musig sorted1", 0);
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg2, NULL, ord2, 3) == 1, "musig sorted2", 0);
+        CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &agg1, &agg2) == 0, "musig sorted equal", 0);
+
+        /* All identical keys: second_pk is infinity; signing with 3 identical signers works. */
+        dup_all[0] = &pk[0]; dup_all[1] = &pk[0]; dup_all[2] = &pk[0];
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache, dup_all, 3) == 1, "musig dup_all agg", 0);
+        for (i = 0; i < 3; i++) {
+            CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce[i], &pubnonce[i], (uint64_t)(500 + i), &kp[0], msg, &cache, NULL) == 1, "musig dup_all ng", i);
+        }
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptrs, 3) == 1, "musig dup_all nagg", 0);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, &cache) == 1, "musig dup_all proc", 0);
+        for (i = 0; i < 3; i++) {
+            CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[i], &secnonce[i], &kp[0], &cache, &session) == 1, "musig dup_all sign", i);
+            CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[i], &pubnonce[i], &pk[0], &cache, &session) == 1, "musig dup_all ver", i);
+        }
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, psig_ptrs, 3) == 1, "musig dup_all sagg", 0);
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, msg, 32, &agg_pk) == 1, "musig dup_all schnorr", 0);
+
+        /* Mixed duplicates [pk0, pk0, pk1, pk1]: pk1 is second_pk. */
+        dup_mix[0] = &pk[0]; dup_mix[1] = &pk[0]; dup_mix[2] = &pk[1]; dup_mix[3] = &pk[1];
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache, dup_mix, 4) == 1, "musig dup_mix agg", 0);
+        for (i = 0; i < 4; i++) {
+            int who = (i < 2) ? 0 : 1;
+            CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce[i], &pubnonce[i], (uint64_t)(600 + i), &kp[who], msg, &cache, NULL) == 1, "musig dup_mix ng", i);
+        }
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptrs, 4) == 1, "musig dup_mix nagg", 0);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, &cache) == 1, "musig dup_mix proc", 0);
+        for (i = 0; i < 4; i++) {
+            int who = (i < 2) ? 0 : 1;
+            CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[i], &secnonce[i], &kp[who], &cache, &session) == 1, "musig dup_mix sign", i);
+            CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[i], &pubnonce[i], &pk[who], &cache, &session) == 1, "musig dup_mix ver", i);
+        }
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, psig_ptrs, 4) == 1, "musig dup_mix sagg", 0);
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, msg, 32, &agg_pk) == 1, "musig dup_mix schnorr", 0);
+    }
+
+    /* 3. Chained plain EC tweaks, zero tweak, overflow tweak, and negating tweak. */
+    {
+        unsigned char tw1[BK_L], tw2[BK_L];
+        BK_PUBKEY expected_pk, out_pk;
+        for (i = 0; i < BK_L; i++) {
+            tw1[i] = (unsigned char)(i * 19 + 11);
+            tw2[i] = (unsigned char)(i * 29 + 3);
+        }
+        tw1[0] &= 0x3f;
+        tw2[0] &= 0x3f;
+
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &expected_pk, &cache, pk_ptrs, 3) == 1, "musig tw agg", 0);
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &out_pk, &cache, tw1) == 1, "musig tw1", 0);
+        CHECK_T(BK_FN(ec_pubkey_tweak_add)(ctx, &expected_pk, tw1) == 1, "ref tw1", 0);
+        CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &out_pk, &expected_pk) == 0, "musig tw1 eq", 0);
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, NULL, &cache, tw2) == 1, "musig tw2 null out", 0);
+        CHECK_T(BK_FN(ec_pubkey_tweak_add)(ctx, &expected_pk, tw2) == 1, "ref tw2", 0);
+        CHECK_T(BK_FN(musig_pubkey_get)(ctx, &out_pk, &cache) == 1, "musig tw2 get", 0);
+        CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &out_pk, &expected_pk) == 0, "musig tw2 eq", 0);
+
+        /* Zero tweak is a no-op. */
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &out_pk, &cache, zero) == 1, "musig tw0", 0);
+        CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &out_pk, &expected_pk) == 0, "musig tw0 eq", 0);
+
+        /* Overflow tweak fails and zeroes out_pk without corrupting cache. */
+        cache2 = cache;
+        memset(&out_pk, 0xaa, sizeof(out_pk));
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &out_pk, &cache, order) == 0, "musig tw order fails", 0);
+        CHECK_T(memcmp(&out_pk, zero, sizeof(out_pk)) == 0, "musig tw order clears out", 0);
+        CHECK_T(memcmp(&cache, &cache2, sizeof(cache)) == 0, "musig tw order keeps cache", 0);
+
+        /* Sign and verify with the double-tweaked cache. */
+        for (i = 0; i < 3; i++) {
+            CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce[i], &pubnonce[i], (uint64_t)(700 + i), &kp[i], msg, &cache, NULL) == 1, "musig tw ng", i);
+        }
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptrs, 3) == 1, "musig tw nagg", 0);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, &cache) == 1, "musig tw proc", 0);
+        for (i = 0; i < 3; i++) {
+            CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[i], &secnonce[i], &kp[i], &cache, &session) == 1, "musig tw sign", i);
+            CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[i], &pubnonce[i], &pk[i], &cache, &session) == 1, "musig tw ver", i);
+        }
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, psig_ptrs, 3) == 1, "musig tw sagg", 0);
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, msg, 32, &expected_pk) == 1, "musig tw schnorr", 0);
+
+        /* Single-key negation tweak makes Q = O and must fail cleanly. */
+        {
+            secp256k1_scalar d0, mu0, neg_q;
+            bk_keyagg_cache_internal ci;
+            secp256k1_ge p0;
+            unsigned char neg_tw[BK_L];
+            CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk2, &cache2, pk_ptrs, 1) == 1, "musig 1-key agg", 0);
+            CHECK_T(bk_keyagg_cache_load(ctx, &ci, &cache2) == 1, "musig load ci", 0);
+            CHECK_T(secp256k1_pubkey_load(ctx, &p0, &pk[0]) == 1, "musig load p0", 0);
+            bk_musig_keyaggcoef(secp256k1_get_hash_context(ctx), &mu0, &ci, &p0);
+            secp256k1_scalar_set_bytes(&d0, sk[0], NULL);
+            secp256k1_scalar_mul(&neg_q, &d0, &mu0);
+            secp256k1_scalar_negate(&neg_q, &neg_q);
+            secp256k1_scalar_get_bytes(neg_tw, &neg_q);
+            memset(&out_pk, 0xaa, sizeof(out_pk));
+            CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &out_pk, &cache2, neg_tw) == 0, "musig neg tweak fails", 0);
+            CHECK_T(memcmp(&out_pk, zero, sizeof(out_pk)) == 0, "musig neg tweak clears out", 0);
+        }
+    }
+
+    /* 4. Serialization / parsing round-trips and infinity aggnonce fallback to G. */
+    {
+        BK_MUSIG_PUBNONCE pn_parsed, inf_pn[2];
+        const BK_MUSIG_PUBNONCE *inf_ptrs[2];
+        BK_MUSIG_AGGNONCE an_parsed, inf_an;
+        BK_MUSIG_PARTIAL_SIG ps_parsed;
+        BK_MUSIG_SESSION inf_session;
+        bk_musig_session_internal si;
+        secp256k1_ge ge_pts[2], g_pt;
+        unsigned char g_ser[BK_L];
+
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache, pk_ptrs, 2) == 1, "musig ser agg", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce[0], &pubnonce[0], 900, &kp[0], msg, &cache, NULL) == 1, "musig ser ng0", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce[1], &pubnonce[1], 901, &kp[1], msg, &cache, NULL) == 1, "musig ser ng1", 0);
+
+        CHECK_T(BK_FN(musig_pubnonce_serialize)(ctx, pubnonce_ser, &pubnonce[0]) == 1, "musig pn ser", 0);
+        CHECK_T(BK_FN(musig_pubnonce_parse)(ctx, &pn_parsed, pubnonce_ser) == 1, "musig pn parse", 0);
+        CHECK_T(memcmp(&pn_parsed, &pubnonce[0], sizeof(pn_parsed)) == 0, "musig pn roundtrip", 0);
+        /* Zero bytes and x >= p are invalid for pubnonce. */
+        CHECK_T(BK_FN(musig_pubnonce_parse)(ctx, &pn_parsed, zero) == 0, "musig pn zero fails", 0);
+        CHECK_T(memcmp(&pn_parsed, zero, sizeof(pn_parsed)) == 0, "musig pn fail clears", 0);
+        {
+            unsigned char bad_pn[2 * BK_L];
+            secp256k1_fe p_minus_1;
+            int bi;
+            memcpy(bad_pn, pubnonce_ser, 2 * BK_L);
+            memset(bad_pn, 0xff, BK_L);
+            bad_pn[0] = 0x7f; /* 2^(8*L-1) - 1 >= p */
+            CHECK_T(BK_FN(musig_pubnonce_parse)(ctx, &pn_parsed, bad_pn) == 0, "musig pn x>=p fails", 0);
+            /* Exact x = p (p = (p - 1) + 1): rejects exact boundary overflow. */
+            secp256k1_fe_set_int(&p_minus_1, 1);
+            secp256k1_fe_negate(&p_minus_1, &p_minus_1, 1);
+            secp256k1_fe_normalize_var(&p_minus_1);
+            secp256k1_fe_get_bytes(bad_pn, &p_minus_1);
+            for (bi = BK_L - 1; bi >= 0; bi--) {
+                bad_pn[bi]++;
+                if (bad_pn[bi] != 0) break;
+            }
+            CHECK_T(BK_FN(musig_pubnonce_parse)(ctx, &pn_parsed, bad_pn) == 0, "musig pn x==p fails", 0);
+        }
+
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptrs, 2) == 1, "musig an agg", 0);
+        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, aggnonce_ser, &aggnonce) == 1, "musig an ser", 0);
+        CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, &an_parsed, aggnonce_ser) == 1, "musig an parse", 0);
+        CHECK_T(memcmp(&an_parsed, &aggnonce, sizeof(an_parsed)) == 0, "musig an roundtrip", 0);
+
+        /* Two canceling pubnonces aggregate to (O, O), serialize as 2*BK_L zeros,
+         * parse back cleanly, and nonce_process falls back to G.
+         * Partial signatures from matching canceling secnonces still verify
+         * individually, while the aggregated signature fails schnorrsig_verify
+         * because R = O != G. */
+        CHECK_T(bk_musig_pubnonce_load(ctx, ge_pts, &pubnonce[0]) == 1, "musig load pn0", 0);
+        inf_pn[0] = pubnonce[0];
+        secp256k1_ge_neg(&ge_pts[0], &ge_pts[0]);
+        secp256k1_ge_neg(&ge_pts[1], &ge_pts[1]);
+        bk_musig_pubnonce_save(&inf_pn[1], ge_pts);
+        inf_ptrs[0] = &inf_pn[0];
+        inf_ptrs[1] = &inf_pn[1];
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &inf_an, inf_ptrs, 2) == 1, "musig inf nagg", 0);
+        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, aggnonce_ser, &inf_an) == 1, "musig inf ser", 0);
+        CHECK_T(memcmp(aggnonce_ser, zero, 2 * BK_L) == 0, "musig inf ser is zeros", 0);
+        CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, &an_parsed, zero) == 1, "musig inf parse zeros", 0);
+        CHECK_T(memcmp(&an_parsed, &inf_an, sizeof(an_parsed)) == 0, "musig inf roundtrip", 0);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &inf_session, &inf_an, msg, &cache) == 1, "musig inf process", 0);
+        CHECK_T(bk_musig_session_load(ctx, &si, &inf_session) == 1, "musig inf load session", 0);
+        g_pt = secp256k1_ge_const_g;
+        secp256k1_eckey_pubkey_serialize_compressed(&g_pt, g_ser);
+        CHECK_T(memcmp(si.fin_nonce, g_ser, BK_L) == 0, "musig inf fallback is G", 0);
+        {
+            /* Verify partial sigs in infinity-fallback session pass partial_sig_verify
+             * while final aggregated sig fails schnorrsig_verify. */
+            BK_MUSIG_SECNONCE sn_inf[2];
+            secp256k1_scalar k_inf[2];
+            secp256k1_ge pk_tmp;
+            BK_MUSIG_PARTIAL_SIG ps_inf[2];
+            const BK_MUSIG_PARTIAL_SIG *ps_inf_ptrs[2];
+            unsigned char sig_inf[2 * BK_L];
+            CHECK_T(bk_musig_secnonce_load(ctx, k_inf, &pk_tmp, &secnonce[0]) == 1, "musig inf load sn0", 0);
+            sn_inf[0] = secnonce[0];
+            secp256k1_scalar_negate(&k_inf[0], &k_inf[0]);
+            secp256k1_scalar_negate(&k_inf[1], &k_inf[1]);
+            CHECK_T(secp256k1_pubkey_load(ctx, &pk_tmp, &pk[1]) == 1, "musig inf load pk1", 0);
+            bk_musig_secnonce_save(&sn_inf[1], k_inf, &pk_tmp);
+            CHECK_T(BK_FN(musig_partial_sign)(ctx, &ps_inf[0], &sn_inf[0], &kp[0], &cache, &inf_session) == 1, "musig inf ps0", 0);
+            CHECK_T(BK_FN(musig_partial_sign)(ctx, &ps_inf[1], &sn_inf[1], &kp[1], &cache, &inf_session) == 1, "musig inf ps1", 0);
+            CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &ps_inf[0], &inf_pn[0], &pk[0], &cache, &inf_session) == 1, "musig inf psv0", 0);
+            CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &ps_inf[1], &inf_pn[1], &pk[1], &cache, &inf_session) == 1, "musig inf psv1", 0);
+            ps_inf_ptrs[0] = &ps_inf[0];
+            ps_inf_ptrs[1] = &ps_inf[1];
+            CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig_inf, &inf_session, ps_inf_ptrs, 2) == 1, "musig inf sagg", 0);
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig_inf, msg, 32, &agg_pk) == 0, "musig inf final fails verify", 0);
+        }
+
+        /* Half-infinity aggnonce (R0 = O, R1 != O) round-trips and produces a valid signature. */
+        {
+            secp256k1_ge half_pts[2], pk_tmp;
+            secp256k1_scalar k_half[2];
+            BK_MUSIG_SECNONCE sn_h[2];
+            BK_MUSIG_PUBNONCE pn_h[2];
+            const BK_MUSIG_PUBNONCE *pn_h_ptrs[2];
+            BK_MUSIG_AGGNONCE an_h, an_h2;
+            BK_MUSIG_SESSION sess_h;
+            BK_MUSIG_PARTIAL_SIG ps_h[2];
+            const BK_MUSIG_PARTIAL_SIG *ps_h_ptrs[2];
+            unsigned char an_h_ser[2 * BK_L], sig_h[2 * BK_L];
+            CHECK_T(bk_musig_secnonce_load(ctx, k_half, &pk_tmp, &secnonce[0]) == 1, "musig half load sn0", 0);
+            CHECK_T(bk_musig_pubnonce_load(ctx, half_pts, &pubnonce[0]) == 1, "musig half load pn0", 0);
+            sn_h[0] = secnonce[0];
+            pn_h[0] = pubnonce[0];
+            /* Negate only k[0] / R[0], keep k[1] / R[1] so Ragg[0] == O and Ragg[1] == 2*R[1]. */
+            secp256k1_scalar_negate(&k_half[0], &k_half[0]);
+            secp256k1_ge_neg(&half_pts[0], &half_pts[0]);
+            CHECK_T(secp256k1_pubkey_load(ctx, &pk_tmp, &pk[1]) == 1, "musig half load pk1", 0);
+            bk_musig_secnonce_save(&sn_h[1], k_half, &pk_tmp);
+            bk_musig_pubnonce_save(&pn_h[1], half_pts);
+            pn_h_ptrs[0] = &pn_h[0]; pn_h_ptrs[1] = &pn_h[1];
+            CHECK_T(BK_FN(musig_nonce_agg)(ctx, &an_h, pn_h_ptrs, 2) == 1, "musig half nagg", 0);
+            CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, an_h_ser, &an_h) == 1, "musig half ser", 0);
+            CHECK_T(memcmp(an_h_ser, zero, BK_L) == 0 && memcmp(an_h_ser + BK_L, zero, BK_L) != 0, "musig half ser format", 0);
+            CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, &an_h2, an_h_ser) == 1 && memcmp(&an_h2, &an_h, sizeof(an_h)) == 0, "musig half roundtrip", 0);
+            CHECK_T(BK_FN(musig_nonce_process)(ctx, &sess_h, &an_h, msg, &cache) == 1, "musig half proc", 0);
+            CHECK_T(BK_FN(musig_partial_sign)(ctx, &ps_h[0], &sn_h[0], &kp[0], &cache, &sess_h) == 1, "musig half ps0", 0);
+            CHECK_T(BK_FN(musig_partial_sign)(ctx, &ps_h[1], &sn_h[1], &kp[1], &cache, &sess_h) == 1, "musig half ps1", 0);
+            CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &ps_h[0], &pn_h[0], &pk[0], &cache, &sess_h) == 1, "musig half psv0", 0);
+            CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &ps_h[1], &pn_h[1], &pk[1], &cache, &sess_h) == 1, "musig half psv1", 0);
+            ps_h_ptrs[0] = &ps_h[0]; ps_h_ptrs[1] = &ps_h[1];
+            CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig_h, &sess_h, ps_h_ptrs, 2) == 1, "musig half sagg", 0);
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig_h, msg, 32, &agg_pk) == 1, "musig half verify ok", 0);
+        }
+
+        /* Invalid point bytes in aggnonce (including 0x80 || 0^(L-1) in either half) must fail parse. */
+        CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, &an_parsed, maxbuf) == 0, "musig an invalid fails", 0);
+        {
+            unsigned char odd_zero[2 * BK_L];
+            memset(odd_zero, 0, sizeof(odd_zero));
+            odd_zero[0] = 0x80; /* x = 0 with odd y-parity bit is not infinity and not on curve */
+            CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, &an_parsed, odd_zero) == 0, "musig an 0x80||0 half0 fails", 0);
+            odd_zero[0] = 0x00;
+            odd_zero[BK_L] = 0x80;
+            CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, &an_parsed, odd_zero) == 0, "musig an 0x80||0 half1 fails", 0);
+        }
+
+        /* Partial sig serialize/parse round-trip and overflow rejection. */
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, &cache) == 1, "musig ser proc", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce[0], &kp[0], &cache, &session) == 1, "musig ser sign0", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, psig_ser, &psig[0]) == 1, "musig ps ser", 0);
+        CHECK_T(BK_FN(musig_partial_sig_parse)(ctx, &ps_parsed, psig_ser) == 1, "musig ps parse", 0);
+        CHECK_T(memcmp(&ps_parsed, &psig[0], sizeof(ps_parsed)) == 0, "musig ps roundtrip", 0);
+        memset(&ps_parsed, 0xaa, sizeof(ps_parsed));
+        CHECK_T(BK_FN(musig_partial_sig_parse)(ctx, &ps_parsed, order) == 0, "musig ps overflow fails", 0);
+        CHECK_T(memcmp(&ps_parsed, zero, sizeof(ps_parsed)) == 0, "musig ps overflow clears", 0);
+    }
+
+    /* 5. Independent Python KAT cross-check (2-of-2 with plain EC tweak,
+     *    signer 0 via nonce_gen, signer 1 via nonce_gen_counter). */
+    {
+#if BK_CURVE == 383
+        static const unsigned char kat_agg_pk[48] = {
+            0xf3, 0xa8, 0x80, 0xd5, 0x7b, 0x28, 0xa6, 0x1a, 0x0d, 0x5e, 0x26, 0x24,
+            0xb6, 0x0e, 0xfc, 0x67, 0x0f, 0xc9, 0xc5, 0xc2, 0xb6, 0x25, 0x4e, 0xcd,
+            0xd7, 0xda, 0xcf, 0x16, 0x08, 0xfa, 0x21, 0xd8, 0xcc, 0x13, 0x48, 0x66,
+            0xa1, 0xed, 0x0e, 0x2f, 0x28, 0x55, 0xb2, 0xa0, 0x8e, 0x21, 0xc1, 0xb2
+        };
+        static const unsigned char kat_aggnonce[96] = {
+            0x60, 0x24, 0x35, 0x94, 0x54, 0x60, 0x66, 0x55, 0xe1, 0xf6, 0x77, 0x94,
+            0xf9, 0xe0, 0x2a, 0x0c, 0xd6, 0x28, 0x67, 0x43, 0xa7, 0xd2, 0x44, 0x61,
+            0x4a, 0x67, 0xc2, 0xcf, 0xb3, 0x4e, 0x7d, 0x45, 0x6f, 0x29, 0x26, 0x6f,
+            0xe4, 0xf6, 0x07, 0x34, 0xa5, 0x59, 0x4f, 0xec, 0x85, 0x0d, 0x11, 0x81,
+            0x51, 0xcf, 0x58, 0xeb, 0x08, 0x5b, 0x20, 0xa2, 0xa3, 0x78, 0x7f, 0x47,
+            0x89, 0x2f, 0xab, 0xc0, 0x10, 0xdf, 0xce, 0xaf, 0x09, 0xc8, 0x60, 0x65,
+            0x00, 0x4f, 0x90, 0x53, 0x31, 0x76, 0xf2, 0xfb, 0x30, 0xc7, 0x92, 0x8f,
+            0x54, 0xe0, 0xe3, 0xb1, 0xd6, 0x4a, 0x6f, 0x5a, 0x10, 0x73, 0x1f, 0xce
+        };
+        static const unsigned char kat_psig0[48] = {
+            0x37, 0x57, 0xd6, 0xa3, 0x91, 0xbb, 0x87, 0x43, 0x13, 0x66, 0x32, 0x2f,
+            0x3c, 0x77, 0xec, 0xee, 0xc3, 0xc1, 0x6b, 0x41, 0x65, 0xdc, 0x19, 0xa0,
+            0x3c, 0xf2, 0x9b, 0x4d, 0xec, 0x2a, 0x38, 0x78, 0xcf, 0x8c, 0xfa, 0xcd,
+            0x81, 0x08, 0xff, 0xb3, 0x7e, 0x1d, 0xda, 0x8e, 0x5b, 0x85, 0x65, 0x01
+        };
+        static const unsigned char kat_psig1[48] = {
+            0x3c, 0x0b, 0x02, 0xc1, 0x03, 0xea, 0xf3, 0x35, 0x05, 0xc2, 0xce, 0xfa,
+            0x3e, 0x35, 0x3f, 0xbd, 0x98, 0x0f, 0x8f, 0xa5, 0x13, 0x20, 0x10, 0x47,
+            0xd8, 0xad, 0x47, 0x55, 0xa4, 0xaf, 0xbf, 0x29, 0x66, 0x1f, 0x9e, 0xf6,
+            0x48, 0x33, 0x6c, 0x15, 0x9f, 0xf2, 0x25, 0x30, 0x4b, 0x49, 0x58, 0x24
+        };
+        static const unsigned char kat_sig[96] = {
+            0xff, 0xd7, 0xae, 0xc9, 0x0d, 0x98, 0x60, 0xe7, 0x85, 0x37, 0x8a, 0xa9,
+            0xe5, 0x86, 0xd3, 0x21, 0xb1, 0x65, 0x2f, 0xbb, 0x32, 0xf8, 0xcb, 0xc7,
+            0x2c, 0x7d, 0x11, 0x85, 0x62, 0x1b, 0x52, 0x04, 0x10, 0xfe, 0xf3, 0xcb,
+            0xdb, 0x70, 0x79, 0x29, 0x8e, 0xf4, 0x2c, 0xeb, 0x5e, 0x49, 0xc8, 0x62,
+            0x66, 0xd2, 0x42, 0x69, 0xd3, 0x09, 0x02, 0x13, 0x83, 0x2e, 0xed, 0x97,
+            0x62, 0xfa, 0xad, 0x84, 0x5b, 0x14, 0xf3, 0x18, 0x65, 0x66, 0x69, 0x30,
+            0x25, 0xfb, 0x43, 0x49, 0xf5, 0x6f, 0xbc, 0xed, 0x52, 0xfd, 0x76, 0xfb,
+            0x58, 0xee, 0x6a, 0x53, 0x49, 0xfa, 0x14, 0x38, 0xfd, 0xef, 0x24, 0x67
+        };
+#else
+        static const unsigned char kat_agg_pk[64] = {
+            0xcb, 0xb1, 0x64, 0xe5, 0x2c, 0x84, 0x54, 0x24, 0xc7, 0x72, 0x72, 0xd6,
+            0xfc, 0x90, 0x14, 0xea, 0xb4, 0xa8, 0x4b, 0x45, 0xa4, 0xd3, 0x80, 0x8c,
+            0x6a, 0x34, 0x64, 0x4a, 0x5c, 0x8a, 0x90, 0x89, 0x48, 0x4c, 0x0d, 0xbf,
+            0x2b, 0x31, 0xd6, 0xb8, 0x48, 0xdb, 0x90, 0xce, 0x41, 0x70, 0x0a, 0x66,
+            0x18, 0x2b, 0xce, 0x1c, 0x15, 0xc5, 0x12, 0x16, 0x55, 0xa7, 0x1b, 0x37,
+            0x2c, 0x8b, 0xeb, 0xcd
+        };
+        static const unsigned char kat_aggnonce[128] = {
+            0x2c, 0x07, 0xd5, 0xf0, 0x7f, 0xa6, 0xeb, 0xa5, 0xa5, 0xe8, 0xc4, 0x96,
+            0x51, 0x3c, 0x24, 0x21, 0x5e, 0xf9, 0x73, 0x90, 0x3e, 0xdb, 0x0c, 0x28,
+            0x7e, 0xf2, 0xc4, 0xaa, 0x0b, 0x35, 0x22, 0xe7, 0xff, 0x73, 0x00, 0xef,
+            0xf8, 0x39, 0xca, 0x59, 0x9b, 0x6d, 0xf9, 0xbe, 0x4d, 0xe0, 0x2a, 0x06,
+            0xfb, 0x03, 0x3b, 0xc3, 0xa3, 0xef, 0x8e, 0xa4, 0x21, 0x4e, 0x97, 0x52,
+            0xff, 0x1b, 0x40, 0x7b, 0xe0, 0xb8, 0x7e, 0x38, 0x53, 0x85, 0x66, 0xea,
+            0x1a, 0xb0, 0x2f, 0x6b, 0x79, 0x24, 0xd1, 0x00, 0xa1, 0xdf, 0xb9, 0x0e,
+            0x0c, 0xaf, 0xae, 0xb5, 0x40, 0xe7, 0x17, 0x6a, 0x2e, 0xf8, 0x53, 0xc3,
+            0x29, 0xa7, 0x59, 0x7c, 0xff, 0x4c, 0x62, 0xd7, 0xb0, 0x70, 0x07, 0xf3,
+            0x9c, 0x9b, 0xcd, 0x8f, 0x7c, 0x76, 0x7b, 0x54, 0x35, 0xa0, 0x8b, 0xf4,
+            0x0d, 0x5f, 0x5b, 0x39, 0xaf, 0x5c, 0xb1, 0xdf
+        };
+        static const unsigned char kat_psig0[64] = {
+            0x53, 0x87, 0x6d, 0x23, 0x07, 0x77, 0x86, 0x3e, 0x8f, 0xf5, 0x50, 0x82,
+            0xb1, 0x7a, 0x2f, 0x6d, 0x33, 0x79, 0x10, 0xba, 0xce, 0xcf, 0x4a, 0xfe,
+            0xdd, 0xd7, 0xbb, 0xf1, 0xda, 0x51, 0x7b, 0xc8, 0x45, 0xc5, 0x33, 0x4b,
+            0x93, 0x38, 0x8b, 0x77, 0xda, 0x2a, 0x72, 0x12, 0x66, 0x7c, 0xa5, 0xd5,
+            0x6d, 0x56, 0x06, 0xc9, 0xef, 0x22, 0xa5, 0x55, 0xb9, 0x67, 0x27, 0xf9,
+            0xa9, 0x73, 0x9f, 0xf1
+        };
+        static const unsigned char kat_psig1[64] = {
+            0x68, 0xdc, 0xdb, 0x2b, 0x0e, 0x17, 0x74, 0xe3, 0xd4, 0x92, 0x82, 0x64,
+            0x99, 0xc0, 0x07, 0x55, 0x7b, 0xd0, 0x56, 0xab, 0xe4, 0xfe, 0xb1, 0xfb,
+            0x42, 0xf6, 0x5c, 0x06, 0xdb, 0x9e, 0x89, 0x7d, 0x26, 0xb3, 0x03, 0x2b,
+            0xec, 0x20, 0x24, 0x1e, 0x92, 0xa3, 0x53, 0xee, 0xce, 0xe3, 0x3e, 0x7d,
+            0x1e, 0xc5, 0x27, 0x44, 0x01, 0xda, 0xee, 0x1f, 0x56, 0xe8, 0xea, 0x57,
+            0x91, 0xd3, 0x34, 0x36
+        };
+        static const unsigned char kat_sig[128] = {
+            0x37, 0x3e, 0x08, 0xa9, 0xab, 0xa1, 0x65, 0x31, 0xae, 0x1c, 0x60, 0x24,
+            0x09, 0xc4, 0x3f, 0xfb, 0x00, 0x4c, 0xf6, 0x28, 0xea, 0xde, 0xab, 0x29,
+            0x0c, 0xdd, 0xbc, 0x7e, 0x0c, 0xc7, 0xee, 0x27, 0x59, 0x76, 0x77, 0x63,
+            0x48, 0xb5, 0xdc, 0xfb, 0x7a, 0x6d, 0x83, 0x7f, 0x5e, 0x22, 0xb8, 0x1a,
+            0x3e, 0x13, 0x5d, 0xb9, 0x90, 0x6a, 0xdf, 0xbd, 0x78, 0x26, 0x2f, 0xef,
+            0xc2, 0xfd, 0x95, 0xff, 0x6d, 0x27, 0x45, 0x4d, 0x24, 0x5a, 0x34, 0xee,
+            0x8d, 0x0e, 0x20, 0xa5, 0x22, 0x09, 0xfd, 0x15, 0x39, 0xd4, 0x68, 0x06,
+            0x92, 0x10, 0x75, 0xf3, 0x34, 0x49, 0x9b, 0x10, 0xce, 0x16, 0x31, 0x23,
+            0xae, 0x2f, 0xf2, 0x2b, 0x32, 0x9e, 0xf1, 0xd0, 0xee, 0x54, 0x09, 0x02,
+            0xa1, 0xde, 0x19, 0x92, 0x31, 0xdc, 0xf1, 0x9a, 0x77, 0x34, 0x8b, 0xa6,
+            0xae, 0xb1, 0x1c, 0xb7, 0xf8, 0x46, 0x26, 0xc1
+        };
+#endif
+        unsigned char k_sk0[BK_L], k_sk1[BK_L], k_tw[BK_L];
+        unsigned char k_msg[32], k_sr0[32], k_ex0[32], k_ex1[32];
+        unsigned char k_agg_ser[BK_L], k_an_ser[2 * BK_L], k_ps_ser[BK_L];
+        size_t k_agg_len = sizeof(k_agg_ser);
+        BK_KEYPAIR k_kp[2];
+        BK_PUBKEY k_pk[2], k_agg_pk;
+        const BK_PUBKEY *k_pk_ptrs[2];
+        BK_MUSIG_KEYAGG_CACHE k_cache;
+        BK_MUSIG_SECNONCE k_sn[2];
+        BK_MUSIG_PUBNONCE k_pn[2];
+        const BK_MUSIG_PUBNONCE *k_pn_ptrs[2];
+        BK_MUSIG_AGGNONCE k_an;
+        BK_MUSIG_SESSION k_sess;
+        BK_MUSIG_PARTIAL_SIG k_ps[2];
+        const BK_MUSIG_PARTIAL_SIG *k_ps_ptrs[2];
+
+        for (i = 0; i < BK_L; i++) {
+            k_sk0[i] = (unsigned char)(i * 19 + 3);
+            k_sk1[i] = (unsigned char)(i * 23 + 11);
+            k_tw[i]  = (unsigned char)(i * 7 + 5);
+        }
+        k_sk0[0] &= 0x3f;
+        k_sk1[0] &= 0x3f;
+        k_tw[0]  &= 0x3f;
+        for (i = 0; i < 32; i++) {
+            k_msg[i] = (unsigned char)(i * 13 + 9);
+            k_sr0[i] = (unsigned char)(i * 17 + 1);
+            k_ex0[i] = (unsigned char)(i * 29 + 2);
+            k_ex1[i] = (unsigned char)(i * 31 + 4);
+        }
+
+        CHECK_T(BK_FN(keypair_create)(ctx, &k_kp[0], k_sk0) == 1, "musig kat kp0", 0);
+        CHECK_T(BK_FN(keypair_create)(ctx, &k_kp[1], k_sk1) == 1, "musig kat kp1", 0);
+        CHECK_T(BK_FN(keypair_pub)(ctx, &k_pk[0], &k_kp[0]) == 1, "musig kat pk0", 0);
+        CHECK_T(BK_FN(keypair_pub)(ctx, &k_pk[1], &k_kp[1]) == 1, "musig kat pk1", 0);
+        k_pk_ptrs[0] = &k_pk[0]; k_pk_ptrs[1] = &k_pk[1];
+        k_pn_ptrs[0] = &k_pn[0]; k_pn_ptrs[1] = &k_pn[1];
+        k_ps_ptrs[0] = &k_ps[0]; k_ps_ptrs[1] = &k_ps[1];
+
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, NULL, &k_cache, k_pk_ptrs, 2) == 1, "musig kat agg", 0);
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &k_agg_pk, &k_cache, k_tw) == 1, "musig kat tweak", 0);
+        CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, k_agg_ser, &k_agg_len, &k_agg_pk, BK_EC_COMPRESSED) == 1, "musig kat agg ser", 0);
+        CHECK_T(memcmp(k_agg_ser, kat_agg_pk, BK_L) == 0, "musig kat agg_pk exact", 0);
+
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &k_sn[0], &k_pn[0], k_sr0, k_sk0, &k_pk[0], k_msg, &k_cache, k_ex0) == 1, "musig kat ng0", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &k_sn[1], &k_pn[1], 7, &k_kp[1], k_msg, &k_cache, k_ex1) == 1, "musig kat ng1", 0);
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &k_an, k_pn_ptrs, 2) == 1, "musig kat nagg", 0);
+        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, k_an_ser, &k_an) == 1, "musig kat an ser", 0);
+        CHECK_T(memcmp(k_an_ser, kat_aggnonce, 2 * BK_L) == 0, "musig kat aggnonce exact", 0);
+
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &k_sess, &k_an, k_msg, &k_cache) == 1, "musig kat proc", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &k_ps[0], &k_sn[0], &k_kp[0], &k_cache, &k_sess) == 1, "musig kat sign0", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &k_ps[1], &k_sn[1], &k_kp[1], &k_cache, &k_sess) == 1, "musig kat sign1", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, k_ps_ser, &k_ps[0]) == 1 && memcmp(k_ps_ser, kat_psig0, BK_L) == 0, "musig kat psig0 exact", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, k_ps_ser, &k_ps[1]) == 1 && memcmp(k_ps_ser, kat_psig1, BK_L) == 0, "musig kat psig1 exact", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &k_ps[0], &k_pn[0], &k_pk[0], &k_cache, &k_sess) == 1, "musig kat ver0", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &k_ps[1], &k_pn[1], &k_pk[1], &k_cache, &k_sess) == 1, "musig kat ver1", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &k_sess, k_ps_ptrs, 2) == 1, "musig kat sagg", 0);
+        CHECK_T(memcmp(sig, kat_sig, 2 * BK_L) == 0, "musig kat sig exact", 0);
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, k_msg, 32, &k_agg_pk) == 1, "musig kat schnorr verify", 0);
+
+        /* Custom SHA-256 compression callback is honored throughout MuSig2. */
+        {
+            BK_CONTEXT *ctx_sha = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+            unsigned char sr_tmp[32], sig_sha[2 * BK_L];
+            for (i = 0; i < 32; i++) sr_tmp[i] = (unsigned char)(i * 17 + 1);
+            BK_FN(context_set_sha256_compression)(ctx_sha, test_sha256_counting_compression);
+            test_sha256_count = 0;
+            CHECK_T(BK_FN(musig_pubkey_agg)(ctx_sha, NULL, &k_cache, k_pk_ptrs, 2) == 1, "musig sha agg", 0);
+            CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx_sha, &k_agg_pk, &k_cache, k_tw) == 1, "musig sha tw", 0);
+            CHECK_T(BK_FN(musig_nonce_gen)(ctx_sha, &k_sn[0], &k_pn[0], sr_tmp, k_sk0, &k_pk[0], k_msg, &k_cache, k_ex0) == 1, "musig sha ng0", 0);
+            CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx_sha, &k_sn[1], &k_pn[1], 7, &k_kp[1], k_msg, &k_cache, k_ex1) == 1, "musig sha ng1", 0);
+            CHECK_T(BK_FN(musig_nonce_agg)(ctx_sha, &k_an, k_pn_ptrs, 2) == 1, "musig sha nagg", 0);
+            CHECK_T(BK_FN(musig_nonce_process)(ctx_sha, &k_sess, &k_an, k_msg, &k_cache) == 1, "musig sha proc", 0);
+            CHECK_T(BK_FN(musig_partial_sign)(ctx_sha, &k_ps[0], &k_sn[0], &k_kp[0], &k_cache, &k_sess) == 1, "musig sha sign0", 0);
+            CHECK_T(BK_FN(musig_partial_sign)(ctx_sha, &k_ps[1], &k_sn[1], &k_kp[1], &k_cache, &k_sess) == 1, "musig sha sign1", 0);
+            CHECK_T(BK_FN(musig_partial_sig_verify)(ctx_sha, &k_ps[0], &k_pn[0], &k_pk[0], &k_cache, &k_sess) == 1, "musig sha ver0", 0);
+            CHECK_T(BK_FN(musig_partial_sig_agg)(ctx_sha, sig_sha, &k_sess, k_ps_ptrs, 2) == 1, "musig sha sagg", 0);
+            CHECK_T(test_sha256_count > 10, "musig sha callback invoked", 0);
+            CHECK_T(memcmp(sig_sha, kat_sig, 2 * BK_L) == 0, "musig sha matches kat", 0);
+            BK_FN(context_destroy)(ctx_sha);
+        }
+    }
+
+    /* 6. Nonce generation failure cases and exhaustive ARG_CHECK tests. */
+    {
+        unsigned char sr_zero[32], sr_ok[32];
+        const BK_PUBKEY *bad_pk_ptrs[2];
+        const BK_MUSIG_PUBNONCE *bad_pn_ptrs[1];
+        const BK_MUSIG_PARTIAL_SIG *bad_ps_ptrs[1];
+
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache, pk_ptrs, 2) == 1, "musig err setup agg", 0);
+        memset(sr_zero, 0, sizeof(sr_zero));
+        memcpy(sr_ok, secrand[0], 32);
+
+        /* All-zero session_secrand32 returns 0 without illegal_callback. */
+        ecount = 0;
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce[0], &pubnonce[0], sr_zero, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 0, "musig ng zero sr fails", 0);
+        CHECK_T(memcmp(&secnonce[0], zero, sizeof(secnonce[0])) == 0, "musig ng zero sr clears sn", 0);
+        /* Invalid seckey (>= n) returns 0 without illegal_callback and does not zero sr_ok. */
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce[0], &pubnonce[0], sr_ok, order, &pk[0], msg, &cache, extra) == 0 && ecount == 0, "musig ng bad sk fails", 0);
+        CHECK_T(memcmp(&secnonce[0], zero, sizeof(secnonce[0])) == 0, "musig ng bad sk clears sn", 0);
+        CHECK_T(memcmp(&pubnonce[0], zero, sizeof(pubnonce[0])) == 0, "musig ng bad sk clears pn", 0);
+        CHECK_T(memcmp(sr_ok, secrand[0], 32) == 0, "musig ng bad sk keeps sr", 0);
+
+        /* Setup valid session for ARG_CHECKs. */
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce[0], &pubnonce[0], sr_ok, sk[0], &pk[0], msg, &cache, extra) == 1, "musig err setup ng0", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce[1], &pubnonce[1], 1000, &kp[1], msg, &cache, extra) == 1, "musig err setup ng1", 0);
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptrs, 2) == 1, "musig err setup nagg", 0);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, &cache) == 1, "musig err setup proc", 0);
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache, &session) == 1, "musig err setup sign0", 0);
+
+        /* Illegal callbacks across all API entry points. */
+        ecount = 0;
+        bad_pk_ptrs[0] = &pk[0]; bad_pk_ptrs[1] = NULL;
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache2, NULL, 2) == 0 && ecount == 1, "arg agg null pks", 0);
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache2, pk_ptrs, 0) == 0 && ecount == 2, "arg agg n=0", 0);
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache2, bad_pk_ptrs, 2) == 0 && ecount == 3, "arg agg null elem", 0);
+        bad_pk_ptrs[1] = &pk_invalid;
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache2, bad_pk_ptrs, 2) == 0 && ecount == 4, "arg agg inv pk", 0);
+
+        CHECK_T(BK_FN(musig_pubkey_get)(ctx, NULL, &cache) == 0 && ecount == 5, "arg get null pk", 0);
+        CHECK_T(BK_FN(musig_pubkey_get)(ctx, &agg_pk, NULL) == 0 && ecount == 6, "arg get null cache", 0);
+        CHECK_T(BK_FN(musig_pubkey_get)(ctx, &agg_pk, &cache_invalid) == 0 && ecount == 7, "arg get inv cache", 0);
+
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &agg_pk, NULL, zero) == 0 && ecount == 8, "arg tw null cache", 0);
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &agg_pk, &cache, NULL) == 0 && ecount == 9, "arg tw null tw", 0);
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &agg_pk, &cache_invalid, zero) == 0 && ecount == 10, "arg tw inv cache", 0);
+
+        memcpy(sr_ok, secrand[0], 32);
+        CHECK_T(BK_FN(musig_nonce_gen)(&static_copy, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 11, "arg ng static", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, NULL, &pubnonce[0], sr_ok, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 12, "arg ng null sn", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, NULL, sr_ok, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 13, "arg ng null pn", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], NULL, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 14, "arg ng null sr", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], NULL, msg, &cache, extra) == 0 && ecount == 15, "arg ng null pk", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], &pk_invalid, msg, &cache, extra) == 0 && ecount == 16, "arg ng inv pk", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], &pk[0], msg, &cache_invalid, extra) == 0 && ecount == 17, "arg ng inv cache", 0);
+
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(&static_copy, &secnonce_tmp, &pubnonce[0], 1, &kp[0], msg, &cache, extra) == 0 && ecount == 18, "arg ngc static", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, NULL, &pubnonce[0], 1, &kp[0], msg, &cache, extra) == 0 && ecount == 19, "arg ngc null sn", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce_tmp, NULL, 1, &kp[0], msg, &cache, extra) == 0 && ecount == 20, "arg ngc null pn", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce_tmp, &pubnonce[0], 1, NULL, msg, &cache, extra) == 0 && ecount == 21, "arg ngc null kp", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce_tmp, &pubnonce[0], 1, &kp_invalid, msg, &cache, extra) == 0 && ecount == 22, "arg ngc inv kp", 0);
+
+        CHECK_T(BK_FN(musig_pubnonce_parse)(ctx, NULL, pubnonce_ser) == 0 && ecount == 23, "arg pnp null pn", 0);
+        CHECK_T(BK_FN(musig_pubnonce_parse)(ctx, &pubnonce[0], NULL) == 0 && ecount == 24, "arg pnp null in", 0);
+        CHECK_T(BK_FN(musig_pubnonce_serialize)(ctx, NULL, &pubnonce[1]) == 0 && ecount == 25, "arg pns null out", 0);
+        CHECK_T(BK_FN(musig_pubnonce_serialize)(ctx, pubnonce_ser, NULL) == 0 && ecount == 26, "arg pns null pn", 0);
+        CHECK_T(BK_FN(musig_pubnonce_serialize)(ctx, pubnonce_ser, &pubnonce_invalid) == 0 && ecount == 27, "arg pns inv pn", 0);
+
+        CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, NULL, aggnonce_ser) == 0 && ecount == 28, "arg anp null an", 0);
+        CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, &aggnonce, NULL) == 0 && ecount == 29, "arg anp null in", 0);
+        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, NULL, &aggnonce) == 0 && ecount == 30, "arg ans null out", 0);
+        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, aggnonce_ser, NULL) == 0 && ecount == 31, "arg ans null an", 0);
+        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, aggnonce_ser, &aggnonce_invalid) == 0 && ecount == 32, "arg ans inv an", 0);
+
+        bad_pn_ptrs[0] = NULL;
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, NULL, pubnonce_ptrs, 2) == 0 && ecount == 33, "arg nagg null an", 0);
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, NULL, 2) == 0 && ecount == 34, "arg nagg null pns", 0);
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptrs, 0) == 0 && ecount == 35, "arg nagg n=0", 0);
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, bad_pn_ptrs, 1) == 0 && ecount == 36, "arg nagg null elem", 0);
+        bad_pn_ptrs[0] = &pubnonce_invalid;
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, bad_pn_ptrs, 1) == 0 && ecount == 37, "arg nagg inv elem", 0);
+
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, NULL, &aggnonce, msg, &cache) == 0 && ecount == 38, "arg proc null sess", 0);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, NULL, msg, &cache) == 0 && ecount == 39, "arg proc null an", 0);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce_invalid, msg, &cache) == 0 && ecount == 40, "arg proc inv an", 0);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, NULL, &cache) == 0 && ecount == 41, "arg proc null msg", 0);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, NULL) == 0 && ecount == 42, "arg proc null cache", 0);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, &cache_invalid) == 0 && ecount == 43, "arg proc inv cache", 0);
+
+        /* partial_sign: reuse zeroed secnonce, mismatched keypair, invalid args. */
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_invalid, &kp[0], &cache, &session) == 0 && ecount == 44, "arg ps inv sn", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], NULL, &kp[0], &cache, &session) == 0 && ecount == 45, "arg ps null sn", 0);
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, NULL, &secnonce_tmp, &kp[0], &cache, &session) == 0 && ecount == 46, "arg ps null psig", 0);
+        CHECK_T(memcmp(&secnonce_tmp, zero, sizeof(secnonce_tmp)) == 0, "arg ps still zeroes sn", 0);
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[1], &cache, &session) == 0 && ecount == 47, "arg ps wrong kp", 0);
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp_invalid, &cache, &session) == 0 && ecount == 48, "arg ps inv kp", 0);
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache_invalid, &session) == 0 && ecount == 49, "arg ps inv cache", 0);
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache, &session_invalid) == 0 && ecount == 50, "arg ps inv sess", 0);
+        /* secnonce with valid magic but zero scalars must fail ARG_CHECK. */
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        memset(&secnonce_tmp.data[4], 0, 2 * BK_L);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache, &session) == 0 && ecount == 51, "arg ps zero scalars", 0);
+
+        CHECK_T(BK_FN(musig_partial_sig_parse)(ctx, NULL, psig_ser) == 0 && ecount == 52, "arg psp null ps", 0);
+        CHECK_T(BK_FN(musig_partial_sig_parse)(ctx, &psig[0], NULL) == 0 && ecount == 53, "arg psp null in", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, NULL, &psig[0]) == 0 && ecount == 54, "arg pss null out", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, psig_ser, NULL) == 0 && ecount == 55, "arg pss null ps", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, psig_ser, &psig_invalid) == 0 && ecount == 56, "arg pss inv ps", 0);
+
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, NULL, &pubnonce[1], &pk[1], &cache, &session) == 0 && ecount == 57, "arg psv null ps", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig_invalid, &pubnonce[1], &pk[1], &cache, &session) == 0 && ecount == 58, "arg psv inv ps", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], NULL, &pk[0], &cache, &session) == 0 && ecount == 59, "arg psv null pn", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce_invalid, &pk[0], &cache, &session) == 0 && ecount == 60, "arg psv inv pn", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], NULL, &cache, &session) == 0 && ecount == 61, "arg psv null pk", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk_invalid, &cache, &session) == 0 && ecount == 62, "arg psv inv pk", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], NULL, &session) == 0 && ecount == 63, "arg psv null cache", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], &cache_invalid, &session) == 0 && ecount == 64, "arg psv inv cache", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], &cache, NULL) == 0 && ecount == 65, "arg psv null sess", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], &cache, &session_invalid) == 0 && ecount == 66, "arg psv inv sess", 0);
+
+        bad_ps_ptrs[0] = NULL;
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, NULL, &session, psig_ptrs, 1) == 0 && ecount == 67, "arg psa null sig", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, NULL, psig_ptrs, 1) == 0 && ecount == 68, "arg psa null sess", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session_invalid, psig_ptrs, 1) == 0 && ecount == 69, "arg psa inv sess", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, NULL, 1) == 0 && ecount == 70, "arg psa null pss", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, psig_ptrs, 0) == 0 && ecount == 71, "arg psa n=0", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, bad_ps_ptrs, 1) == 0 && ecount == 72, "arg psa null elem", 0);
+        bad_ps_ptrs[0] = &psig_invalid;
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, bad_ps_ptrs, 1) == 0 && ecount == 73, "arg psa inv elem", 0);
+    }
+
+    BK_FN(context_destroy)(ctx);
+}
+#endif
+
 int main(void) {
     BK_FN(selftest)();
     test_xmd();
@@ -2288,6 +2989,9 @@ int main(void) {
 #ifdef ENABLE_MODULE_SCHNORRSIG
     test_schnorrsig_api();
     test_verify();
+#endif
+#ifdef ENABLE_MODULE_MUSIG
+    test_musig_api();
 #endif
     if (failures) {
         printf("%s: %d verify tests FAILED\n", BK_NAME, failures);

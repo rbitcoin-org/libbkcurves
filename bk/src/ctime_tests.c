@@ -690,6 +690,127 @@ static void run_ecdh_recovery_ctime_tests(void) {
 #endif
 }
 
+static void run_musig_ctime_tests(void) {
+#ifdef ENABLE_MODULE_MUSIG
+    BK_CONTEXT *ctx;
+    unsigned char key_src[BK_L], key_work[BK_L];
+    unsigned char msg[32], sr_src[32], sr_work[32], extra_src[32], extra_work[32];
+    BK_KEYPAIR kp;
+    BK_PUBKEY pk, agg_pk;
+    const BK_PUBKEY *pk_ptr[1];
+    BK_MUSIG_KEYAGG_CACHE cache;
+    BK_MUSIG_SECNONCE secnonce;
+    BK_MUSIG_PUBNONCE pubnonce;
+    const BK_MUSIG_PUBNONCE *pubnonce_ptr[1];
+    BK_MUSIG_AGGNONCE aggnonce;
+    BK_MUSIG_SESSION session;
+    BK_MUSIG_PARTIAL_SIG partial_sig;
+    int i, ret;
+
+    ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT | BK_FLAGS_BIT_CONTEXT_DECLASSIFY);
+    CHECK(ctx != NULL);
+
+    for (i = 0; i < BK_L; i++) {
+        key_src[i] = (unsigned char)(i + 83);
+    }
+    key_src[0] &= 0x3f;
+    for (i = 0; i < 32; i++) {
+        msg[i] = (unsigned char)(i + 19);
+        sr_src[i] = (unsigned char)(i + 47);
+        extra_src[i] = (unsigned char)(i + 97);
+    }
+
+    CHECK(BK_FN(keypair_create)(ctx, &kp, key_src) == 1);
+    CHECK(BK_FN(keypair_pub)(ctx, &pk, &kp) == 1);
+    pk_ptr[0] = &pk;
+    pubnonce_ptr[0] = &pubnonce;
+    CHECK(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache, pk_ptr, 1) == 1);
+
+    /* musig_nonce_gen with poisoned seckey, session_secrand32, extra_input32 */
+    memcpy(key_work, key_src, sizeof(key_work));
+    memcpy(sr_work, sr_src, sizeof(sr_work));
+    memcpy(extra_work, extra_src, sizeof(extra_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(sr_work, sizeof(sr_work));
+    SECP256K1_CHECKMEM_UNDEFINE(extra_work, sizeof(extra_work));
+    ret = BK_FN(musig_nonce_gen)(ctx, &secnonce, &pubnonce, sr_work, key_work, &pk, msg, &cache, extra_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+
+    /* musig_nonce_gen with NULL seckey and poisoned session_secrand32 */
+    memcpy(sr_work, sr_src, sizeof(sr_work));
+    SECP256K1_CHECKMEM_UNDEFINE(sr_work, sizeof(sr_work));
+    ret = BK_FN(musig_nonce_gen)(ctx, &secnonce, &pubnonce, sr_work, NULL, &pk, msg, &cache, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+
+    /* musig_nonce_gen with invalid zero and overflow seckeys */
+    memset(key_work, 0, sizeof(key_work));
+    memcpy(sr_work, sr_src, sizeof(sr_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(sr_work, sizeof(sr_work));
+    ret = BK_FN(musig_nonce_gen)(ctx, &secnonce, &pubnonce, sr_work, key_work, &pk, msg, &cache, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    memset(key_work, 0xff, sizeof(key_work));
+    memcpy(sr_work, sr_src, sizeof(sr_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(sr_work, sizeof(sr_work));
+    ret = BK_FN(musig_nonce_gen)(ctx, &secnonce, &pubnonce, sr_work, key_work, &pk, msg, &cache, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    /* musig_nonce_gen with all-zero session_secrand32 */
+    memset(sr_work, 0, sizeof(sr_work));
+    SECP256K1_CHECKMEM_UNDEFINE(sr_work, sizeof(sr_work));
+    ret = BK_FN(musig_nonce_gen)(ctx, &secnonce, &pubnonce, sr_work, NULL, &pk, msg, &cache, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    /* musig_nonce_gen_counter with freshly created poisoned keypair and poisoned extra_input32 */
+    memcpy(key_work, key_src, sizeof(key_work));
+    memcpy(extra_work, extra_src, sizeof(extra_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+    SECP256K1_CHECKMEM_UNDEFINE(extra_work, sizeof(extra_work));
+    ret = BK_FN(musig_nonce_gen_counter)(ctx, &secnonce, &pubnonce, 42, &kp, msg, &cache, extra_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+
+    /* musig_partial_sign with explicitly poisoned secnonce scalars and keypair secret */
+    CHECK(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptr, 1) == 1);
+    CHECK(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, &cache) == 1);
+    SECP256K1_CHECKMEM_UNDEFINE(&secnonce.data[4], 2 * BK_L);
+    SECP256K1_CHECKMEM_UNDEFINE(&kp.data[0], BK_L);
+    ret = BK_FN(musig_partial_sign)(ctx, &partial_sig, &secnonce, &kp, &cache, &session);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&partial_sig, sizeof(partial_sig));
+    CHECK(ret == 1);
+
+    /* Also test musig_partial_sign using a secnonce produced by musig_nonce_gen. */
+    memcpy(key_work, key_src, sizeof(key_work));
+    memcpy(sr_work, sr_src, sizeof(sr_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(sr_work, sizeof(sr_work));
+    ret = BK_FN(musig_nonce_gen)(ctx, &secnonce, &pubnonce, sr_work, key_work, &pk, msg, &cache, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+    CHECK(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptr, 1) == 1);
+    CHECK(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, &cache) == 1);
+    SECP256K1_CHECKMEM_UNDEFINE(&secnonce.data[4], 2 * BK_L);
+    SECP256K1_CHECKMEM_UNDEFINE(&kp.data[0], BK_L);
+    ret = BK_FN(musig_partial_sign)(ctx, &partial_sig, &secnonce, &kp, &cache, &session);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&partial_sig, sizeof(partial_sig));
+    CHECK(ret == 1);
+
+    BK_FN(context_destroy)(ctx);
+#endif
+}
+
 int main(void) {
     if (!SECP256K1_CHECKMEM_RUNNING()) {
         fprintf(stderr, "This test can only usefully be run inside valgrind because it was not compiled under msan.\n");
@@ -703,6 +824,7 @@ int main(void) {
     run_api_ctime_tests();
     run_extrakeys_schnorrsig_ctime_tests();
     run_ecdh_recovery_ctime_tests();
+    run_musig_ctime_tests();
     printf("bk%d: ctime tests passed\n", BK_CURVE);
     return EXIT_SUCCESS;
 }

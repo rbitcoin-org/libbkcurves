@@ -955,4 +955,8 @@ static void bk_xmd(const secp256k1_hash_ctx *hash_ctx, unsigned char *out, size_
 # include "modules/schnorrsig/main_impl.h"
 #endif
 
+#ifdef ENABLE_MODULE_MUSIG
+# include "modules/musig/main_impl.h"
+#endif
+
 #endif /* BK_IMPL_H */
