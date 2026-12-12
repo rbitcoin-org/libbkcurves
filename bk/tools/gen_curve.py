@@ -762,7 +762,7 @@ def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_s
 
     w("    const uint64_t *an = a->n, *bn = b->n;")
     w("    uint64_t sa0, sa1, sa2, sb0, sb1, sb2;")
-    w("    uint128_t p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, m22, m23, m24, q, f, v;")
+    w("    uint128_t p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, q, f, v;")
     if use_3x3:
         w("    uint128_t d0, d1, d2;")
     w("    uint64_t h0, h1, h2, h3, h4, h5, h6, h7, h8;")
@@ -784,17 +784,17 @@ def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_s
         w("    if (EXPECT(((uint64_t)(p13 >> 64) >> 63) != 0, 0)) { r->n[0] = (uint64_t)p13; return; }")
     e = bk("an[3]", "an[4]", "an[5]", "bn[3]", "bn[4]", "bn[5]")
     w("    v = %s;" % e[2])
-    w("    m22 = (uint128_t)an[6] * bn[8] + (uint128_t)an[7] * bn[7] + (uint128_t)an[8] * bn[6];")
-    w("    p5 = (uint128_t)0 - v; p8 = v - m22; q = p11 - v - m22; h2 = (uint64_t)q & 0x%xULL; h3 = (uint64_t)(q >> %d);" % (M, R))
+    w("    q = (uint128_t)an[6] * bn[8] + (uint128_t)an[7] * bn[7] + (uint128_t)an[8] * bn[6];")
+    w("    h5 = (uint64_t)q & 0x%xULL; h6 = (uint64_t)(q >> %d);" % (M, R))
+    w("    p5 = (uint128_t)0 - v; p8 = v - q; q = p11 - v - q; h2 = (uint64_t)q & 0x%xULL; h3 = (uint64_t)(q >> %d);" % (M, R))
     w("    v = %s;" % e[3])
-    w("    m23 = (uint128_t)an[7] * bn[8] + (uint128_t)an[8] * bn[7];")
-    w("    p6 -= v; p9 += v - m23; q = p12 - v - m23; h3 += (uint64_t)q & 0x%xULL; h4 = (uint64_t)(q >> %d);" % (M, R))
+    w("    q = (uint128_t)an[7] * bn[8] + (uint128_t)an[8] * bn[7];")
+    w("    h6 += (uint64_t)q & 0x%xULL; h7 = (uint64_t)(q >> %d);" % (M, R))
+    w("    p6 -= v; p9 += v - q; q = p12 - v - q; h3 += (uint64_t)q & 0x%xULL; h4 = (uint64_t)(q >> %d);" % (M, R))
     w("    v = %s;" % e[4])
-    w("    m24 = (uint128_t)an[8] * bn[8];")
-    w("    p7 -= v; p10 += v - m24; q = p13 - v - m24; h4 += (uint64_t)q & 0x%xULL; h5 = (uint64_t)(q >> %d);" % (M, R))
-    w("    h5 += (uint64_t)m22 & 0x%xULL; h6 = (uint64_t)(m22 >> %d);" % (M, R))
-    w("    h6 += (uint64_t)m23 & 0x%xULL; h7 = (uint64_t)(m23 >> %d);" % (M, R))
-    w("    h7 += (uint64_t)m24 & 0x%xULL; h8 = (uint64_t)(m24 >> %d);" % (M, R))
+    w("    q = (uint128_t)an[8] * bn[8];")
+    w("    h7 += (uint64_t)q & 0x%xULL; h8 = (uint64_t)(q >> %d);" % (M, R))
+    w("    p7 -= v; p10 += v - q; q = p13 - v - q; h4 += (uint64_t)q & 0x%xULL; h5 += (uint64_t)(q >> %d);" % (M, R))
     w("    v = %s; p3 = (uint128_t)0 - v; p6 += v; p9 -= v;" % e[0])
     w("    v = %s; p4 = (uint128_t)0 - v; p7 += v; p10 -= v;" % e[1])
     if leaf_split >= 1:
@@ -1291,9 +1291,7 @@ def emit_field_mul_header(name, lay, lay32, p):
             "#if defined(SECP256K1_INT128_NATIVE)",
             "#define BK_FE_HAS_MUL_LOW 1",
             "static void bk_fe_mul_low_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
-            "#if defined(__APPLE__) && defined(__aarch64__)",
-            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=True),
-            "#elif defined(__aarch64__) && defined(__clang__)",
+            "#if defined(__aarch64__) && defined(__clang__) && !defined(__APPLE__)",
             emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, leaf_split=3),
             "#elif defined(__aarch64__)",
             emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False),

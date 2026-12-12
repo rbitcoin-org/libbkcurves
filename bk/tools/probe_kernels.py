@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Temporary multi-arch kernel probe for bk511 (9x57): refines leaf BB splits
-for Clang 18 on Neoverse-N2 (mul_lowpar, mul_compact, sqrn_inter)."""
+"""Temporary multi-arch kernel + phase profiler for bk511 (9x57)."""
 import os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -17,105 +16,72 @@ TOPM = (1 << TOP) - 1
 LAY = gen_curve.LAYOUTS["bk511"]
 
 
-def gen_mul_lowpar_custom(splits, serial_s=False):
-    code = gen_curve.emit_mul_kara3_lowpar(
-        LAY, K, C, FOLD, serial_s=serial_s, use_3x3=False, leaf_split=0
-    )
-    if "d12" in splits:
-        code = code.replace(
-            "    sa0 = an[3]; sa1 = an[4]; sa2 = an[5];",
-            "    if (EXPECT(((uint64_t)(p13 >> 64) >> 63) != 0, 0)) { r->n[0] = (uint64_t)p13; return; }\n    sa0 = an[3]; sa1 = an[4]; sa2 = an[5];"
-        )
-    if "m1_mid" in splits:
-        code = code.replace(
-            "    v = (uint128_t)sa0 * sb0; p3 = (uint128_t)0 - v;",
-            "    if (EXPECT((h8 >> 63) != 0, 0)) { r->n[0] = h8; return; }\n    v = (uint128_t)sa0 * sb0; p3 = (uint128_t)0 - v;"
-        )
-    if "m1" in splits:
-        code = code.replace(
-            "    sa0 = an[0]+an[6];",
-            "    if (EXPECT((h8 >> 63) != 0, 0)) { r->n[0] = h8; return; }\n    sa0 = an[0]+an[6];"
-        )
-    if "m0_h" in splits:
-        code = code.replace(
-            "    v = (uint128_t)sa0 * sb0; p3 -= v;",
-            "    if (EXPECT(h1 == ~(uint64_t)0, 0)) { r->n[0] = h1; return; }\n    v = (uint128_t)sa0 * sb0; p3 -= v;"
-        )
-    if "m0" in splits:
-        if serial_s:
-            code = code.replace(
-                "    sa0 = an[0]+an[3];",
-                "    if (EXPECT(((uint64_t)q >> 63) != 0, 0)) { r->n[0] = (uint64_t)q; return; }\n    sa0 = an[0]+an[3];"
-            )
-        else:
-            code = code.replace(
-                "    sa0 = an[0]+an[3];",
-                "    if (EXPECT((sc >> 63) != 0, 0)) { r->n[0] = sc; return; }\n    sa0 = an[0]+an[3];"
-            )
-    if "d01_mid" in splits:
-        if serial_s:
-            code = code.replace(
-                "    q += p6 +",
-                "    if (EXPECT(((uint64_t)(q >> 64) >> 63) != 0, 0)) { r->n[0] = (uint64_t)q; return; }\n    q += p6 +"
-            )
-        else:
-            code = code.replace(
-                "    q = p6 +",
-                "    if (EXPECT(sc == ~(uint64_t)0, 0)) { r->n[0] = sc; return; }\n    q = p6 +"
-            )
-    return code
+def gen_sqr_low_flat_early():
+    """emit_sqr_low_9(flat=True) writing r->n[3..7] immediately (kills s3..s7)."""
+    def col_expr(k):
+        ts = []
+        for i in range(max(0, k - N + 1), min(k, N - 1) + 1):
+            j = k - i
+            if i < j:
+                ts.append("(uint128_t)(a%d * 2) * a%d" % (i, j))
+            elif i == j:
+                ts.append("(uint128_t)a%d * a%d" % (i, i))
+        return " + ".join(ts)
+
+    o = []
+    w = o.append
+    w("    uint64_t " + ", ".join("a%d = a->n[%d]" % (i, i) for i in range(N)) + ";")
+    w("    uint64_t " + ", ".join("h%d" % i for i in range(N)) + ";")
+    w("    uint64_t s0, s1, s2_lo, s, sc, prev_hi, s8, top;")
+    w("    uint128_t q, f;")
+    w("    q = %s; h0 = (uint64_t)q & 0x%xULL; h1 = (uint64_t)(q >> %d);" % (col_expr(9), M, R))
+    for k in range(1, 7):
+        w("    q = %s; h%d += (uint64_t)q & 0x%xULL; h%d = (uint64_t)(q >> %d);" % (col_expr(9 + k), k, M, k + 1, R))
+    w("    q = %s; h7 += (uint64_t)q & 0x%xULL; h8 = (uint64_t)(q >> %d);" % (col_expr(16), M, R))
+    w("    q = %s + (uint128_t)h0 * 0x%xULL; s0 = (uint64_t)q & 0x%xULL; sc = (uint64_t)(q >> %d);" % (col_expr(0), FOLD, M, R))
+    w("    q = %s + (uint128_t)h1 * 0x%xULL; s1 = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d);" % (col_expr(1), FOLD, M, R))
+    w("    q = %s + (uint128_t)h2 * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); s2_lo = s & 0x%xULL; prev_hi = s >> %d;" % (col_expr(2), FOLD, M, R, M, R))
+    for k in range(3, 8):
+        w("    q = %s + (uint128_t)h%d * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); r->n[%d] = (s & 0x%xULL) + prev_hi; prev_hi = s >> %d;" % (col_expr(k), k, FOLD, M, R, k, M, R))
+    w("    q = %s + (uint128_t)h8 * 0x%xULL; s8 = sc + ((uint64_t)q & 0x%xULL); top = (uint64_t)(q >> %d);" % (col_expr(8), FOLD, M, R))
+    w("    f = (uint128_t)s0 + (uint128_t)top * 0x%xULL + (uint128_t)(s8 >> %d) * 0x%xULL; s8 &= 0x%xULL;" % (FOLD, TOP, C, TOPM))
+    w("    r->n[8] = s8 + prev_hi;")
+    w("    r->n[0] = (uint64_t)f & 0x%xULL; f = (f >> %d) + (s1 & 0x%xULL); r->n[1] = (uint64_t)f & 0x%xULL;" % (M, R, M, M))
+    w("    r->n[2] = s2_lo + (s1 >> %d) + (uint64_t)(f >> %d);" % (R, R))
+    return "\n".join(o)
 
 
-def gen_mul_cmp_l4():
-    """General mag <= 8 emit_mul_kara3_compact with leaf4 BB splits."""
-    code = gen_curve.emit_mul_kara3_compact(LAY, K, C, FOLD)
-    code = code.replace(
-        "    sa0 = an[3]; sa1 = an[4]; sa2 = an[5];",
-        "    if (EXPECT(((uint64_t)(p13 >> 64) >> 63) != 0, 0)) { bk_fe_mul_inner(r, a, b); return; }\n    sa0 = an[3]; sa1 = an[4]; sa2 = an[5];"
-    )
-    code = code.replace(
-        "    sa0 = an[0]+an[6];",
-        "    if (EXPECT((h8 >> 63) != 0, 0)) { r->n[0] = h8; return; }\n    sa0 = an[0]+an[6];"
-    )
-    code = code.replace(
-        "    sa0 = an[0]+an[3];",
-        "    if (EXPECT((uint64_t)c == ~(uint64_t)0, 0)) { bk_fe_mul_inner(r, a, b); return; }\n    sa0 = an[0]+an[3];"
-    )
-    return code
+def gen_sqr_low_inter_flat():
+    def col_expr(k):
+        ts = []
+        for i in range(max(0, k - N + 1), min(k, N - 1) + 1):
+            j = k - i
+            if i < j:
+                ts.append("(uint128_t)(a%d * 2) * a%d" % (i, j))
+            elif i == j:
+                ts.append("(uint128_t)a%d * a%d" % (i, i))
+        return " + ".join(ts)
 
-
-def gen_mul_cmp_l4_leaf():
-    """General mag <= 8 emit_mul_kara3_compact with pure LEAF BB splits (no calls!)."""
-    code = gen_curve.emit_mul_kara3_compact(LAY, K, C, FOLD)
-    # After D12: p13 <= 3*(32*M)^2? Actually D12_4 = (a5+a8)*(b5+b8) <= (20*M)^2 = 400*M^2 < 2^123,
-    # M2_1 = a6*b7+a7*b6 <= 2*(16*M)^2 = 512*M^2 < 2^124, so p13 < 912*M^2 < 2^125 < 2^127!
-    code = code.replace(
-        "    sa0 = an[3]; sa1 = an[4]; sa2 = an[5];",
-        "    if (EXPECT(((uint64_t)(p13 >> 64) >> 63) != 0, 0)) { r->n[0] = (uint64_t)p13; return; }\n    sa0 = an[3]; sa1 = an[4]; sa2 = an[5];"
-    )
-    # After M1: h8 <= (16*TOPM)^2 >> 57 = 2^61 < 2^63!
-    code = code.replace(
-        "    sa0 = an[0]+an[6];",
-        "    if (EXPECT((h8 >> 63) != 0, 0)) { r->n[0] = h8; return; }\n    sa0 = an[0]+an[6];"
-    )
-    # After M0 (t2): c = q2 >> 57 <= (3*256*M^2 + 8*256*M*fold) >> 57 < 2^67 -> (c >> 64) < 8!
-    # Wait: Clang's KnownBits may prove (c >> 64) < 128 since c was shifted right by 57.
-    # Instead test (h1 >> 63)? No, h1 = c & M has bit 63 = 0. Test (uint64_t)(c >> 32) == ~(uint64_t)0? No, c >> 32 < 2^35.
-    # Test (uint64_t)c == ~(uint64_t)0? Even better: t2 + h8 >= 2^63 (t2 < 2^57, h8 <= 2^61 -> t2 + h8 < 2^62 < 2^63)!
-    code = code.replace(
-        "    sa0 = an[0]+an[3];",
-        "    if (EXPECT(((t2 + h8) >> 63) != 0, 0)) { r->n[0] = t2; return; }\n    sa0 = an[0]+an[3];"
-    )
-    return code
-
-
-def gen_sqrn_inter_leaf2():
-    code = gen_curve.emit_sqr_n_inter(LAY, K, C, FOLD)
-    code = code.replace(
-        "        q = (((uint128_t)(a4 * 2) * a8 + (uint128_t)(a5 * 2) * a7) + (uint128_t)a6 * a6);",
-        "        if (EXPECT(((hc | s4) >> 63) != 0, 0)) break;\n        q = (((uint128_t)(a4 * 2) * a8 + (uint128_t)(a5 * 2) * a7) + (uint128_t)a6 * a6);"
-    )
-    return code
+    o = []
+    w = o.append
+    w("    uint64_t " + ", ".join("a%d = a->n[%d]" % (i, i) for i in range(N)) + ";")
+    w("    uint64_t h, hc, sc, s, s0, s1, s2_lo, prev_hi, s8, top;")
+    w("    uint128_t q, f;")
+    w("    q = %s; h = (uint64_t)q & 0x%xULL; hc = (uint64_t)(q >> %d);" % (col_expr(9), M, R))
+    w("    q = %s + (uint128_t)h * 0x%xULL; s0 = (uint64_t)q & 0x%xULL; sc = (uint64_t)(q >> %d);" % (col_expr(0), FOLD, M, R))
+    w("    q = %s; h = hc + ((uint64_t)q & 0x%xULL); hc = (uint64_t)(q >> %d);" % (col_expr(10), M, R))
+    w("    q = %s + (uint128_t)h * 0x%xULL; s1 = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d);" % (col_expr(1), FOLD, M, R))
+    w("    q = %s; h = hc + ((uint64_t)q & 0x%xULL); hc = (uint64_t)(q >> %d);" % (col_expr(11), M, R))
+    w("    q = %s + (uint128_t)h * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); s2_lo = s & 0x%xULL; prev_hi = s >> %d;" % (col_expr(2), FOLD, M, R, M, R))
+    for k in range(3, 8):
+        w("    q = %s; h = hc + ((uint64_t)q & 0x%xULL); hc = (uint64_t)(q >> %d);" % (col_expr(9 + k), M, R))
+        w("    q = %s + (uint128_t)h * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); r->n[%d] = (s & 0x%xULL) + prev_hi; prev_hi = s >> %d;" % (col_expr(k), FOLD, M, R, k, M, R))
+    w("    q = %s + (uint128_t)hc * 0x%xULL; s8 = sc + ((uint64_t)q & 0x%xULL); top = (uint64_t)(q >> %d);" % (col_expr(8), FOLD, M, R))
+    w("    f = (uint128_t)s0 + (uint128_t)top * 0x%xULL + (uint128_t)(s8 >> %d) * 0x%xULL; s8 &= 0x%xULL;" % (FOLD, TOP, C, TOPM))
+    w("    r->n[8] = s8 + prev_hi;")
+    w("    r->n[0] = (uint64_t)f & 0x%xULL; f = (f >> %d) + (s1 & 0x%xULL); r->n[1] = (uint64_t)f & 0x%xULL;" % (M, R, M, M))
+    w("    r->n[2] = s2_lo + (s1 >> %d) + (uint64_t)(f >> %d);" % (R, R))
+    return "\n".join(o)
 
 
 src = r'''
@@ -124,74 +90,39 @@ src = r'''
 #include <stdlib.h>
 #include <string.h>
 #define BK_CURVE 511
-#include "bk_curve.h"
-#include "field_impl.h"
+#define ECMULT_WINDOW_SIZE 15
+#include "bk_impl.h"
 #include "testdata/bk511.h"
+#include "testdata/bk511_sigs.h"
 #include "../perf/bench_timer.h"
 
 __attribute__((noinline))
-static void mul_k3_9reg(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
-''' + gen_curve.emit_mul_kara3_9reg(LAY, K, C, FOLD) + r'''
+static void mul_km2_0(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
+''' + gen_curve.emit_mul_kara3_lowpar(LAY, K, C, FOLD, serial_s=False, leaf_split=0) + r'''
 }
 __attribute__((noinline))
-static void mul_cmp_l4_leaf(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
-''' + gen_mul_cmp_l4_leaf() + r'''
+static void mul_km2_2(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
+''' + gen_curve.emit_mul_kara3_lowpar(LAY, K, C, FOLD, serial_s=False, leaf_split=2) + r'''
 }
 __attribute__((noinline))
-static void mul_l4_base(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
-''' + gen_mul_lowpar_custom({"d12", "m1", "m0"}) + r'''
+static void mul_km2_3(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
+''' + gen_curve.emit_mul_kara3_lowpar(LAY, K, C, FOLD, serial_s=False, leaf_split=3) + r'''
 }
 __attribute__((noinline))
-static void mul_l4_m1mid(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
-''' + gen_mul_lowpar_custom({"d12", "m1_mid", "m0"}) + r'''
+static void sqr_flat(secp256k1_fe *r, const secp256k1_fe *a) {
+''' + gen_curve.emit_sqr_low_9(LAY, K, C, FOLD, flat=True) + r'''
 }
 __attribute__((noinline))
-static void mul_l5_d01(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
-''' + gen_mul_lowpar_custom({"d12", "m1", "m0", "d01_mid"}) + r'''
+static void sqr_flat_early(secp256k1_fe *r, const secp256k1_fe *a) {
+''' + gen_sqr_low_flat_early() + r'''
 }
 __attribute__((noinline))
-static void mul_l4_m0h(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
-''' + gen_mul_lowpar_custom({"d12", "m1", "m0_h"}) + r'''
-}
-__attribute__((noinline))
-static void mul_l5_m0h(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
-''' + gen_mul_lowpar_custom({"d12", "m1", "m0_h", "m0"}) + r'''
-}
-__attribute__((noinline))
-static void mul_l4_ss(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
-''' + gen_mul_lowpar_custom({"d12", "m1", "m0"}, serial_s=True) + r'''
-}
-__attribute__((noinline))
-static void sqrn_inter(secp256k1_fe *r, int n) {
-''' + gen_curve.emit_sqr_n_inter(LAY, K, C, FOLD) + r'''
-}
-__attribute__((noinline))
-static void sqrn_inter_l2(secp256k1_fe *r, int n) {
-''' + gen_sqrn_inter_leaf2() + r'''
+static void sqr_inter_flat(secp256k1_fe *r, const secp256k1_fe *a) {
+''' + gen_sqr_low_inter_flat() + r'''
 }
 
-static void check_mul(const char *name, void (*fn)(secp256k1_fe*, const secp256k1_fe*, const secp256k1_fe*), int b8) {
-    int i;
-    for (i = 0; i < TD_FE_COUNT; i++) {
-        secp256k1_fe a, b, r, r2; unsigned char buf[BK_FE_BYTES], buf2[BK_FE_BYTES];
-        secp256k1_fe_set_bytes_limit(&a, td_fe_a[i]); secp256k1_fe_set_bytes_limit(&b, td_fe_b[i]);
-        fn(&r, &a, &b); secp256k1_fe_normalize(&r); secp256k1_fe_get_bytes(buf, &r);
-        if (memcmp(buf, td_fe_mul[i], BK_FE_BYTES) != 0) { printf("FAIL %s [%d]\n", name, i); exit(1); }
-        secp256k1_fe_sub(&b, &a, &b, 6);
-        secp256k1_fe_mul(&r2, &a, &b); secp256k1_fe_normalize(&r2); secp256k1_fe_get_bytes(buf2, &r2);
-        r = a; fn(&r, &r, &b); secp256k1_fe_normalize(&r); secp256k1_fe_get_bytes(buf, &r);
-        if (memcmp(buf, buf2, BK_FE_BYTES) != 0) { printf("FAIL %s sub6 [%d]\n", name, i); exit(1); }
-    }
-    if (b8) {
-        secp256k1_fe a, b, r; unsigned char buf[BK_FE_BYTES];
-        secp256k1_fe_get_bounds(&a, 8); secp256k1_fe_get_bounds(&b, 8);
-        fn(&r, &a, &b); secp256k1_fe_normalize(&r); secp256k1_fe_get_bytes(buf, &r);
-        if (memcmp(buf, td_fe_bounds[0], BK_FE_BYTES) != 0) { printf("FAIL %s bounds(8)\n", name); exit(1); }
-    }
-}
-static void bench_mul(const char *name, void (*fn)(secp256k1_fe*, const secp256k1_fe*, const secp256k1_fe*), int b8) {
+static void bench_mul(const char *name, void (*fn)(secp256k1_fe*, const secp256k1_fe*, const secp256k1_fe*)) {
     secp256k1_fe x, y; int rep, i, iters = 1500000; double best = 1e30;
-    check_mul(name, fn, b8);
     secp256k1_fe_set_bytes_limit(&x, td_fe_a[20]); secp256k1_fe_set_bytes_limit(&y, td_fe_b[20]);
     for (rep = 0; rep < 5; rep++) {
         int64_t t0 = bench_now_ns();
@@ -200,33 +131,94 @@ static void bench_mul(const char *name, void (*fn)(secp256k1_fe*, const secp256k
     }
     printf("MUL %-18s %6.2f ns  (sink=%d)\n", name, best, (int)(x.n[0] & 1));
 }
-static void bench_sqrn(const char *name, void (*fn)(secp256k1_fe*, int)) {
-    secp256k1_fe x, ref; unsigned char b1[BK_FE_BYTES], b2[BK_FE_BYTES];
-    int rep, i, iters = 10000; double best = 1e30;
-    secp256k1_fe_set_bytes_limit(&x, td_fe_a[20]); ref = x;
-    fn(&x, 37); bk_fe_sqr_n_inner(&ref, 37);
-    secp256k1_fe_normalize(&x); secp256k1_fe_get_bytes(b1, &x);
-    secp256k1_fe_normalize(&ref); secp256k1_fe_get_bytes(b2, &ref);
-    if (memcmp(b1, b2, BK_FE_BYTES) != 0) { printf("FAIL %s\n", name); exit(1); }
+static void bench_sqr(const char *name, void (*fn)(secp256k1_fe*, const secp256k1_fe*)) {
+    secp256k1_fe x; int rep, i, iters = 1500000; double best = 1e30;
     secp256k1_fe_set_bytes_limit(&x, td_fe_a[20]);
     for (rep = 0; rep < 5; rep++) {
         int64_t t0 = bench_now_ns();
-        for (i = 0; i < iters; i++) fn(&x, 240);
-        best = bench_min(best, (double)(bench_now_ns() - t0) / ((double)iters * 240.0));
+        for (i = 0; i < iters; i++) fn(&x, &x);
+        best = bench_min(best, (double)(bench_now_ns() - t0) / iters);
     }
-    printf("SQRN %-17s %6.2f ns/sqr  (sink=%d)\n", name, best, (int)(x.n[0] & 1));
+    printf("SQR %-18s %6.2f ns  (sink=%d)\n", name, best, (int)(x.n[0] & 1));
 }
+
+static void profile_phases(void) {
+    bk511_pubkey pks[64];
+    unsigned char sigs[64][128], pkb[64][64], msgs[64][32];
+    int i, rep, ok = 0;
+    int64_t t0, t_parse = 0, t_rdec = 0, t_chal = 0, t_hgcd = 0, t_wnaf = 0, t_ecmult = 0, t_tot = 0;
+    bk511_init();
+    for (i = 0; i < 64; i++) {
+        int j = i % TD_BENCH_COUNT;
+        memcpy(sigs[i], td_bench[j].sig, 128);
+        memcpy(pkb[i], td_bench[j].pk, 64);
+        memcpy(msgs[i], td_bench_msgs + td_bench[j].msgoff, 32);
+        bk511_pubkey_parse(&pks[i], pkb[i]);
+    }
+    for (rep = 0; rep < 40; rep++) {
+        for (i = 0; i < 64; i++) {
+            bk511_pubkey pk_tmp;
+            bk_pubkey_inner inner;
+            secp256k1_scalar s, e, v, w;
+            secp256k1_ge pk, rge;
+            uint64_t v1[3], v2[3], u1[3], u2[3];
+            uint16_t r_ops[64], p_ops[64];
+            bk_g_op g_ops[64];
+            uint64_t ma[BK_SC_HALF_WORDS], mb[BK_SC_HALF_WORDS];
+            int over, bR, bP, sa, sb, g_cnt = 0;
+            t0 = bench_now_ns();
+            ok += bk511_pubkey_parse(&pk_tmp, pkb[i]);
+            t_parse += bench_now_ns() - t0;
+
+            t0 = bench_now_ns();
+            secp256k1_scalar_set_bytes(&s, sigs[i] + BK_L, &over);
+            ok += bk_ge_decode(&rge, sigs[i]);
+            t_rdec += bench_now_ns() - t0;
+
+            memcpy(&inner, pks[i].data, sizeof(inner));
+            secp256k1_ge_from_storage(&pk, &inner.point);
+            t0 = bench_now_ns();
+            bk_challenge(&e, sigs[i], inner.enc, msgs[i], 32);
+            t_chal += bench_now_ns() - t0;
+
+            t0 = bench_now_ns();
+            ok += bk_scalar_eisenstein_hgcd(v1, v2, u1, u2, &v, &e);
+            secp256k1_scalar_mul(&w, &v, &s);
+            secp256k1_scalar_negate(&w, &w);
+            t_hgcd += bench_now_ns() - t0;
+
+            t0 = bench_now_ns();
+            ok += bk_eisenstein_wnaf3_ops(r_ops, &bR, v1, v2);
+            ok += bk_eisenstein_wnaf3_ops(p_ops, &bP, u1, u2);
+            bk_scalar_split_lambda_mag(ma, &sa, mb, &sb, &w);
+            ok += bk_wnaf_half_emit(g_ops, &g_cnt, 0, ma, sa);
+            ok += bk_wnaf_half_emit(g_ops, &g_cnt, 1, mb, sb);
+            t_wnaf += bench_now_ns() - t0;
+
+            t0 = bench_now_ns();
+            ok += bk_ecmult_verify_4d(&rge, &pk, v1, v2, u1, u2, &w);
+            t_ecmult += bench_now_ns() - t0;
+
+            t0 = bench_now_ns();
+            ok += bk511_schnorr_verify(sigs[i], msgs[i], 32, &pks[i]);
+            t_tot += bench_now_ns() - t0;
+        }
+    }
+    {
+        double d = 40.0 * 64.0 * 1000.0;
+        printf("PHASE parse=%.2f rdec=%.2f chal=%.2f hgcd=%.2f wnaf=%.2f ecmult4d=%.2f verify=%.2f (ok=%d)\n",
+               t_parse/d, t_rdec/d, t_chal/d, t_hgcd/d, t_wnaf/d, t_ecmult/d, t_tot/d, ok);
+    }
+}
+
 int main(void) {
-    bench_mul("k3_9reg (64m)", mul_k3_9reg, 1);
-    bench_mul("cmp_l4_leaf (m8)", mul_cmp_l4_leaf, 1);
-    bench_mul("l4_base (64m)", mul_l4_base, 0);
-    bench_mul("l4_m1mid (64m)", mul_l4_m1mid, 0);
-    bench_mul("l5_d01 (64m)", mul_l5_d01, 0);
-    bench_mul("l4_m0h (64m)", mul_l4_m0h, 0);
-    bench_mul("l5_m0h (64m)", mul_l5_m0h, 0);
-    bench_mul("l4_ss (64m)", mul_l4_ss, 0);
-    bench_sqrn("inter (55m)", sqrn_inter);
-    bench_sqrn("inter_l2 (55m)", sqrn_inter_l2);
+    bench_mul("km2_0 (64m)", mul_km2_0);
+    bench_mul("km2_2 (64m)", mul_km2_2);
+    bench_mul("km2_3 (64m)", mul_km2_3);
+    bench_sqr("flat (55m)", sqr_flat);
+    bench_sqr("flat_early (55m)", sqr_flat_early);
+    bench_sqr("inter_flat (55m)", sqr_inter_flat);
+    profile_phases();
     return 0;
 }
 '''
@@ -246,14 +238,14 @@ subprocess.check_call(cmd)
 
 try:
     dis = subprocess.check_output(["objdump", "-d", binf], text=True, stderr=subprocess.DEVNULL)
-    for fn in ("mul_k3_9reg", "mul_cmp_l4_leaf", "mul_l4_base", "mul_l4_m1mid",
-               "mul_l5_d01", "mul_l4_m0h", "mul_l5_m0h", "mul_l4_ss", "sqrn_inter", "sqrn_inter_l2"):
+    for fn in ("mul_km2_0", "mul_km2_2", "mul_km2_3", "sqr_flat", "sqr_flat_early", "sqr_inter_flat",
+               "bk_fe_mul_low_inner", "bk_fe_mul_inner", "bk_fe_sqr_low_inner", "bk_fe_sqr_n_inner",
+               "bk_gej_add_xy_var", "bk_gej_add_zinv_xy_var", "bk_ecmult_verify_4d"):
         m = re.search(r"<_?" + fn + r">:\n(.*?)(?:\n\n|\Z)", dis, re.S)
         if m:
             lines = [l for l in m.group(1).splitlines() if "\t" in l]
             sp = sum(1 for l in lines if "sp," in l or "%rsp" in l or "[sp" in l)
             muls = sum(1 for l in lines if re.search(r"\b(mul|umulh|mulq)\b", l))
-            br = sum(1 for l in lines if re.search(r"\b(tbz|tbnz|cbz|cbnz|b\.|je|jne|js|jns|jl|jge)\b", l))
-            print("DIS %-18s insns=%4d  sp_ops=%3d  muls=%3d  br=%2d" % (fn, len(lines), sp, muls, br))
+            print("DIS %-22s insns=%4d  sp_ops=%3d  muls=%3d" % (fn, len(lines), sp, muls))
 except Exception:
     pass
