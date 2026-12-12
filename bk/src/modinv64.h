@@ -8,6 +8,7 @@
 #define SECP256K1_MODINV64_H
 
 #include "util.h"
+#include "bk_curve.h"
 
 #ifndef SECP256K1_WIDEMUL_INT128
 #error "modinv64 requires 128-bit wide multiplication support"
@@ -15,13 +16,13 @@
 
 /* A signed 62-bit limb representation of integers.
  *
- * Its value is sum(v[i] * 2^(62*i), i=0..4). */
+ * Its value is sum(v[i] * 2^(62*i), i=0..BK_MODINV64_LIMBS-1). */
 typedef struct {
-    int64_t v[5];
+    int64_t v[BK_MODINV64_LIMBS];
 } secp256k1_modinv64_signed62;
 
 typedef struct {
-    /* The modulus in signed62 notation, must be odd and in [3, 2^256]. */
+    /* The modulus in signed62 notation, must be odd and fit in BK_MODINV64_LIMBS-1 limbs plus 60 bits. */
     secp256k1_modinv64_signed62 modulus;
 
     /* modulus^{-1} mod 2^62 */
@@ -35,13 +36,5 @@ typedef struct {
  * On output, all of x's limbs will be in [0, 2^62).
  */
 static void secp256k1_modinv64_var(secp256k1_modinv64_signed62 *x, const secp256k1_modinv64_modinfo *modinfo);
-
-/* Same as secp256k1_modinv64_var, but constant time in x (not in the modulus). */
-static void secp256k1_modinv64(secp256k1_modinv64_signed62 *x, const secp256k1_modinv64_modinfo *modinfo);
-
-/* Compute the Jacobi symbol for (x | modinfo->modulus). x must be coprime with modulus (and thus
- * cannot be 0, as modulus >= 3). All limbs of x must be non-negative. Returns 0 if the result
- * cannot be computed. */
-static int secp256k1_jacobi64_maybe_var(const secp256k1_modinv64_signed62 *x, const secp256k1_modinv64_modinfo *modinfo);
 
 #endif /* SECP256K1_MODINV64_H */

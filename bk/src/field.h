@@ -8,12 +8,13 @@
 #define SECP256K1_FIELD_H
 
 #include "util.h"
+#include "bk_curve.h"
 
 /* This file defines the generic interface for working with secp256k1_fe
- * objects, which represent field elements (integers modulo 2^256 - 2^32 - 977).
+ * objects, which represent field elements (integers modulo the curve's p,
+ * from the curve header in curves/).
  *
- * The actual definition of the secp256k1_fe type depends on the chosen field
- * implementation; see the field_5x52.h and field_10x26.h files for details.
+ * The secp256k1_fe type is defined in field_nxr.h.
  *
  * All secp256k1_fe objects have implicit properties that determine what
  * operations are permitted on it. These are purely a function of what
@@ -37,39 +38,25 @@
 #  define SECP256K1_FE_VERIFY_FIELDS
 #endif
 
-#if defined(SECP256K1_WIDEMUL_INT128)
-#include "field_5x52.h"
-#elif defined(SECP256K1_WIDEMUL_INT64)
-#include "field_10x26.h"
-#else
-#error "Please select wide multiplication implementation"
+#if !defined(SECP256K1_WIDEMUL_INT128)
+#error "The bk field implementation requires 128-bit wide multiplication"
 #endif
+#include "field_nxr.h"
 
 #ifdef VERIFY
-/* Magnitude and normalized value for constants. */
-#define SECP256K1_FE_VERIFY_CONST(d7, d6, d5, d4, d3, d2, d1, d0) \
-    /* Magnitude is 0 for constant 0; 1 otherwise. */ \
-    , (((d7) | (d6) | (d5) | (d4) | (d3) | (d2) | (d1) | (d0)) != 0) \
-    /* Normalized is 1 unless sum(d_i<<(32*i) for i=0..7) exceeds field modulus. */ \
-    , (!(((d7) & (d6) & (d5) & (d4) & (d3) & (d2)) == 0xfffffffful && ((d1) == 0xfffffffful || ((d1) == 0xfffffffe && (d0 >= 0xfffffc2f)))))
+/* Constants are given normalized, with magnitude 1. */
+#define BK_FE_VERIFY_CONST , 1, 1
 #else
-#define SECP256K1_FE_VERIFY_CONST(d7, d6, d5, d4, d3, d2, d1, d0)
+#define BK_FE_VERIFY_CONST
 #endif
 
-/** This expands to an initializer for a secp256k1_fe valued sum((i*32) * d_i, i=0..7) mod p.
- *
- * It has magnitude 1, unless d_i are all 0, in which case the magnitude is 0.
- * It is normalized, unless sum(2^(i*32) * d_i, i=0..7) >= p.
- *
- * SECP256K1_FE_CONST_INNER is provided by the implementation.
- */
-#define SECP256K1_FE_CONST(d7, d6, d5, d4, d3, d2, d1, d0) {SECP256K1_FE_CONST_INNER((d7), (d6), (d5), (d4), (d3), (d2), (d1), (d0)) SECP256K1_FE_VERIFY_CONST((d7), (d6), (d5), (d4), (d3), (d2), (d1), (d0)) }
+/** Initializer for a secp256k1_fe from a braced list of normalized limbs. */
+#define BK_FE_CONST(limbs) {limbs BK_FE_VERIFY_CONST}
 
-static const secp256k1_fe secp256k1_fe_one = SECP256K1_FE_CONST(0, 0, 0, 0, 0, 0, 0, 1);
-static const secp256k1_fe secp256k1_const_beta = SECP256K1_FE_CONST(
-    0x7ae96a2bul, 0x657c0710ul, 0x6e64479eul, 0xac3434e9ul,
-    0x9cf04975ul, 0x12f58995ul, 0xc1396c28ul, 0x719501eeul
-);
+static const secp256k1_fe secp256k1_fe_one = BK_FE_CONST({1});
+#ifdef BK_BETA_LIMBS
+static const secp256k1_fe secp256k1_const_beta = BK_FE_CONST(BK_BETA_LIMBS);
+#endif
 
 #ifndef VERIFY
 /* In non-VERIFY mode, we #define the fe operations to be identical to their
@@ -84,9 +71,8 @@ static const secp256k1_fe secp256k1_const_beta = SECP256K1_FE_CONST(
 #  define secp256k1_fe_is_zero secp256k1_fe_impl_is_zero
 #  define secp256k1_fe_is_odd secp256k1_fe_impl_is_odd
 #  define secp256k1_fe_cmp_var secp256k1_fe_impl_cmp_var
-#  define secp256k1_fe_set_b32_mod secp256k1_fe_impl_set_b32_mod
-#  define secp256k1_fe_set_b32_limit secp256k1_fe_impl_set_b32_limit
-#  define secp256k1_fe_get_b32 secp256k1_fe_impl_get_b32
+#  define secp256k1_fe_set_bytes_limit secp256k1_fe_impl_set_bytes_limit
+#  define secp256k1_fe_get_bytes secp256k1_fe_impl_get_bytes
 #  define secp256k1_fe_negate_unchecked secp256k1_fe_impl_negate_unchecked
 #  define secp256k1_fe_mul_int_unchecked secp256k1_fe_impl_mul_int_unchecked
 #  define secp256k1_fe_add secp256k1_fe_impl_add
@@ -179,27 +165,19 @@ static int secp256k1_fe_equal(const secp256k1_fe *a, const secp256k1_fe *b);
  */
 static int secp256k1_fe_cmp_var(const secp256k1_fe *a, const secp256k1_fe *b);
 
-/** Set a field element equal to the element represented by a provided 32-byte big endian value
- * interpreted modulo p.
+/** Set a field element equal to a provided BK_FE_BYTES-byte big endian value, checking for overflow.
  *
- * On input, r does not need to be initialized. a must be a pointer to an initialized 32-byte array.
- * On output, r = a (mod p). It will have magnitude 1, and not be normalized.
- */
-static void secp256k1_fe_set_b32_mod(secp256k1_fe *r, const unsigned char *a);
-
-/** Set a field element equal to a provided 32-byte big endian value, checking for overflow.
- *
- * On input, r does not need to be initialized. a must be a pointer to an initialized 32-byte array.
+ * On input, r does not need to be initialized. a must be a pointer to an initialized BK_FE_BYTES-byte array.
  * On output, r = a if (a < p), it will be normalized with magnitude 1, and 1 is returned.
  * If a >= p, 0 is returned, and r will be made invalid (and must not be used without overwriting).
  */
-static int secp256k1_fe_set_b32_limit(secp256k1_fe *r, const unsigned char *a);
+static int secp256k1_fe_set_bytes_limit(secp256k1_fe *r, const unsigned char *a);
 
 /** Convert a field element to 32-byte big endian byte array.
  * On input, a must be a valid normalized field element, and r a pointer to a 32-byte array.
  * On output, r = a (mod p).
  */
-static void secp256k1_fe_get_b32(unsigned char *r, const secp256k1_fe *a);
+static void secp256k1_fe_get_bytes(unsigned char *r, const secp256k1_fe *a);
 
 /** Negate a field element.
  *
