@@ -51,7 +51,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a18 * b->n[0];
     c = 0;
     c += (uint64_t)a19 * b->n[19];
-    d += (c & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    d += (((uint64_t)((uint32_t)c & 0x3ffffffUL) * 0x3f62965UL) << 9);
     c >>= 26;
     tn2 = (uint32_t)d & 0x3ffffffUL;
     d = (d >> 26) + d_hi;
@@ -76,7 +76,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[2];
     d += (uint64_t)a18 * b->n[1];
     d += (uint64_t)a19 * b->n[0];
-    d += c * 0x7ec52ca00ULL;
+    d += (((uint64_t)(uint32_t)c * 0x3f62965UL) << 9);
     tn1 = (uint32_t)d & 0x3ffffffUL;
     d = (d >> 26) + d_hi;
     tx = tn1 >> 17;
@@ -129,7 +129,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d_hi = d >> 26; d &= 0x3ffffffULL;
     d += (uint64_t)a18 * b->n[3];
     d += (uint64_t)a19 * b->n[2];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d = (d >> 26) + d_hi;
     r->n[1] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -153,7 +153,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[5];
     d += (uint64_t)a18 * b->n[4];
     d += (uint64_t)a19 * b->n[3];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[2] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -177,7 +177,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[6];
     d += (uint64_t)a18 * b->n[5];
     d += (uint64_t)a19 * b->n[4];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[3] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -201,7 +201,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[7];
     d += (uint64_t)a18 * b->n[6];
     d += (uint64_t)a19 * b->n[5];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[4] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -225,7 +225,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[8];
     d += (uint64_t)a18 * b->n[7];
     d += (uint64_t)a19 * b->n[6];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[5] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -249,7 +249,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[9];
     d += (uint64_t)a18 * b->n[8];
     d += (uint64_t)a19 * b->n[7];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[6] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -273,7 +273,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[10];
     d += (uint64_t)a18 * b->n[9];
     d += (uint64_t)a19 * b->n[8];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[7] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -297,7 +297,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[11];
     d += (uint64_t)a18 * b->n[10];
     d += (uint64_t)a19 * b->n[9];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[8] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -321,7 +321,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[12];
     d += (uint64_t)a18 * b->n[11];
     d += (uint64_t)a19 * b->n[10];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[9] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -345,7 +345,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[13];
     d += (uint64_t)a18 * b->n[12];
     d += (uint64_t)a19 * b->n[11];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[10] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -369,7 +369,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[14];
     d += (uint64_t)a18 * b->n[13];
     d += (uint64_t)a19 * b->n[12];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[11] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -393,7 +393,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[15];
     d += (uint64_t)a18 * b->n[14];
     d += (uint64_t)a19 * b->n[13];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[12] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -417,7 +417,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[16];
     d += (uint64_t)a18 * b->n[15];
     d += (uint64_t)a19 * b->n[14];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[13] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -442,7 +442,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a18 * b->n[16];
     d += (uint64_t)a19 * b->n[15];
     c_hi = c >> 26; c &= 0x3ffffffULL;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[14] = (uint32_t)c & 0x3ffffffUL;
     c = (c >> 26) + c_hi;
@@ -467,7 +467,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a18 * b->n[17];
     d += (uint64_t)a19 * b->n[16];
     c_hi = c >> 26; c &= 0x3ffffffULL;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[15] = (uint32_t)c & 0x3ffffffUL;
     c = (c >> 26) + c_hi;
@@ -492,7 +492,7 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     d += (uint64_t)a17 * b->n[19];
     d += (uint64_t)a18 * b->n[18];
     d += (uint64_t)a19 * b->n[17];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[16] = (uint32_t)c & 0x3ffffffUL;
     c = (c >> 26) + c_hi;
@@ -517,11 +517,11 @@ static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp25
     c += (uint64_t)a17 * b->n[0];
     d += (uint64_t)a18 * b->n[19];
     d += (uint64_t)a19 * b->n[18];
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[17] = (uint32_t)c & 0x3ffffffUL;
     c = (c >> 26) + c_hi;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     c += tn2;
     r->n[18] = (uint32_t)c & 0x3ffffffUL;
@@ -573,7 +573,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)a9 * a9;
     c = 0;
     c += (uint64_t)a19 * a19;
-    d += (c & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    d += (((uint64_t)((uint32_t)c & 0x3ffffffUL) * 0x3f62965UL) << 9);
     c >>= 26;
     tn2 = (uint32_t)d & 0x3ffffffUL;
     d = (d >> 26) + d_hi;
@@ -588,7 +588,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d_hi = d >> 26; d &= 0x3ffffffULL;
     d += (uint64_t)(a8 * 2) * a11;
     d += (uint64_t)(a9 * 2) * a10;
-    d += c * 0x7ec52ca00ULL;
+    d += (((uint64_t)(uint32_t)c * 0x3f62965UL) << 9);
     tn1 = (uint32_t)d & 0x3ffffffUL;
     d = (d >> 26) + d_hi;
     tx = tn1 >> 17;
@@ -622,7 +622,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a9 * 2) * a12;
     d_hi = d >> 26; d &= 0x3ffffffULL;
     d += (uint64_t)(a10 * 2) * a11;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d = (d >> 26) + d_hi;
     r->n[1] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -637,7 +637,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a9 * 2) * a13;
     d += (uint64_t)(a10 * 2) * a12;
     d += (uint64_t)a11 * a11;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[2] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -651,7 +651,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a9 * 2) * a14;
     d += (uint64_t)(a10 * 2) * a13;
     d += (uint64_t)(a11 * 2) * a12;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[3] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -666,7 +666,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a10 * 2) * a14;
     d += (uint64_t)(a11 * 2) * a13;
     d += (uint64_t)a12 * a12;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[4] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -680,7 +680,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a10 * 2) * a15;
     d += (uint64_t)(a11 * 2) * a14;
     d += (uint64_t)(a12 * 2) * a13;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[5] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -695,7 +695,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a11 * 2) * a15;
     d += (uint64_t)(a12 * 2) * a14;
     d += (uint64_t)a13 * a13;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[6] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -709,7 +709,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a11 * 2) * a16;
     d += (uint64_t)(a12 * 2) * a15;
     d += (uint64_t)(a13 * 2) * a14;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[7] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -724,7 +724,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a12 * 2) * a16;
     d += (uint64_t)(a13 * 2) * a15;
     d += (uint64_t)a14 * a14;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[8] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -738,7 +738,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a12 * 2) * a17;
     d += (uint64_t)(a13 * 2) * a16;
     d += (uint64_t)(a14 * 2) * a15;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[9] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -753,7 +753,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a13 * 2) * a17;
     d += (uint64_t)(a14 * 2) * a16;
     d += (uint64_t)a15 * a15;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[10] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -767,7 +767,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a13 * 2) * a18;
     d += (uint64_t)(a14 * 2) * a17;
     d += (uint64_t)(a15 * 2) * a16;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[11] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -782,7 +782,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a14 * 2) * a18;
     d += (uint64_t)(a15 * 2) * a17;
     d += (uint64_t)a16 * a16;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[12] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -796,7 +796,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a14 * 2) * a19;
     d += (uint64_t)(a15 * 2) * a18;
     d += (uint64_t)(a16 * 2) * a17;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[13] = (uint32_t)c & 0x3ffffffUL;
     c >>= 26;
@@ -812,7 +812,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a16 * 2) * a18;
     d += (uint64_t)a17 * a17;
     c_hi = c >> 26; c &= 0x3ffffffULL;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[14] = (uint32_t)c & 0x3ffffffUL;
     c = (c >> 26) + c_hi;
@@ -827,7 +827,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     d += (uint64_t)(a16 * 2) * a19;
     d += (uint64_t)(a17 * 2) * a18;
     c_hi = c >> 26; c &= 0x3ffffffULL;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[15] = (uint32_t)c & 0x3ffffffUL;
     c = (c >> 26) + c_hi;
@@ -843,7 +843,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     c += (uint64_t)a8 * a8;
     d += (uint64_t)(a17 * 2) * a19;
     d += (uint64_t)a18 * a18;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[16] = (uint32_t)c & 0x3ffffffUL;
     c = (c >> 26) + c_hi;
@@ -858,11 +858,11 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     c_hi = c >> 26; c &= 0x3ffffffULL;
     c += (uint64_t)(a8 * 2) * a9;
     d += (uint64_t)(a18 * 2) * a19;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     r->n[17] = (uint32_t)c & 0x3ffffffUL;
     c = (c >> 26) + c_hi;
-    c += (d & 0x3ffffffULL) * 0x7ec52ca00ULL;
+    c += (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
     d >>= 26;
     c += tn2;
     r->n[18] = (uint32_t)c & 0x3ffffffUL;
@@ -877,10 +877,373 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     r->n[2] += (uint32_t)(c >> 26);
 }
 
+#define BK_FE_HAS_MUL_LOW 1
+static void bk_fe_mul_low_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
+    uint64_t lo[19], hi[19], ml[9], mh[9], c = 0, d = 0;
+    uint32_t t0, t1, t2, u0, u1;
+    {
+        uint64_t l5, l6, l7, l8, h0, h1, h2, h3;
+        {
+            uint32_t x0 = a->n[0], x1 = a->n[1], x2 = a->n[2], x3 = a->n[3], x4 = a->n[4];
+            lo[0] = (uint64_t)x0 * b->n[0];
+            lo[1] = (uint64_t)x0 * b->n[1] + (uint64_t)x1 * b->n[0];
+            lo[2] = (uint64_t)x0 * b->n[2] + (uint64_t)x1 * b->n[1] + (uint64_t)x2 * b->n[0];
+            lo[3] = (uint64_t)x0 * b->n[3] + (uint64_t)x1 * b->n[2] + (uint64_t)x2 * b->n[1] + (uint64_t)x3 * b->n[0];
+            lo[4] = (uint64_t)x0 * b->n[4] + (uint64_t)x1 * b->n[3] + (uint64_t)x2 * b->n[2] + (uint64_t)x3 * b->n[1] + (uint64_t)x4 * b->n[0];
+            l5 = (uint64_t)x1 * b->n[4] + (uint64_t)x2 * b->n[3] + (uint64_t)x3 * b->n[2] + (uint64_t)x4 * b->n[1];
+            l6 = (uint64_t)x2 * b->n[4] + (uint64_t)x3 * b->n[3] + (uint64_t)x4 * b->n[2];
+            l7 = (uint64_t)x3 * b->n[4] + (uint64_t)x4 * b->n[3];
+            l8 = (uint64_t)x4 * b->n[4];
+        }
+        {
+            uint32_t x0 = a->n[5], x1 = a->n[6], x2 = a->n[7], x3 = a->n[8], x4 = a->n[9];
+            h0 = (uint64_t)x0 * b->n[5];
+            h1 = (uint64_t)x0 * b->n[6] + (uint64_t)x1 * b->n[5];
+            h2 = (uint64_t)x0 * b->n[7] + (uint64_t)x1 * b->n[6] + (uint64_t)x2 * b->n[5];
+            h3 = (uint64_t)x0 * b->n[8] + (uint64_t)x1 * b->n[7] + (uint64_t)x2 * b->n[6] + (uint64_t)x3 * b->n[5];
+            lo[14] = (uint64_t)x0 * b->n[9] + (uint64_t)x1 * b->n[8] + (uint64_t)x2 * b->n[7] + (uint64_t)x3 * b->n[6] + (uint64_t)x4 * b->n[5];
+            lo[15] = (uint64_t)x1 * b->n[9] + (uint64_t)x2 * b->n[8] + (uint64_t)x3 * b->n[7] + (uint64_t)x4 * b->n[6];
+            lo[16] = (uint64_t)x2 * b->n[9] + (uint64_t)x3 * b->n[8] + (uint64_t)x4 * b->n[7];
+            lo[17] = (uint64_t)x3 * b->n[9] + (uint64_t)x4 * b->n[8];
+            lo[18] = (uint64_t)x4 * b->n[9];
+        }
+        {
+            uint32_t s0 = a->n[0] + a->n[5], s1 = a->n[1] + a->n[6], s2 = a->n[2] + a->n[7], s3 = a->n[3] + a->n[8], s4 = a->n[4] + a->n[9];
+            uint32_t t[5];
+            t[0] = b->n[0] + b->n[5];
+            t[1] = b->n[1] + b->n[6];
+            t[2] = b->n[2] + b->n[7];
+            t[3] = b->n[3] + b->n[8];
+            t[4] = b->n[4] + b->n[9];
+            lo[5] = l5 + (((uint64_t)s0 * t[0]) - lo[0] - h0);
+            lo[6] = l6 + (((uint64_t)s0 * t[1] + (uint64_t)s1 * t[0]) - lo[1] - h1);
+            lo[7] = l7 + (((uint64_t)s0 * t[2] + (uint64_t)s1 * t[1] + (uint64_t)s2 * t[0]) - lo[2] - h2);
+            lo[8] = l8 + (((uint64_t)s0 * t[3] + (uint64_t)s1 * t[2] + (uint64_t)s2 * t[1] + (uint64_t)s3 * t[0]) - lo[3] - h3);
+            lo[9] = ((uint64_t)s0 * t[4] + (uint64_t)s1 * t[3] + (uint64_t)s2 * t[2] + (uint64_t)s3 * t[1] + (uint64_t)s4 * t[0]) - lo[4] - lo[14];
+            lo[10] = h0 + (((uint64_t)s1 * t[4] + (uint64_t)s2 * t[3] + (uint64_t)s3 * t[2] + (uint64_t)s4 * t[1]) - l5 - lo[15]);
+            lo[11] = h1 + (((uint64_t)s2 * t[4] + (uint64_t)s3 * t[3] + (uint64_t)s4 * t[2]) - l6 - lo[16]);
+            lo[12] = h2 + (((uint64_t)s3 * t[4] + (uint64_t)s4 * t[3]) - l7 - lo[17]);
+            lo[13] = h3 + (((uint64_t)s4 * t[4]) - l8 - lo[18]);
+        }
+    }
+    {
+        uint64_t l5, l6, l7, l8, h0, h1, h2, h3;
+        {
+            uint32_t x0 = a->n[10], x1 = a->n[11], x2 = a->n[12], x3 = a->n[13], x4 = a->n[14];
+            hi[0] = (uint64_t)x0 * b->n[10];
+            hi[1] = (uint64_t)x0 * b->n[11] + (uint64_t)x1 * b->n[10];
+            hi[2] = (uint64_t)x0 * b->n[12] + (uint64_t)x1 * b->n[11] + (uint64_t)x2 * b->n[10];
+            hi[3] = (uint64_t)x0 * b->n[13] + (uint64_t)x1 * b->n[12] + (uint64_t)x2 * b->n[11] + (uint64_t)x3 * b->n[10];
+            hi[4] = (uint64_t)x0 * b->n[14] + (uint64_t)x1 * b->n[13] + (uint64_t)x2 * b->n[12] + (uint64_t)x3 * b->n[11] + (uint64_t)x4 * b->n[10];
+            l5 = (uint64_t)x1 * b->n[14] + (uint64_t)x2 * b->n[13] + (uint64_t)x3 * b->n[12] + (uint64_t)x4 * b->n[11];
+            l6 = (uint64_t)x2 * b->n[14] + (uint64_t)x3 * b->n[13] + (uint64_t)x4 * b->n[12];
+            l7 = (uint64_t)x3 * b->n[14] + (uint64_t)x4 * b->n[13];
+            l8 = (uint64_t)x4 * b->n[14];
+        }
+        {
+            uint32_t x0 = a->n[15], x1 = a->n[16], x2 = a->n[17], x3 = a->n[18], x4 = a->n[19];
+            h0 = (uint64_t)x0 * b->n[15];
+            h1 = (uint64_t)x0 * b->n[16] + (uint64_t)x1 * b->n[15];
+            h2 = (uint64_t)x0 * b->n[17] + (uint64_t)x1 * b->n[16] + (uint64_t)x2 * b->n[15];
+            h3 = (uint64_t)x0 * b->n[18] + (uint64_t)x1 * b->n[17] + (uint64_t)x2 * b->n[16] + (uint64_t)x3 * b->n[15];
+            hi[14] = (uint64_t)x0 * b->n[19] + (uint64_t)x1 * b->n[18] + (uint64_t)x2 * b->n[17] + (uint64_t)x3 * b->n[16] + (uint64_t)x4 * b->n[15];
+            hi[15] = (uint64_t)x1 * b->n[19] + (uint64_t)x2 * b->n[18] + (uint64_t)x3 * b->n[17] + (uint64_t)x4 * b->n[16];
+            hi[16] = (uint64_t)x2 * b->n[19] + (uint64_t)x3 * b->n[18] + (uint64_t)x4 * b->n[17];
+            hi[17] = (uint64_t)x3 * b->n[19] + (uint64_t)x4 * b->n[18];
+            hi[18] = (uint64_t)x4 * b->n[19];
+        }
+        {
+            uint32_t s0 = a->n[10] + a->n[15], s1 = a->n[11] + a->n[16], s2 = a->n[12] + a->n[17], s3 = a->n[13] + a->n[18], s4 = a->n[14] + a->n[19];
+            uint32_t t[5];
+            t[0] = b->n[10] + b->n[15];
+            t[1] = b->n[11] + b->n[16];
+            t[2] = b->n[12] + b->n[17];
+            t[3] = b->n[13] + b->n[18];
+            t[4] = b->n[14] + b->n[19];
+            hi[5] = l5 + (((uint64_t)s0 * t[0]) - hi[0] - h0);
+            hi[6] = l6 + (((uint64_t)s0 * t[1] + (uint64_t)s1 * t[0]) - hi[1] - h1);
+            hi[7] = l7 + (((uint64_t)s0 * t[2] + (uint64_t)s1 * t[1] + (uint64_t)s2 * t[0]) - hi[2] - h2);
+            hi[8] = l8 + (((uint64_t)s0 * t[3] + (uint64_t)s1 * t[2] + (uint64_t)s2 * t[1] + (uint64_t)s3 * t[0]) - hi[3] - h3);
+            hi[9] = ((uint64_t)s0 * t[4] + (uint64_t)s1 * t[3] + (uint64_t)s2 * t[2] + (uint64_t)s3 * t[1] + (uint64_t)s4 * t[0]) - hi[4] - hi[14];
+            hi[10] = h0 + (((uint64_t)s1 * t[4] + (uint64_t)s2 * t[3] + (uint64_t)s3 * t[2] + (uint64_t)s4 * t[1]) - l5 - hi[15]);
+            hi[11] = h1 + (((uint64_t)s2 * t[4] + (uint64_t)s3 * t[3] + (uint64_t)s4 * t[2]) - l6 - hi[16]);
+            hi[12] = h2 + (((uint64_t)s3 * t[4] + (uint64_t)s4 * t[3]) - l7 - hi[17]);
+            hi[13] = h3 + (((uint64_t)s4 * t[4]) - l8 - hi[18]);
+        }
+    }
+    {
+        uint32_t sa[10], sb[10];
+        sa[0] = a->n[0] + a->n[10]; sb[0] = b->n[0] + b->n[10];
+        sa[1] = a->n[1] + a->n[11]; sb[1] = b->n[1] + b->n[11];
+        sa[2] = a->n[2] + a->n[12]; sb[2] = b->n[2] + b->n[12];
+        sa[3] = a->n[3] + a->n[13]; sb[3] = b->n[3] + b->n[13];
+        sa[4] = a->n[4] + a->n[14]; sb[4] = b->n[4] + b->n[14];
+        sa[5] = a->n[5] + a->n[15]; sb[5] = b->n[5] + b->n[15];
+        sa[6] = a->n[6] + a->n[16]; sb[6] = b->n[6] + b->n[16];
+        sa[7] = a->n[7] + a->n[17]; sb[7] = b->n[7] + b->n[17];
+        sa[8] = a->n[8] + a->n[18]; sb[8] = b->n[8] + b->n[18];
+        sa[9] = a->n[9] + a->n[19]; sb[9] = b->n[9] + b->n[19];
+        {
+            uint32_t x0 = sa[0], x1 = sa[1], x2 = sa[2], x3 = sa[3], x4 = sa[4];
+            ml[0] = (uint64_t)x0 * sb[0];
+            ml[1] = (uint64_t)x0 * sb[1] + (uint64_t)x1 * sb[0];
+            ml[2] = (uint64_t)x0 * sb[2] + (uint64_t)x1 * sb[1] + (uint64_t)x2 * sb[0];
+            ml[3] = (uint64_t)x0 * sb[3] + (uint64_t)x1 * sb[2] + (uint64_t)x2 * sb[1] + (uint64_t)x3 * sb[0];
+            ml[4] = (uint64_t)x0 * sb[4] + (uint64_t)x1 * sb[3] + (uint64_t)x2 * sb[2] + (uint64_t)x3 * sb[1] + (uint64_t)x4 * sb[0];
+            ml[5] = (uint64_t)x1 * sb[4] + (uint64_t)x2 * sb[3] + (uint64_t)x3 * sb[2] + (uint64_t)x4 * sb[1];
+            ml[6] = (uint64_t)x2 * sb[4] + (uint64_t)x3 * sb[3] + (uint64_t)x4 * sb[2];
+            ml[7] = (uint64_t)x3 * sb[4] + (uint64_t)x4 * sb[3];
+            ml[8] = (uint64_t)x4 * sb[4];
+        }
+        {
+            uint32_t x0 = sa[5], x1 = sa[6], x2 = sa[7], x3 = sa[8], x4 = sa[9];
+            mh[0] = (uint64_t)x0 * sb[5];
+            mh[1] = (uint64_t)x0 * sb[6] + (uint64_t)x1 * sb[5];
+            mh[2] = (uint64_t)x0 * sb[7] + (uint64_t)x1 * sb[6] + (uint64_t)x2 * sb[5];
+            mh[3] = (uint64_t)x0 * sb[8] + (uint64_t)x1 * sb[7] + (uint64_t)x2 * sb[6] + (uint64_t)x3 * sb[5];
+            mh[4] = (uint64_t)x0 * sb[9] + (uint64_t)x1 * sb[8] + (uint64_t)x2 * sb[7] + (uint64_t)x3 * sb[6] + (uint64_t)x4 * sb[5];
+            mh[5] = (uint64_t)x1 * sb[9] + (uint64_t)x2 * sb[8] + (uint64_t)x3 * sb[7] + (uint64_t)x4 * sb[6];
+            mh[6] = (uint64_t)x2 * sb[9] + (uint64_t)x3 * sb[8] + (uint64_t)x4 * sb[7];
+            mh[7] = (uint64_t)x3 * sb[9] + (uint64_t)x4 * sb[8];
+            mh[8] = (uint64_t)x4 * sb[9];
+        }
+        {
+            uint32_t wa0 = sa[0] + sa[5], wa1 = sa[1] + sa[6], wa2 = sa[2] + sa[7], wa3 = sa[3] + sa[8], wa4 = sa[4] + sa[9];
+            uint32_t wb[5];
+            wb[0] = sb[0] + sb[5];
+            wb[1] = sb[1] + sb[6];
+            wb[2] = sb[2] + sb[7];
+            wb[3] = sb[3] + sb[8];
+            wb[4] = sb[4] + sb[9];
+            d += hi[0] + ((mh[0] + (((uint64_t)wa1 * wb[4] + (uint64_t)wa2 * wb[3] + (uint64_t)wa3 * wb[2] + (uint64_t)wa4 * wb[1]) - ml[5] - mh[5])) - lo[10] - hi[10]);
+            c += lo[0] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            t0 = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[1] + ((mh[1] + (((uint64_t)wa2 * wb[4] + (uint64_t)wa3 * wb[3] + (uint64_t)wa4 * wb[2]) - ml[6] - mh[6])) - lo[11] - hi[11]);
+            c += lo[1] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            t1 = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[2] + ((mh[2] + (((uint64_t)wa3 * wb[4] + (uint64_t)wa4 * wb[3]) - ml[7] - mh[7])) - lo[12] - hi[12]);
+            c += lo[2] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            t2 = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[3] + ((mh[3] + (((uint64_t)wa4 * wb[4]) - ml[8] - mh[8])) - lo[13] - hi[13]);
+            c += lo[3] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[3] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[4] + (mh[4] - lo[14] - hi[14]);
+            c += lo[4] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[4] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[5] + (mh[5] - lo[15] - hi[15]);
+            c += lo[5] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[5] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[6] + (mh[6] - lo[16] - hi[16]);
+            c += lo[6] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[6] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[7] + (mh[7] - lo[17] - hi[17]);
+            c += lo[7] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[7] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[8] + (mh[8] - lo[18] - hi[18]);
+            c += lo[8] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[8] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[9];
+            c += lo[9] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[9] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[10];
+            c += lo[10] + (ml[0] - lo[0] - hi[0]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[10] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[11];
+            c += lo[11] + (ml[1] - lo[1] - hi[1]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[11] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[12];
+            c += lo[12] + (ml[2] - lo[2] - hi[2]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[12] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[13];
+            c += lo[13] + (ml[3] - lo[3] - hi[3]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[13] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[14];
+            c += lo[14] + (ml[4] - lo[4] - hi[4]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[14] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[15];
+            c += lo[15] + ((ml[5] + (((uint64_t)wa0 * wb[0]) - ml[0] - mh[0])) - lo[5] - hi[5]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[15] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[16];
+            c += lo[16] + ((ml[6] + (((uint64_t)wa0 * wb[1] + (uint64_t)wa1 * wb[0]) - ml[1] - mh[1])) - lo[6] - hi[6]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[16] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[17];
+            c += lo[17] + ((ml[7] + (((uint64_t)wa0 * wb[2] + (uint64_t)wa1 * wb[1] + (uint64_t)wa2 * wb[0]) - ml[2] - mh[2])) - lo[7] - hi[7]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[17] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            d += hi[18];
+            c += lo[18] + ((ml[8] + (((uint64_t)wa0 * wb[3] + (uint64_t)wa1 * wb[2] + (uint64_t)wa2 * wb[1] + (uint64_t)wa3 * wb[0]) - ml[3] - mh[3])) - lo[8] - hi[8]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+            d >>= 26;
+            r->n[18] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+            c += ((((uint64_t)wa0 * wb[4] + (uint64_t)wa1 * wb[3] + (uint64_t)wa2 * wb[2] + (uint64_t)wa3 * wb[1] + (uint64_t)wa4 * wb[0]) - ml[4] - mh[4]) - lo[9] - hi[9]) + (((uint64_t)(uint32_t)d * 0x3f62965UL) << 9);
+        }
+    }
+    r->n[19] = (uint32_t)c & 0x1ffffUL; c >>= 17;
+    u0 = (uint32_t)c & 0x3ffffffUL; u1 = (uint32_t)(c >> 26);
+    c = (uint64_t)t0 + (uint64_t)u0 * 0x3f62965UL; r->n[0] = (uint32_t)c & 0x3ffffffUL;
+    c = (c >> 26) + t1 + (uint64_t)u1 * 0x3f62965UL; r->n[1] = (uint32_t)c & 0x3ffffffUL;
+    c = (c >> 26) + t2; r->n[2] = (uint32_t)c & 0x3ffffffUL; r->n[3] += (uint32_t)(c >> 26);
+}
+
+#define BK_FE_HAS_SQR_LOW 1
+SECP256K1_FORCE_INLINE static void bk_fe_sqr_low_body(secp256k1_fe *r, const secp256k1_fe *a) {
+    uint64_t lo[19], hi[19], c = 0, d = 0;
+    uint32_t t0, t1, t2, u0, u1;
+    {
+        uint32_t x0 = a->n[0], x1 = a->n[1], x2 = a->n[2], x3 = a->n[3], x4 = a->n[4], x5 = a->n[5], x6 = a->n[6], x7 = a->n[7], x8 = a->n[8], x9 = a->n[9];
+        lo[0] = (uint64_t)x0 * x0;
+        lo[1] = (uint64_t)(x0 * 2) * x1;
+        lo[2] = (uint64_t)(x0 * 2) * x2 + (uint64_t)x1 * x1;
+        lo[3] = (uint64_t)(x0 * 2) * x3 + (uint64_t)(x1 * 2) * x2;
+        lo[4] = (uint64_t)(x0 * 2) * x4 + (uint64_t)(x1 * 2) * x3 + (uint64_t)x2 * x2;
+        lo[5] = (uint64_t)(x0 * 2) * x5 + (uint64_t)(x1 * 2) * x4 + (uint64_t)(x2 * 2) * x3;
+        lo[6] = (uint64_t)(x0 * 2) * x6 + (uint64_t)(x1 * 2) * x5 + (uint64_t)(x2 * 2) * x4 + (uint64_t)x3 * x3;
+        lo[7] = (uint64_t)(x0 * 2) * x7 + (uint64_t)(x1 * 2) * x6 + (uint64_t)(x2 * 2) * x5 + (uint64_t)(x3 * 2) * x4;
+        lo[8] = (uint64_t)(x0 * 2) * x8 + (uint64_t)(x1 * 2) * x7 + (uint64_t)(x2 * 2) * x6 + (uint64_t)(x3 * 2) * x5 + (uint64_t)x4 * x4;
+        lo[9] = (uint64_t)(x0 * 2) * x9 + (uint64_t)(x1 * 2) * x8 + (uint64_t)(x2 * 2) * x7 + (uint64_t)(x3 * 2) * x6 + (uint64_t)(x4 * 2) * x5;
+        lo[10] = (uint64_t)(x1 * 2) * x9 + (uint64_t)(x2 * 2) * x8 + (uint64_t)(x3 * 2) * x7 + (uint64_t)(x4 * 2) * x6 + (uint64_t)x5 * x5;
+        lo[11] = (uint64_t)(x2 * 2) * x9 + (uint64_t)(x3 * 2) * x8 + (uint64_t)(x4 * 2) * x7 + (uint64_t)(x5 * 2) * x6;
+        lo[12] = (uint64_t)(x3 * 2) * x9 + (uint64_t)(x4 * 2) * x8 + (uint64_t)(x5 * 2) * x7 + (uint64_t)x6 * x6;
+        lo[13] = (uint64_t)(x4 * 2) * x9 + (uint64_t)(x5 * 2) * x8 + (uint64_t)(x6 * 2) * x7;
+        lo[14] = (uint64_t)(x5 * 2) * x9 + (uint64_t)(x6 * 2) * x8 + (uint64_t)x7 * x7;
+        lo[15] = (uint64_t)(x6 * 2) * x9 + (uint64_t)(x7 * 2) * x8;
+        lo[16] = (uint64_t)(x7 * 2) * x9 + (uint64_t)x8 * x8;
+        lo[17] = (uint64_t)(x8 * 2) * x9;
+        lo[18] = (uint64_t)x9 * x9;
+    }
+    {
+        uint32_t x0 = a->n[10], x1 = a->n[11], x2 = a->n[12], x3 = a->n[13], x4 = a->n[14], x5 = a->n[15], x6 = a->n[16], x7 = a->n[17], x8 = a->n[18], x9 = a->n[19];
+        hi[0] = (uint64_t)x0 * x0;
+        hi[1] = (uint64_t)(x0 * 2) * x1;
+        hi[2] = (uint64_t)(x0 * 2) * x2 + (uint64_t)x1 * x1;
+        hi[3] = (uint64_t)(x0 * 2) * x3 + (uint64_t)(x1 * 2) * x2;
+        hi[4] = (uint64_t)(x0 * 2) * x4 + (uint64_t)(x1 * 2) * x3 + (uint64_t)x2 * x2;
+        hi[5] = (uint64_t)(x0 * 2) * x5 + (uint64_t)(x1 * 2) * x4 + (uint64_t)(x2 * 2) * x3;
+        hi[6] = (uint64_t)(x0 * 2) * x6 + (uint64_t)(x1 * 2) * x5 + (uint64_t)(x2 * 2) * x4 + (uint64_t)x3 * x3;
+        hi[7] = (uint64_t)(x0 * 2) * x7 + (uint64_t)(x1 * 2) * x6 + (uint64_t)(x2 * 2) * x5 + (uint64_t)(x3 * 2) * x4;
+        hi[8] = (uint64_t)(x0 * 2) * x8 + (uint64_t)(x1 * 2) * x7 + (uint64_t)(x2 * 2) * x6 + (uint64_t)(x3 * 2) * x5 + (uint64_t)x4 * x4;
+        hi[9] = (uint64_t)(x0 * 2) * x9 + (uint64_t)(x1 * 2) * x8 + (uint64_t)(x2 * 2) * x7 + (uint64_t)(x3 * 2) * x6 + (uint64_t)(x4 * 2) * x5;
+        hi[10] = (uint64_t)(x1 * 2) * x9 + (uint64_t)(x2 * 2) * x8 + (uint64_t)(x3 * 2) * x7 + (uint64_t)(x4 * 2) * x6 + (uint64_t)x5 * x5;
+        hi[11] = (uint64_t)(x2 * 2) * x9 + (uint64_t)(x3 * 2) * x8 + (uint64_t)(x4 * 2) * x7 + (uint64_t)(x5 * 2) * x6;
+        hi[12] = (uint64_t)(x3 * 2) * x9 + (uint64_t)(x4 * 2) * x8 + (uint64_t)(x5 * 2) * x7 + (uint64_t)x6 * x6;
+        hi[13] = (uint64_t)(x4 * 2) * x9 + (uint64_t)(x5 * 2) * x8 + (uint64_t)(x6 * 2) * x7;
+        hi[14] = (uint64_t)(x5 * 2) * x9 + (uint64_t)(x6 * 2) * x8 + (uint64_t)x7 * x7;
+        hi[15] = (uint64_t)(x6 * 2) * x9 + (uint64_t)(x7 * 2) * x8;
+        hi[16] = (uint64_t)(x7 * 2) * x9 + (uint64_t)x8 * x8;
+        hi[17] = (uint64_t)(x8 * 2) * x9;
+        hi[18] = (uint64_t)x9 * x9;
+    }
+    {
+        uint32_t s0 = a->n[0] + a->n[10], s1 = a->n[1] + a->n[11], s2 = a->n[2] + a->n[12], s3 = a->n[3] + a->n[13], s4 = a->n[4] + a->n[14], s5 = a->n[5] + a->n[15], s6 = a->n[6] + a->n[16], s7 = a->n[7] + a->n[17], s8 = a->n[8] + a->n[18], s9 = a->n[9] + a->n[19];
+        d += hi[0] + (((uint64_t)(s1 * 2) * s9 + (uint64_t)(s2 * 2) * s8 + (uint64_t)(s3 * 2) * s7 + (uint64_t)(s4 * 2) * s6 + (uint64_t)s5 * s5) - lo[10] - hi[10]);
+        c += lo[0] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        t0 = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[1] + (((uint64_t)(s2 * 2) * s9 + (uint64_t)(s3 * 2) * s8 + (uint64_t)(s4 * 2) * s7 + (uint64_t)(s5 * 2) * s6) - lo[11] - hi[11]);
+        c += lo[1] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        t1 = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[2] + (((uint64_t)(s3 * 2) * s9 + (uint64_t)(s4 * 2) * s8 + (uint64_t)(s5 * 2) * s7 + (uint64_t)s6 * s6) - lo[12] - hi[12]);
+        c += lo[2] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        t2 = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[3] + (((uint64_t)(s4 * 2) * s9 + (uint64_t)(s5 * 2) * s8 + (uint64_t)(s6 * 2) * s7) - lo[13] - hi[13]);
+        c += lo[3] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[3] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[4] + (((uint64_t)(s5 * 2) * s9 + (uint64_t)(s6 * 2) * s8 + (uint64_t)s7 * s7) - lo[14] - hi[14]);
+        c += lo[4] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[4] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[5] + (((uint64_t)(s6 * 2) * s9 + (uint64_t)(s7 * 2) * s8) - lo[15] - hi[15]);
+        c += lo[5] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[5] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[6] + (((uint64_t)(s7 * 2) * s9 + (uint64_t)s8 * s8) - lo[16] - hi[16]);
+        c += lo[6] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[6] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[7] + (((uint64_t)(s8 * 2) * s9) - lo[17] - hi[17]);
+        c += lo[7] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[7] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[8] + (((uint64_t)s9 * s9) - lo[18] - hi[18]);
+        c += lo[8] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[8] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[9];
+        c += lo[9] + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[9] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[10];
+        c += lo[10] + (((uint64_t)s0 * s0) - lo[0] - hi[0]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[10] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[11];
+        c += lo[11] + (((uint64_t)(s0 * 2) * s1) - lo[1] - hi[1]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[11] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[12];
+        c += lo[12] + (((uint64_t)(s0 * 2) * s2 + (uint64_t)s1 * s1) - lo[2] - hi[2]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[12] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[13];
+        c += lo[13] + (((uint64_t)(s0 * 2) * s3 + (uint64_t)(s1 * 2) * s2) - lo[3] - hi[3]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[13] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[14];
+        c += lo[14] + (((uint64_t)(s0 * 2) * s4 + (uint64_t)(s1 * 2) * s3 + (uint64_t)s2 * s2) - lo[4] - hi[4]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[14] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[15];
+        c += lo[15] + (((uint64_t)(s0 * 2) * s5 + (uint64_t)(s1 * 2) * s4 + (uint64_t)(s2 * 2) * s3) - lo[5] - hi[5]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[15] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[16];
+        c += lo[16] + (((uint64_t)(s0 * 2) * s6 + (uint64_t)(s1 * 2) * s5 + (uint64_t)(s2 * 2) * s4 + (uint64_t)s3 * s3) - lo[6] - hi[6]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[16] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[17];
+        c += lo[17] + (((uint64_t)(s0 * 2) * s7 + (uint64_t)(s1 * 2) * s6 + (uint64_t)(s2 * 2) * s5 + (uint64_t)(s3 * 2) * s4) - lo[7] - hi[7]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[17] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        d += hi[18];
+        c += lo[18] + (((uint64_t)(s0 * 2) * s8 + (uint64_t)(s1 * 2) * s7 + (uint64_t)(s2 * 2) * s6 + (uint64_t)(s3 * 2) * s5 + (uint64_t)s4 * s4) - lo[8] - hi[8]) + (((uint64_t)((uint32_t)d & 0x3ffffffUL) * 0x3f62965UL) << 9);
+        d >>= 26;
+        r->n[18] = (uint32_t)c & 0x3ffffffUL; c >>= 26;
+        c += (((uint64_t)(s0 * 2) * s9 + (uint64_t)(s1 * 2) * s8 + (uint64_t)(s2 * 2) * s7 + (uint64_t)(s3 * 2) * s6 + (uint64_t)(s4 * 2) * s5) - lo[9] - hi[9]) + (((uint64_t)(uint32_t)d * 0x3f62965UL) << 9);
+    }
+    r->n[19] = (uint32_t)c & 0x1ffffUL; c >>= 17;
+    u0 = (uint32_t)c & 0x3ffffffUL; u1 = (uint32_t)(c >> 26);
+    c = (uint64_t)t0 + (uint64_t)u0 * 0x3f62965UL; r->n[0] = (uint32_t)c & 0x3ffffffUL;
+    c = (c >> 26) + t1 + (uint64_t)u1 * 0x3f62965UL; r->n[1] = (uint32_t)c & 0x3ffffffUL;
+    c = (c >> 26) + t2; r->n[2] = (uint32_t)c & 0x3ffffffUL; r->n[3] += (uint32_t)(c >> 26);
+}
+
+static void bk_fe_sqr_low_inner(secp256k1_fe *r, const secp256k1_fe *a) {
+    bk_fe_sqr_low_body(r, a);
+}
+
 static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {
     int i;
     for (i = 0; i < n; i++) {
-        bk_fe_sqr_inner(r, r);
+        bk_fe_sqr_low_body(r, r);
     }
 }
 

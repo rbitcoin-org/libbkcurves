@@ -244,6 +244,28 @@ static void bk_sc_mul_wide(uint64_t *w, const uint64_t *a, int an, const uint64_
     }
 }
 
+/* Compute exact lower wn words of a[0..an-1] * b[0..bn-1]. */
+static void bk_sc_mul_low(uint64_t *w, const uint64_t *a, int an, const uint64_t *b, int bn, int wn) {
+    int i, j;
+    for (i = 0; i < wn; i++) w[i] = 0;
+    for (i = 0; i < an && i < wn; i++) {
+        uint64_t ai = a[i];
+        uint64_t cy = 0;
+        int jmax = wn - 1 - i;
+        if (jmax > bn) jmax = bn;
+        for (j = 0; j < jmax; j++) {
+            w[i + j] = bk_muladd_u64(ai, b[j], w[i + j], cy, &cy);
+        }
+        if (i + j < wn) {
+            if (j < bn) {
+                w[i + j] += ai * b[j] + cy;
+            } else {
+                w[i + j] += cy;
+            }
+        }
+    }
+}
+
 static void secp256k1_scalar_mul(secp256k1_scalar *r, const secp256k1_scalar *a, const secp256k1_scalar *b) {
     uint64_t w[2 * BK_SC_WORDS];
     SECP256K1_SCALAR_VERIFY(a);
@@ -379,7 +401,7 @@ static void bk_scalar_split_lambda_signed(uint64_t r1[BK_EIS_W], uint64_t r2[BK_
     static const uint64_t neg_b1[BK_SC_HALF_WORDS] = BK_SC_NEG_B1;
     static const uint64_t b2[BK_SC_HALF_WORDS] = BK_SC_B2;
     uint64_t c1[BK_SC_HALF_WORDS], c2[BK_SC_HALF_WORDS];
-    uint64_t p1[2 * BK_SC_HALF_WORDS], p2[2 * BK_SC_HALF_WORDS];
+    uint64_t p1[BK_EIS_W], p2[BK_EIS_W];
     uint64_t bw, cy;
     int i;
 
@@ -387,8 +409,8 @@ static void bk_scalar_split_lambda_signed(uint64_t r1[BK_EIS_W], uint64_t r2[BK_
     bk_scalar_mul_shift_half(c2, k, g2);
 
     /* r2 = c1*(-b1) - c2*b2 (only lower BK_EIS_W words needed since |r2| < 2^HALF_BITS) */
-    bk_sc_mul_wide(p1, c1, BK_SC_HALF_WORDS, neg_b1, BK_SC_HALF_WORDS);
-    bk_sc_mul_wide(p2, c2, BK_SC_HALF_WORDS, b2, BK_SC_HALF_WORDS);
+    bk_sc_mul_low(p1, c1, BK_SC_HALF_WORDS, neg_b1, BK_SC_HALF_WORDS, BK_EIS_W);
+    bk_sc_mul_low(p2, c2, BK_SC_HALF_WORDS, b2, BK_SC_HALF_WORDS, BK_EIS_W);
     bw = 0;
     for (i = 0; i < BK_EIS_W; i++) {
         uint64_t d = p1[i] - p2[i];
@@ -398,8 +420,8 @@ static void bk_scalar_split_lambda_signed(uint64_t r1[BK_EIS_W], uint64_t r2[BK_
     }
 
     /* r1 = k - (c1*a1 + c2*(-b1)) */
-    bk_sc_mul_wide(p1, c1, BK_SC_HALF_WORDS, a1, BK_SC_HALF_WORDS);
-    bk_sc_mul_wide(p2, c2, BK_SC_HALF_WORDS, neg_b1, BK_SC_HALF_WORDS);
+    bk_sc_mul_low(p1, c1, BK_SC_HALF_WORDS, a1, BK_SC_HALF_WORDS, BK_EIS_W);
+    bk_sc_mul_low(p2, c2, BK_SC_HALF_WORDS, neg_b1, BK_SC_HALF_WORDS, BK_EIS_W);
     cy = 0;
     for (i = 0; i < BK_EIS_W; i++) {
         uint64_t s1 = p1[i] + p2[i];
