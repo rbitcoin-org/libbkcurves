@@ -299,6 +299,9 @@ static void secp256k1_fe_impl_get_bytes(unsigned char *r, const secp256k1_fe *a)
 #define BK_FE_MID(EXPR) do { \
     EXPR(1); EXPR(2); EXPR(3); EXPR(4); EXPR(5); EXPR(6); EXPR(7); \
 } while (0)
+#define BK_FE_MID2(EXPR) do { \
+    EXPR(2); EXPR(3); EXPR(4); EXPR(5); EXPR(6); EXPR(7); \
+} while (0)
 #define BK_FE_ALL(EXPR) do { \
     EXPR(0); EXPR(1); EXPR(2); EXPR(3); EXPR(4); EXPR(5); EXPR(6); EXPR(7); EXPR(8); \
 } while (0)
@@ -306,11 +309,15 @@ static void secp256k1_fe_impl_get_bytes(unsigned char *r, const secp256k1_fe *a)
 #define BK_FE_MID(EXPR) do { \
     EXPR(1); EXPR(2); EXPR(3); EXPR(4); EXPR(5); \
 } while (0)
+#define BK_FE_MID2(EXPR) do { \
+    EXPR(2); EXPR(3); EXPR(4); EXPR(5); \
+} while (0)
 #define BK_FE_ALL(EXPR) do { \
     EXPR(0); EXPR(1); EXPR(2); EXPR(3); EXPR(4); EXPR(5); EXPR(6); \
 } while (0)
 #else
 #define BK_FE_MID(EXPR) do { int _i; for (_i = 1; _i < BK_FE_N - 1; _i++) { EXPR(_i); } } while (0)
+#define BK_FE_MID2(EXPR) do { int _i; for (_i = 2; _i < BK_FE_N - 1; _i++) { EXPR(_i); } } while (0)
 #define BK_FE_ALL(EXPR) do { int _i; for (_i = 0; _i < BK_FE_N; _i++) { EXPR(_i); } } while (0)
 #endif
 
@@ -366,47 +373,84 @@ SECP256K1_INLINE static void bk_fe_impl_neg_m1_tight(secp256k1_fe *r, const secp
     r->n[BK_FE_N - 1] = 2 * BK_FE_TOPM - a->n[BK_FE_N - 1];
 }
 
+/* Carry-free 1-pass parallel limb reduction for t[0..N-1] with limbs <= 16*M,
+ * top <= 16*TOPM: produces r->n[0..N-2] <= M+17, r->n[N-1] <= TOPM+16 (mag 1)
+ * with zero serial carry chain. */
+SECP256K1_INLINE static void bk_fe_impl_store_par_reduce(secp256k1_fe *r, const uint64_t *t) {
+    uint64_t c0 = (t[0] & BK_FE_M) + (t[BK_FE_N - 1] >> BK_FE_TOP) * BK_FE_C;
+    r->n[0] = c0 & BK_FE_M;
+    r->n[1] = (t[1] & BK_FE_M) + (t[0] >> BK_FE_R) + (c0 >> BK_FE_R);
+#define BK_OP(i) r->n[i] = (t[i] & BK_FE_M) + (t[(i) - 1] >> BK_FE_R)
+    BK_FE_MID2(BK_OP);
+#undef BK_OP
+    r->n[BK_FE_N - 1] = (t[BK_FE_N - 1] & BK_FE_TOPM) + (t[BK_FE_N - 2] >> BK_FE_R);
+}
+
+/* r = parallel_reduce(a + b) for low-mag inputs (sum limbs <= 16*M). */
+SECP256K1_INLINE static void bk_fe_impl_add_reduce_par(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
+    uint64_t t[BK_FE_N];
+#define BK_OP(i) t[i] = a->n[i] + b->n[i]
+    BK_FE_ALL(BK_OP);
+#undef BK_OP
+    bk_fe_impl_store_par_reduce(r, t);
+}
+
+/* r = parallel_reduce(a + 2*p - b) for fresh mul/sqr b (limbs <= M+256, top <= TOPM+256). */
+SECP256K1_INLINE static void bk_fe_impl_sub_m1_reduce_par(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
+    uint64_t t[BK_FE_N];
+    t[0] = a->n[0] + (2 * bk_fe_p[0] - b->n[0]);
+#define BK_OP(i) t[i] = a->n[i] + (2 * BK_FE_M - b->n[i])
+    BK_FE_MID(BK_OP);
+#undef BK_OP
+    t[BK_FE_N - 1] = a->n[BK_FE_N - 1] + (2 * BK_FE_TOPM - b->n[BK_FE_N - 1]);
+    bk_fe_impl_store_par_reduce(r, t);
+}
+
 /* Fused doubling step for fresh l2=L^2 and t=X1*S (limbs <= M+256, top <= TOPM+256):
- *   rx = l2 + 4*p - 2*t     (limbs <= 5*M+256, mag <= 3)
- *   t  = 3*t + 2*p - l2     (limbs <= 5*M+512, mag <= 3; equals T - X3 mod p). */
+ *   rx = parallel_reduce(l2 + 4*p - 2*t)  (limbs <= M+17, top <= TOPM+16, mag 1)
+ *   t  = 3*t + 2*p - l2                   (limbs <= 5*M+512, mag <= 3; equals T - X3 mod p). */
 SECP256K1_INLINE static void bk_fe_impl_double_x_t(secp256k1_fe *rx, secp256k1_fe *t) {
+    uint64_t x[BK_FE_N];
     uint64_t l2_i, t_i;
     l2_i = rx->n[0]; t_i = t->n[0];
-    rx->n[0] = l2_i + (4 * bk_fe_p[0] - 2 * t_i);
-    t->n[0]  = 3 * t_i + (2 * bk_fe_p[0] - l2_i);
+    x[0]    = l2_i + (4 * bk_fe_p[0] - 2 * t_i);
+    t->n[0] = 3 * t_i + (2 * bk_fe_p[0] - l2_i);
 #define BK_OP(i) do { \
     l2_i = rx->n[i]; t_i = t->n[i]; \
-    rx->n[i] = l2_i + (4 * BK_FE_M - 2 * t_i); \
-    t->n[i]  = 3 * t_i + (2 * BK_FE_M - l2_i); \
+    x[i]    = l2_i + (4 * BK_FE_M - 2 * t_i); \
+    t->n[i] = 3 * t_i + (2 * BK_FE_M - l2_i); \
 } while (0)
     BK_FE_MID(BK_OP);
 #undef BK_OP
     l2_i = rx->n[BK_FE_N - 1]; t_i = t->n[BK_FE_N - 1];
-    rx->n[BK_FE_N - 1] = l2_i + (4 * BK_FE_TOPM - 2 * t_i);
-    t->n[BK_FE_N - 1]  = 3 * t_i + (2 * BK_FE_TOPM - l2_i);
+    x[BK_FE_N - 1]    = l2_i + (4 * BK_FE_TOPM - 2 * t_i);
+    t->n[BK_FE_N - 1] = 3 * t_i + (2 * BK_FE_TOPM - l2_i);
+    bk_fe_impl_store_par_reduce(rx, x);
 }
 
 /* Fused addition step for fresh i2=I^2, t=U1*H^2, h3=H^3 (limbs <= M+256, top <= TOPM+256):
- *   rx = i2 + 4*p - 2*t - h3   (limbs <= 5*M+256, mag <= 3)
- *   t  = i2 + 6*p - 3*t - h3   (limbs <= 7*M+256, mag <= 4; equals X3 - T mod p). */
+ *   rx = parallel_reduce(i2 + 4*p - 2*t - h3)  (limbs <= M+17, top <= TOPM+16, mag 1)
+ *   t  = i2 + 6*p - 3*t - h3                   (limbs <= 7*M+256, mag <= 4; equals X3 - T mod p). */
 SECP256K1_INLINE static void bk_fe_impl_add_x_t(secp256k1_fe *rx, secp256k1_fe *t, const secp256k1_fe *h3) {
+    uint64_t x[BK_FE_N];
     uint64_t i2_i, t_i, h3_i, base;
     i2_i = rx->n[0]; t_i = t->n[0]; h3_i = h3->n[0];
     base = i2_i + (4 * bk_fe_p[0] - 2 * t_i - h3_i);
-    rx->n[0] = base;
-    t->n[0]  = base + (2 * bk_fe_p[0] - t_i);
+    x[0]    = base;
+    t->n[0] = base + (2 * bk_fe_p[0] - t_i);
 #define BK_OP(i) do { \
     i2_i = rx->n[i]; t_i = t->n[i]; h3_i = h3->n[i]; \
     base = i2_i + (4 * BK_FE_M - 2 * t_i - h3_i); \
-    rx->n[i] = base; \
-    t->n[i]  = base + (2 * BK_FE_M - t_i); \
+    x[i]    = base; \
+    t->n[i] = base + (2 * BK_FE_M - t_i); \
 } while (0)
     BK_FE_MID(BK_OP);
 #undef BK_OP
     i2_i = rx->n[BK_FE_N - 1]; t_i = t->n[BK_FE_N - 1]; h3_i = h3->n[BK_FE_N - 1];
     base = i2_i + (4 * BK_FE_TOPM - 2 * t_i - h3_i);
-    rx->n[BK_FE_N - 1] = base;
-    t->n[BK_FE_N - 1]  = base + (2 * BK_FE_TOPM - t_i);
+    x[BK_FE_N - 1]    = base;
+    t->n[BK_FE_N - 1] = base + (2 * BK_FE_TOPM - t_i);
+    bk_fe_impl_store_par_reduce(rx, x);
 }
 
 SECP256K1_INLINE static void secp256k1_fe_impl_mul_int_unchecked(secp256k1_fe *r, int a) {

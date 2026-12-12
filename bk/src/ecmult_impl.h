@@ -1039,6 +1039,7 @@ static int bk_ecmult_verify_4d(
         s = pre_x[0][i];
         secp256k1_fe_add(&s, &pre_x[1][i]);
         secp256k1_fe_negate(&pre_x[2][i], &s, 2);
+        secp256k1_fe_normalize_weak(&pre_x[2][i]);
     }
 
     /* 3. Quarter-length Strauss main loop (~129 doublings for bk511, ~97 for bk383). */

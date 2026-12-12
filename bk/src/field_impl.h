@@ -524,6 +524,58 @@ SECP256K1_INLINE static void bk_fe_neg_m1_tight(secp256k1_fe *r, const secp256k1
 #endif
 }
 
+SECP256K1_INLINE static void bk_fe_add_reduce_par(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
+#ifdef BK_FE_HAS_TIGHT_OPS
+#ifdef VERIFY
+    {
+        int i;
+        SECP256K1_FE_VERIFY(a);
+        SECP256K1_FE_VERIFY(b);
+        for (i = 0; i < BK_FE_N - 1; i++) {
+            VERIFY_CHECK(a->n[i] + b->n[i] <= 16 * BK_FE_M);
+        }
+        VERIFY_CHECK(a->n[BK_FE_N - 1] + b->n[BK_FE_N - 1] <= 16 * BK_FE_TOPM);
+    }
+#endif
+    bk_fe_impl_add_reduce_par(r, a, b);
+#ifdef VERIFY
+    r->magnitude = 1;
+    r->normalized = 0;
+    SECP256K1_FE_VERIFY(r);
+#endif
+#else
+    *r = *a;
+    secp256k1_fe_add(r, b);
+#endif
+}
+
+SECP256K1_INLINE static void bk_fe_sub_m1_reduce_par(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m_fallback) {
+#ifdef BK_FE_HAS_TIGHT_OPS
+    (void)m_fallback;
+#ifdef VERIFY
+    {
+        int i;
+        SECP256K1_FE_VERIFY(a);
+        SECP256K1_FE_VERIFY(b);
+        for (i = 0; i < BK_FE_N - 1; i++) {
+            VERIFY_CHECK(a->n[i] <= 14 * BK_FE_M);
+            VERIFY_CHECK(b->n[i] <= BK_FE_M + 256);
+        }
+        VERIFY_CHECK(a->n[BK_FE_N - 1] <= 14 * BK_FE_TOPM);
+        VERIFY_CHECK(b->n[BK_FE_N - 1] <= BK_FE_TOPM + 256);
+    }
+#endif
+    bk_fe_impl_sub_m1_reduce_par(r, a, b);
+#ifdef VERIFY
+    r->magnitude = 1;
+    r->normalized = 0;
+    SECP256K1_FE_VERIFY(r);
+#endif
+#else
+    secp256k1_fe_sub_unchecked(r, a, b, m_fallback);
+#endif
+}
+
 SECP256K1_INLINE static void bk_fe_double_x_t(secp256k1_fe *rx, secp256k1_fe *t) {
 #ifdef BK_FE_HAS_TIGHT_OPS
 #ifdef VERIFY
@@ -541,7 +593,7 @@ SECP256K1_INLINE static void bk_fe_double_x_t(secp256k1_fe *rx, secp256k1_fe *t)
 #endif
     bk_fe_impl_double_x_t(rx, t);
 #ifdef VERIFY
-    rx->magnitude = 3;
+    rx->magnitude = 1;
     rx->normalized = 0;
     t->magnitude = 3;
     t->normalized = 0;
@@ -574,7 +626,7 @@ SECP256K1_INLINE static void bk_fe_add_x_t(secp256k1_fe *rx, secp256k1_fe *t, co
 #endif
     bk_fe_impl_add_x_t(rx, t, h3);
 #ifdef VERIFY
-    rx->magnitude = 3;
+    rx->magnitude = 1;
     rx->normalized = 0;
     t->magnitude = 4;
     t->normalized = 0;
