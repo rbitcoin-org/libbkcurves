@@ -903,6 +903,175 @@ static void run_ellswift_ctime_tests(void) {
 #endif
 }
 
+#ifdef ENABLE_MODULE_SILENTPAYMENTS
+struct ctime_sp_label_ctx {
+    unsigned char label[BK_L];
+    unsigned char tweak[BK_L];
+};
+
+static const unsigned char *ctime_sp_label_lookup(const unsigned char *label_ser, const void *ctx_ptr) {
+    const struct ctime_sp_label_ctx *lc = (const struct ctime_sp_label_ctx *)ctx_ptr;
+    if (secp256k1_memcmp_var(lc->label, label_ser, BK_L) == 0) {
+        return lc->tweak;
+    }
+    return NULL;
+}
+#endif
+
+static void run_silentpayments_ctime_tests(void) {
+#ifdef ENABLE_MODULE_SILENTPAYMENTS
+    BK_CONTEXT *ctx;
+    unsigned char sender_sk_src[BK_L], sender_sk[BK_L];
+    unsigned char scan_sk_src[BK_L], scan_sk[BK_L], scan2_sk[BK_L], spend_sk[BK_L];
+    unsigned char outpoint36[36];
+    unsigned char label_tweak[BK_L];
+    BK_PUBKEY sender_pk, scan_pk, scan2_pk, spend_pk, lbl_spend_pk, gen_outs[3], gen_out_fail;
+    BK_PUBKEY *gen_out_ptrs[3], *gen_out_fail_ptr[1];
+    const BK_PUBKEY *prev_pk_ptrs[1];
+    const BK_PUBKEY *tx_out_ptrs[2];
+    BK_KEYPAIR sender_kp;
+    const BK_KEYPAIR *kp_ptrs[1];
+    const unsigned char *sk_ptrs[1];
+    BK_SP_RECIPIENT recips[3];
+    const BK_SP_RECIPIENT *recip_ptrs[3];
+    BK_SP_LABEL label;
+    BK_SP_PREVOUTS_SUMMARY summary;
+    BK_SP_FOUND_OUTPUT found_outs[2];
+    BK_SP_FOUND_OUTPUT *found_out_ptrs[2];
+    struct ctime_sp_label_ctx lbl_ctx;
+    uint32_t n_found;
+    int i, ret;
+
+    ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT | BK_FLAGS_BIT_CONTEXT_DECLASSIFY);
+    CHECK(ctx != NULL);
+
+    for (i = 0; i < BK_L; i++) {
+        sender_sk_src[i] = (unsigned char)(i + 37);
+        scan_sk_src[i] = (unsigned char)(i + 73);
+        scan2_sk[i] = (unsigned char)(i + 97);
+        spend_sk[i] = (unsigned char)(i + 109);
+    }
+    sender_sk_src[0] &= 0x3f;
+    scan_sk_src[0] &= 0x3f;
+    scan2_sk[0] &= 0x3f;
+    spend_sk[0] &= 0x3f;
+    for (i = 0; i < 36; i++) {
+        outpoint36[i] = (unsigned char)(i * 7 + 1);
+    }
+
+    CHECK(BK_FN(ec_pubkey_create)(ctx, &sender_pk, sender_sk_src) == 1);
+    CHECK(BK_FN(ec_pubkey_create)(ctx, &scan_pk, scan_sk_src) == 1);
+    CHECK(BK_FN(ec_pubkey_create)(ctx, &scan2_pk, scan2_sk) == 1);
+    CHECK(BK_FN(ec_pubkey_create)(ctx, &spend_pk, spend_sk) == 1);
+    CHECK(BK_FN(keypair_create)(ctx, &sender_kp, sender_sk_src) == 1);
+    CHECK(BK_FN(silentpayments_recipient_label_create)(ctx, &label, lbl_ctx.tweak, scan_sk_src, 0) == 1);
+    CHECK(BK_FN(silentpayments_recipient_label_serialize)(ctx, lbl_ctx.label, &label) == 1);
+    CHECK(BK_FN(silentpayments_recipient_create_labeled_spend_pubkey)(ctx, &lbl_spend_pk, &spend_pk, &label) == 1);
+
+    recips[0].scan_pubkey = scan_pk;  recips[0].spend_pubkey = spend_pk;     recips[0].index = 0;
+    recips[1].scan_pubkey = scan2_pk; recips[1].spend_pubkey = spend_pk;     recips[1].index = 1;
+    recips[2].scan_pubkey = scan_pk;  recips[2].spend_pubkey = lbl_spend_pk; recips[2].index = 2;
+    for (i = 0; i < 3; i++) {
+        recip_ptrs[i] = &recips[i];
+        gen_out_ptrs[i] = &gen_outs[i];
+    }
+    prev_pk_ptrs[0] = &sender_pk;
+    found_out_ptrs[0] = &found_outs[0];
+    found_out_ptrs[1] = &found_outs[1];
+
+    /* 1. silentpayments_sender_create_outputs: poisoned seckey across multiple
+     *    recipient groups (valid, zero, overflow) and poisoned keypair secret.
+     *    Note: secp256k1_keypair_save stores the BK_L-byte secret at data[0..BK_L-1]
+     *    and the 2*BK_L-byte pubkey at data[BK_L..3*BK_L-1]. */
+    memcpy(sender_sk, sender_sk_src, sizeof(sender_sk));
+    sk_ptrs[0] = sender_sk;
+    SECP256K1_CHECKMEM_UNDEFINE(sender_sk, sizeof(sender_sk));
+    ret = BK_FN(silentpayments_sender_create_outputs)(ctx, gen_out_ptrs, recip_ptrs, 3, outpoint36, NULL, 0, sk_ptrs, 1);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(gen_outs, sizeof(gen_outs));
+    CHECK(ret == 1);
+
+    for (i = 0; i < 3; i++) recip_ptrs[i] = &recips[i];
+    kp_ptrs[0] = &sender_kp;
+    SECP256K1_CHECKMEM_UNDEFINE(&sender_kp.data[0], BK_L);
+    ret = BK_FN(silentpayments_sender_create_outputs)(ctx, gen_out_ptrs, recip_ptrs, 1, outpoint36, kp_ptrs, 1, NULL, 0);
+    SECP256K1_CHECKMEM_DEFINE(&sender_kp.data[0], BK_L);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&gen_outs[0], sizeof(gen_outs[0]));
+    CHECK(ret == 1);
+
+    gen_out_fail_ptr[0] = &gen_out_fail;
+    memset(sender_sk, 0, sizeof(sender_sk));
+    SECP256K1_CHECKMEM_UNDEFINE(sender_sk, sizeof(sender_sk));
+    ret = BK_FN(silentpayments_sender_create_outputs)(ctx, gen_out_fail_ptr, recip_ptrs, 1, outpoint36, NULL, 0, sk_ptrs, 1);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    memset(sender_sk, 0xff, sizeof(sender_sk));
+    SECP256K1_CHECKMEM_UNDEFINE(sender_sk, sizeof(sender_sk));
+    ret = BK_FN(silentpayments_sender_create_outputs)(ctx, gen_out_fail_ptr, recip_ptrs, 1, outpoint36, NULL, 0, sk_ptrs, 1);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    /* 2. silentpayments_recipient_label_create: valid, zero, and overflow scan key.
+     *    label_create declassifies ret and label internally while leaving
+     *    label_tweak classified (secret spend material). */
+    memcpy(scan_sk, scan_sk_src, sizeof(scan_sk));
+    SECP256K1_CHECKMEM_UNDEFINE(scan_sk, sizeof(scan_sk));
+    ret = BK_FN(silentpayments_recipient_label_create)(ctx, &label, label_tweak, scan_sk, 0);
+    CHECK(ret == 1);
+    SECP256K1_CHECKMEM_DEFINE(label_tweak, sizeof(label_tweak));
+
+    memset(scan_sk, 0, sizeof(scan_sk));
+    SECP256K1_CHECKMEM_UNDEFINE(scan_sk, sizeof(scan_sk));
+    ret = BK_FN(silentpayments_recipient_label_create)(ctx, &label, label_tweak, scan_sk, 1);
+    CHECK(ret == 0);
+    SECP256K1_CHECKMEM_DEFINE(label_tweak, sizeof(label_tweak));
+
+    memset(scan_sk, 0xff, sizeof(scan_sk));
+    SECP256K1_CHECKMEM_UNDEFINE(scan_sk, sizeof(scan_sk));
+    ret = BK_FN(silentpayments_recipient_label_create)(ctx, &label, label_tweak, scan_sk, 1);
+    CHECK(ret == 0);
+    SECP256K1_CHECKMEM_DEFINE(label_tweak, sizeof(label_tweak));
+
+    /* 3. silentpayments_recipient_scan_outputs: direct scan, batch label lookup
+     *    scan, zero scan key, and overflow scan key. */
+    CHECK(BK_FN(silentpayments_recipient_prevouts_summary_create)(ctx, &summary, outpoint36, prev_pk_ptrs, 1) == 1);
+    tx_out_ptrs[0] = &gen_outs[2];
+    tx_out_ptrs[1] = &gen_outs[0];
+
+    memcpy(scan_sk, scan_sk_src, sizeof(scan_sk));
+    SECP256K1_CHECKMEM_UNDEFINE(scan_sk, sizeof(scan_sk));
+    ret = BK_FN(silentpayments_recipient_scan_outputs)(ctx, found_out_ptrs, &n_found, tx_out_ptrs, 2, scan_sk, &summary, &spend_pk, NULL, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&n_found, sizeof(n_found));
+    SECP256K1_CHECKMEM_DEFINE(found_outs, sizeof(found_outs));
+    CHECK(ret == 1 && n_found == 1);
+
+    memcpy(scan_sk, scan_sk_src, sizeof(scan_sk));
+    SECP256K1_CHECKMEM_UNDEFINE(scan_sk, sizeof(scan_sk));
+    ret = BK_FN(silentpayments_recipient_scan_outputs)(ctx, found_out_ptrs, &n_found, tx_out_ptrs, 2, scan_sk, &summary, &spend_pk, ctime_sp_label_lookup, &lbl_ctx);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&n_found, sizeof(n_found));
+    SECP256K1_CHECKMEM_DEFINE(found_outs, sizeof(found_outs));
+    CHECK(ret == 1 && n_found == 2);
+
+    memset(scan_sk, 0, sizeof(scan_sk));
+    SECP256K1_CHECKMEM_UNDEFINE(scan_sk, sizeof(scan_sk));
+    ret = BK_FN(silentpayments_recipient_scan_outputs)(ctx, found_out_ptrs, &n_found, tx_out_ptrs, 1, scan_sk, &summary, &spend_pk, NULL, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    memset(scan_sk, 0xff, sizeof(scan_sk));
+    SECP256K1_CHECKMEM_UNDEFINE(scan_sk, sizeof(scan_sk));
+    ret = BK_FN(silentpayments_recipient_scan_outputs)(ctx, found_out_ptrs, &n_found, tx_out_ptrs, 1, scan_sk, &summary, &spend_pk, NULL, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    BK_FN(context_destroy)(ctx);
+#endif
+}
+
 int main(void) {
     if (!SECP256K1_CHECKMEM_RUNNING()) {
         fprintf(stderr, "This test can only usefully be run inside valgrind because it was not compiled under msan.\n");
@@ -918,6 +1087,7 @@ int main(void) {
     run_ecdh_recovery_ctime_tests();
     run_musig_ctime_tests();
     run_ellswift_ctime_tests();
+    run_silentpayments_ctime_tests();
     printf("bk%d: ctime tests passed\n", BK_CURVE);
     return EXIT_SUCCESS;
 }

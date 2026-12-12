@@ -963,4 +963,11 @@ static void bk_xmd(const secp256k1_hash_ctx *hash_ctx, unsigned char *out, size_
 # include "modules/ellswift/main_impl.h"
 #endif
 
+#ifdef ENABLE_MODULE_SILENTPAYMENTS
+# ifndef ENABLE_MODULE_EXTRAKEYS
+#  error "ENABLE_MODULE_SILENTPAYMENTS requires ENABLE_MODULE_EXTRAKEYS"
+# endif
+# include "modules/silentpayments/main_impl.h"
+#endif
+
 #endif /* BK_IMPL_H */
