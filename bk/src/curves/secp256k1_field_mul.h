@@ -309,10 +309,12 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
 }
 
 static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {
+    secp256k1_fe t = *r;
     int i;
     for (i = 0; i < n; i++) {
-        bk_fe_sqr_inner(r, r);
+        bk_fe_sqr_inner(&t, &t);
     }
+    *r = t;
 }
 
 #else

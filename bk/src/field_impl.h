@@ -481,6 +481,7 @@ SECP256K1_INLINE static void bk_fe_sub_m1_tight(secp256k1_fe *r, const secp256k1
     int mag = a->magnitude + 1;
     {
         int i;
+        VERIFY_CHECK(r != b);
         SECP256K1_FE_VERIFY(a);
         SECP256K1_FE_VERIFY(b);
         VERIFY_CHECK(mag <= 32);
@@ -529,12 +530,13 @@ SECP256K1_INLINE static void bk_fe_add_reduce_par(secp256k1_fe *r, const secp256
 #ifdef VERIFY
     {
         int i;
+        VERIFY_CHECK(r != a && r != b);
         SECP256K1_FE_VERIFY(a);
         SECP256K1_FE_VERIFY(b);
         for (i = 0; i < BK_FE_N - 1; i++) {
-            VERIFY_CHECK(a->n[i] + b->n[i] <= 16 * BK_FE_M);
+            VERIFY_CHECK((uint64_t)a->n[i] + b->n[i] <= 16 * (uint64_t)BK_FE_M);
         }
-        VERIFY_CHECK(a->n[BK_FE_N - 1] + b->n[BK_FE_N - 1] <= 16 * BK_FE_TOPM);
+        VERIFY_CHECK((uint64_t)a->n[BK_FE_N - 1] + b->n[BK_FE_N - 1] <= 16 * (uint64_t)BK_FE_TOPM);
     }
 #endif
     bk_fe_impl_add_reduce_par(r, a, b);
@@ -554,6 +556,7 @@ SECP256K1_INLINE static void bk_fe_sub_m1_reduce_par(secp256k1_fe *r, const secp
 #ifdef VERIFY
     {
         int i;
+        VERIFY_CHECK(r != a && r != b);
         SECP256K1_FE_VERIFY(a);
         SECP256K1_FE_VERIFY(b);
         for (i = 0; i < BK_FE_N - 1; i++) {
