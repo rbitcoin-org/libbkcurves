@@ -683,12 +683,13 @@ def emit_mul_kara3_compact(lay, K, c, fold):
     return "\n".join(o)
 
 
-def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_split=False):
+def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_split=0):
     """Carry-free 2-way split 3-way Karatsuba (64 muls, or 46 muls with
     use_3x3=True) for bk511 (N=9) when a[0..7] <= M+256, a[8] <= 2*TOPM
     (fresh mul/sqr/norm output) and b[0..7] <= 15*M+256, b[8] <= 15*TOPM+256
     (covers mag <= 7 plus sub(m=6)). Defers M2_2..4 to drain (no p14..p16) and
-    writes r->n[3..7] immediately."""
+    writes r->n[3..7] immediately. leaf_split=1 splits after M1; leaf_split=2
+    splits after M1 and M0 (cuts LLVM 18 AArch64 SelectionDAG spills)."""
     N, R = lay["N"], lay["R"]
     assert N == 9
     TOP = K - R * (N - 1)
@@ -728,6 +729,7 @@ def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_s
         assert all(v < 2**64 for v in max_s)
         max_top = max_q[N - 1] >> R
         assert max_top < 2**64
+        assert (max_q[2] >> R) < 2**63
         max_f = max_s[0] + max_top * fold + (max_s[N - 1] >> TOP) * c
         assert max_f < 2**128
         max_f1 = (max_f >> R) + M
@@ -792,7 +794,7 @@ def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_s
     w("    h7 += (uint64_t)m24 & 0x%xULL; h8 = (uint64_t)(m24 >> %d);" % (M, R))
     w("    v = %s; p3 = (uint128_t)0 - v; p6 += v; p9 -= v;" % e[0])
     w("    v = %s; p4 = (uint128_t)0 - v; p7 += v; p10 -= v;" % e[1])
-    if leaf_split:
+    if leaf_split >= 1:
         # Mathematically unreachable (max_h[8] < 2^58 < 2^63); splits SelectionDAG without making a call.
         w("    if (EXPECT((h8 >> 63) != 0, 0)) { r->n[0] = h8; return; }")
     e = bk("an[0]+an[6]", "an[1]+an[7]", "an[2]+an[8]", "bn[0]+bn[6]", "bn[1]+bn[7]", "bn[2]+bn[8]")
@@ -819,6 +821,8 @@ def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_s
         w("    v = %s; p3 -= v; p6 -= v; q = v + (uint128_t)h0 * 0x%xULL; s0 = (uint64_t)q & 0x%xULL; sc = (uint64_t)(q >> %d);" % (e[0], fold, M, R))
         w("    v = %s; p4 -= v; p7 -= v; q = v + (uint128_t)h1 * 0x%xULL; s1 = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d);" % (e[1], fold, M, R))
         w("    v = %s; p5 -= v; p8 -= v; q = v + (uint128_t)h2 * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); s2_lo = s & 0x%xULL; prev_hi = s >> %d;" % (e[2], fold, M, R, M, R))
+        if leaf_split >= 2:
+            w("    if (EXPECT((sc >> 63) != 0, 0)) { r->n[0] = sc; return; }")
         e = bk("an[0]+an[3]", "an[1]+an[4]", "an[2]+an[5]", "bn[0]+bn[3]", "bn[1]+bn[4]", "bn[2]+bn[5]")
         for k in range(5):
             w("    q = p%d + (%s) + (uint128_t)h%d * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); r->n[%d] = (s & 0x%xULL) + prev_hi; prev_hi = s >> %d;" % (3 + k, e[k], 3 + k, fold, M, R, 3 + k, M, R))
@@ -1212,7 +1216,7 @@ def emit_field_mul_header(name, lay, lay32, p):
             "#if defined(__APPLE__) && defined(__aarch64__)",
             emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=True),
             "#elif defined(__aarch64__) && defined(__clang__)",
-            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, leaf_split=True),
+            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, leaf_split=2),
             "#elif defined(__aarch64__)",
             emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False),
             "#else",
@@ -1227,7 +1231,7 @@ def emit_field_mul_header(name, lay, lay32, p):
             "#define BK_FE_HAS_SQR_LOW 1",
             "static void bk_fe_sqr_low_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
             "#if defined(__clang__) && !defined(__APPLE__)",
-            emit_sqr_low_9(lay, K, c, fold, flat=False, leaf_split=True),
+            emit_sqr_low_9(lay, K, c, fold, flat=True),
             "#else",
             emit_sqr_low_9(lay, K, c, fold, flat=False),
             "#endif",
@@ -1243,7 +1247,7 @@ def emit_field_mul_header(name, lay, lay32, p):
         sqr_n_body = "\n".join([
             "#if defined(SECP256K1_INT128_NATIVE) && !defined(__x86_64__) && !defined(_M_X64)",
             "#if defined(__clang__) && !defined(__APPLE__)",
-            emit_sqr_n_lowspill(lay, K, c, fold, use_d=False, flat=False, leaf_split=True),
+            emit_sqr_n_lowspill(lay, K, c, fold, use_d=False, flat=True),
             "#else",
             emit_sqr_n_lowspill(lay, K, c, fold, use_d=False, flat=False),
             "#endif",
