@@ -1922,6 +1922,9 @@ def gen(name, C, lay, lay32, glv):
                     assert False, "n failed Miller-Rabin primality test"
         hasse = math.isqrt(4 * p)
         assert abs(p + 1 - n) <= hasse and 2 * n > p + 1 + hasse
+        # Verify -b is not a cube mod p (so x^3 + b == 0 has no roots in F_p,
+        # ensuring no 2-torsion / y == 0 points and g != 0 in ecmult_const_xonly).
+        assert (p - 1) % 3 == 0 and pow((-C.b) % p, (p - 1) // 3, p) != 1
         sw = (Kn + 63) // 64
         nc = 2**Kn - n
         half_bits, mb1, mb2, mlam = glv_checks(C, glv)
@@ -1971,6 +1974,30 @@ def gen(name, C, lay, lay32, glv):
         w("#define BK_SC_SPLIT_G4 %d" % split_g4)
         w("#define BK_WNAF_LEN %d" % (max(half_bits, split_g) + 1))
         w("#define BK_WNAF4_LEN %d" % (split_g4 + 6))
+        # Constants for secp256k1_ecmult_const:
+        # S_OFFSET = 2^half_bits, K(l) = (2^l - 2^(half_bits+1) - 1) * (1 + lambda) mod n.
+        w("/* Constants for constant-time GLV scalar multiplication (ecmult_const). */")
+        w("#define BK_ECMULT_CONST_OFFSET %s" % c_array(words(1 << half_bits, sw)))
+        const_ls = sorted(set(((half_bits + 1 + gs - 1) // gs) * gs for gs in range(1, 7)))
+        rng_ec = random.Random(2)
+        inv2 = pow(2, -1, n)
+        for l_bits in const_ls:
+            k_const = ((1 << l_bits) - (1 << (half_bits + 1)) - 1) * (1 + C.lam) % n
+            # Verify the ecmult_const identity on edge and random scalars.
+            for idx_ec in range(256):
+                q_ec = [0, 1, n - 1][idx_ec] if idx_ec < 3 else rng_ec.randrange(n)
+                s_ec = ((q_ec + k_const) * inv2) % n
+                c1 = (s_ec * glv["g1"] + (1 << (glv["shift"] - 1))) >> glv["shift"]
+                c2 = (s_ec * glv["g2"] + (1 << (glv["shift"] - 1))) >> glv["shift"]
+                r2 = (c1 * mb1 + c2 * mb2) % n
+                r1 = (s_ec + r2 * mlam) % n
+                v1 = (r1 + (1 << half_bits)) % n
+                v2 = (r2 + (1 << half_bits)) % n
+                assert 0 <= v1 < (1 << (half_bits + 1))
+                assert 0 <= v2 < (1 << (half_bits + 1))
+                lhs = ((2 * v1 + 1 - (1 << l_bits)) + (2 * v2 + 1 - (1 << l_bits)) * C.lam) % n
+                assert lhs == q_ec
+            w("#define BK_ECMULT_CONST_K_%d %s" % (l_bits, c_array(words(k_const, sw))))
     w("")
     w("#endif")
     return "\n".join(o) + "\n"

@@ -65,8 +65,8 @@ jobs:
         run: |
           make B=build-w2 ECMULT_WINDOW_SIZE=2 CFLAGS="-O2" check
           make B=build-w8 ECMULT_WINDOW_SIZE=8 CFLAGS="-O2" check
-          make B=build-pre CFLAGS="-O2" precompute-ecmult
-          git diff --exit-code src/precomputed_ecmult_bk383.c src/precomputed_ecmult_bk511.c
+          make B=build-pre CFLAGS="-O2" precompute-ecmult precompute-ecmult-gen
+          git diff --exit-code src/precomputed_ecmult_bk383.c src/precomputed_ecmult_bk511.c src/precomputed_ecmult_gen_bk383.c src/precomputed_ecmult_gen_bk511.c
       - name: Constant-time tests under Valgrind (64-bit, int128_struct, and 32-bit INT64)
         working-directory: bk
         run: |
@@ -125,8 +125,10 @@ jobs:
           cl /nologo /O2 /W3 /DVERIFY /Isrc /I..\src /DBK_CURVE=511 src\tests.c /Febuild-msvc64\test_field_511_v.exe || exit /b 1
           cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /c src\precomputed_ecmult_bk383.c /Fobuild-msvc64\precomputed_ecmult_bk383.obj || exit /b 1
           cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /c src\precomputed_ecmult_bk511.c /Fobuild-msvc64\precomputed_ecmult_bk511.obj || exit /b 1
-          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /DBK_CURVE=383 src\test_verify.c build-msvc64\precomputed_ecmult_bk383.obj /Febuild-msvc64\test_verify_383.exe || exit /b 1
-          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /DBK_CURVE=511 src\test_verify.c build-msvc64\precomputed_ecmult_bk511.obj /Febuild-msvc64\test_verify_511.exe || exit /b 1
+          cl /nologo /O2 /W3 /Isrc /I..\src /c src\precomputed_ecmult_gen_bk383.c /Fobuild-msvc64\precomputed_ecmult_gen_bk383.obj || exit /b 1
+          cl /nologo /O2 /W3 /Isrc /I..\src /c src\precomputed_ecmult_gen_bk511.c /Fobuild-msvc64\precomputed_ecmult_gen_bk511.obj || exit /b 1
+          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /DBK_CURVE=383 src\test_verify.c build-msvc64\precomputed_ecmult_bk383.obj build-msvc64\precomputed_ecmult_gen_bk383.obj /Febuild-msvc64\test_verify_383.exe || exit /b 1
+          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /DBK_CURVE=511 src\test_verify.c build-msvc64\precomputed_ecmult_bk511.obj build-msvc64\precomputed_ecmult_gen_bk511.obj /Febuild-msvc64\test_verify_511.exe || exit /b 1
           build-msvc64\test_field_383.exe || exit /b 1
           build-msvc64\test_field_511.exe || exit /b 1
           build-msvc64\test_field_256.exe || exit /b 1
@@ -141,7 +143,7 @@ jobs:
           cl /nologo /O2 /DBK_CURVE=383 /c perf\verify_bench_one.c /Fobuild-msvc64\vb383.obj || exit /b 1
           cl /nologo /O2 /DBK_CURVE=511 /c perf\verify_bench_one.c /Fobuild-msvc64\vb511.obj || exit /b 1
           cl /nologo /O2 /I..\include /c perf\verify_bench_secp.c /Fobuild-msvc64\vbsecp.obj || exit /b 1
-          cl /nologo /O2 perf\verify_bench_main.c build-msvc64\vb383.obj build-msvc64\vb511.obj build-msvc64\vbsecp.obj build-msvc64\bk383.obj build-msvc64\bk511.obj build-msvc64\precomputed_ecmult_bk383.obj build-msvc64\precomputed_ecmult_bk511.obj build-msvc64\secp256k1.obj build-msvc64\precomputed_ecmult.obj build-msvc64\precomputed_ecmult_gen.obj /Febuild-msvc64\verify_bench.exe || exit /b 1
+          cl /nologo /O2 perf\verify_bench_main.c build-msvc64\vb383.obj build-msvc64\vb511.obj build-msvc64\vbsecp.obj build-msvc64\bk383.obj build-msvc64\bk511.obj build-msvc64\precomputed_ecmult_bk383.obj build-msvc64\precomputed_ecmult_bk511.obj build-msvc64\precomputed_ecmult_gen_bk383.obj build-msvc64\precomputed_ecmult_gen_bk511.obj build-msvc64\secp256k1.obj build-msvc64\precomputed_ecmult.obj build-msvc64\precomputed_ecmult_gen.obj /Febuild-msvc64\verify_bench.exe || exit /b 1
           echo === MSVC x64 (int128_struct) === > bench-windows-msvc.txt
           build-msvc64\verify_bench.exe >> bench-windows-msvc.txt || exit /b 1
       - name: Build, test, and benchmark with MSVC (32-bit int64 fallback)
@@ -155,8 +157,10 @@ jobs:
           cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DVERIFY /Isrc /I..\src /DBK_CURVE=511 src\tests.c /Febuild-msvc32\test_field_511_v.exe || exit /b 1
           cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /c src\precomputed_ecmult_bk383.c /Fobuild-msvc32\precomputed_ecmult_bk383.obj || exit /b 1
           cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /c src\precomputed_ecmult_bk511.c /Fobuild-msvc32\precomputed_ecmult_bk511.obj || exit /b 1
-          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /DBK_CURVE=383 src\test_verify.c build-msvc32\precomputed_ecmult_bk383.obj /Febuild-msvc32\test_verify_383.exe || exit /b 1
-          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /DBK_CURVE=511 src\test_verify.c build-msvc32\precomputed_ecmult_bk511.obj /Febuild-msvc32\test_verify_511.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /Isrc /I..\src /c src\precomputed_ecmult_gen_bk383.c /Fobuild-msvc32\precomputed_ecmult_gen_bk383.obj || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /Isrc /I..\src /c src\precomputed_ecmult_gen_bk511.c /Fobuild-msvc32\precomputed_ecmult_gen_bk511.obj || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /DBK_CURVE=383 src\test_verify.c build-msvc32\precomputed_ecmult_bk383.obj build-msvc32\precomputed_ecmult_gen_bk383.obj /Febuild-msvc32\test_verify_383.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /Isrc /I..\src /DBK_CURVE=511 src\test_verify.c build-msvc32\precomputed_ecmult_bk511.obj build-msvc32\precomputed_ecmult_gen_bk511.obj /Febuild-msvc32\test_verify_511.exe || exit /b 1
           build-msvc32\test_field_383.exe || exit /b 1
           build-msvc32\test_field_511.exe || exit /b 1
           build-msvc32\test_field_256.exe || exit /b 1
@@ -171,7 +175,7 @@ jobs:
           cl /nologo /O2 /DBK_CURVE=383 /c perf\verify_bench_one.c /Fobuild-msvc32\vb383.obj || exit /b 1
           cl /nologo /O2 /DBK_CURVE=511 /c perf\verify_bench_one.c /Fobuild-msvc32\vb511.obj || exit /b 1
           cl /nologo /O2 /I..\include /c perf\verify_bench_secp.c /Fobuild-msvc32\vbsecp.obj || exit /b 1
-          cl /nologo /O2 perf\verify_bench_main.c build-msvc32\vb383.obj build-msvc32\vb511.obj build-msvc32\vbsecp.obj build-msvc32\bk383.obj build-msvc32\bk511.obj build-msvc32\precomputed_ecmult_bk383.obj build-msvc32\precomputed_ecmult_bk511.obj build-msvc32\secp256k1.obj build-msvc32\precomputed_ecmult.obj build-msvc32\precomputed_ecmult_gen.obj /Febuild-msvc32\verify_bench.exe || exit /b 1
+          cl /nologo /O2 perf\verify_bench_main.c build-msvc32\vb383.obj build-msvc32\vb511.obj build-msvc32\vbsecp.obj build-msvc32\bk383.obj build-msvc32\bk511.obj build-msvc32\precomputed_ecmult_bk383.obj build-msvc32\precomputed_ecmult_bk511.obj build-msvc32\precomputed_ecmult_gen_bk383.obj build-msvc32\precomputed_ecmult_gen_bk511.obj build-msvc32\secp256k1.obj build-msvc32\precomputed_ecmult.obj build-msvc32\precomputed_ecmult_gen.obj /Febuild-msvc32\verify_bench.exe || exit /b 1
           echo. >> bench-windows-msvc.txt
           echo === MSVC (32-bit int64 fallback) === >> bench-windows-msvc.txt
           build-msvc32\verify_bench.exe >> bench-windows-msvc.txt || exit /b 1

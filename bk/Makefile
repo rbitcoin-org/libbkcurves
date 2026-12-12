@@ -51,17 +51,29 @@ $(B)/precomputed_ecmult_bk383.o: src/precomputed_ecmult_bk383.c $(BK_DEPS) $(B)/
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(BKINC) -c src/precomputed_ecmult_bk383.c -o $@
 $(B)/precomputed_ecmult_bk511.o: src/precomputed_ecmult_bk511.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(BKINC) -c src/precomputed_ecmult_bk511.c -o $@
-BK383_PRE_OBJS = $(B)/precomputed_ecmult_bk383.o
-BK511_PRE_OBJS = $(B)/precomputed_ecmult_bk511.o
+$(B)/precomputed_ecmult_gen_bk383.o: src/precomputed_ecmult_gen_bk383.c $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(BKINC) -c src/precomputed_ecmult_gen_bk383.c -o $@
+$(B)/precomputed_ecmult_gen_bk511.o: src/precomputed_ecmult_gen_bk511.c $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(BKINC) -c src/precomputed_ecmult_gen_bk511.c -o $@
+BK383_PRE_OBJS = $(B)/precomputed_ecmult_bk383.o $(B)/precomputed_ecmult_gen_bk383.o
+BK511_PRE_OBJS = $(B)/precomputed_ecmult_bk511.o $(B)/precomputed_ecmult_gen_bk511.o
 
 $(B)/precompute_ecmult_383: src/precompute_ecmult.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=383 $(BKINC) src/precompute_ecmult.c -o $@
 $(B)/precompute_ecmult_511: src/precompute_ecmult.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=511 $(BKINC) src/precompute_ecmult.c -o $@
+$(B)/precompute_ecmult_gen_383: src/precompute_ecmult_gen.c $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=383 $(BKINC) src/precompute_ecmult_gen.c -o $@
+$(B)/precompute_ecmult_gen_511: src/precompute_ecmult_gen.c $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=511 $(BKINC) src/precompute_ecmult_gen.c -o $@
 
 precompute-ecmult: $(B)/precompute_ecmult_383 $(B)/precompute_ecmult_511
 	./$(B)/precompute_ecmult_383
 	./$(B)/precompute_ecmult_511
+
+precompute-ecmult-gen: $(B)/precompute_ecmult_gen_383 $(B)/precompute_ecmult_gen_511
+	./$(B)/precompute_ecmult_gen_383
+	./$(B)/precompute_ecmult_gen_511
 
 $(B)/secp256k1.o: $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(SECPFLAGS) -DECMULT_WINDOW_SIZE=15 -c ../src/secp256k1.c -o $@
@@ -99,10 +111,10 @@ check: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
 	@echo "check: all tests passed"
 
-$(B)/ctime_tests_383: src/ctime_tests.c $(BK_DEPS) $(B)/.dir
-	$(CC) $(CFLAGS) $(WARN) -DVALGRIND -DBK_CURVE=383 $(BKINC) src/ctime_tests.c -o $@
-$(B)/ctime_tests_511: src/ctime_tests.c $(BK_DEPS) $(B)/.dir
-	$(CC) $(CFLAGS) $(WARN) -DVALGRIND -DBK_CURVE=511 $(BKINC) src/ctime_tests.c -o $@
+$(B)/ctime_tests_383: src/ctime_tests.c $(BK383_PRE_OBJS) $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVALGRIND -DBK_CURVE=383 $(BKINC) src/ctime_tests.c $(BK383_PRE_OBJS) -o $@
+$(B)/ctime_tests_511: src/ctime_tests.c $(BK511_PRE_OBJS) $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVALGRIND -DBK_CURVE=511 $(BKINC) src/ctime_tests.c $(BK511_PRE_OBJS) -o $@
 
 check-ctime: $(B)/ctime_tests_383 $(B)/ctime_tests_511
 	valgrind --error-exitcode=42 ./$(B)/ctime_tests_383
@@ -141,4 +153,4 @@ bench: check $(B)/verify_bench $(B)/fe_bench
 clean:
 	rm -rf $(B)
 
-.PHONY: all check check-ctime bench precompute-ecmult clean
+.PHONY: all check check-ctime bench precompute-ecmult precompute-ecmult-gen clean

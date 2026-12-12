@@ -466,6 +466,177 @@ static void test_ecmult_multi(void) {
     CHECK_T(err_count == 0, "multi no scratch errors", 0);
 }
 
+static void test_ecmult_gen(void) {
+    secp256k1_hash_ctx hctx;
+    secp256k1_ecmult_gen_context ctx;
+    secp256k1_gej gj;
+    secp256k1_scalar cases[40];
+    int n_cases = 0;
+    int round, i;
+
+    secp256k1_hash_ctx_init(&hctx);
+    secp256k1_ecmult_gen_context_build(&ctx, &hctx);
+    CHECK_T(secp256k1_ecmult_gen_context_is_built(&ctx) == 1, "ecmult_gen built", 0);
+    secp256k1_gej_set_ge(&gj, &secp256k1_ge_const_g);
+
+    /* Edge scalars: 0, 1, 2, n-1, n-2, lambda, -lambda, 2^HALF_BITS, random. */
+    secp256k1_scalar_set_int(&cases[n_cases++], 0);
+    secp256k1_scalar_set_int(&cases[n_cases++], 1);
+    secp256k1_scalar_set_int(&cases[n_cases++], 2);
+    secp256k1_scalar_set_int(&cases[n_cases], 1);
+    secp256k1_scalar_negate(&cases[n_cases], &cases[n_cases]);
+    n_cases++;
+    secp256k1_scalar_set_int(&cases[n_cases], 2);
+    secp256k1_scalar_negate(&cases[n_cases], &cases[n_cases]);
+    n_cases++;
+    {
+        static const uint64_t lam[BK_SC_WORDS] = BK_SC_LAMBDA;
+        for (i = 0; i < BK_SC_WORDS; i++) cases[n_cases].d[i] = lam[i];
+        n_cases++;
+        secp256k1_scalar_negate(&cases[n_cases], &cases[n_cases - 1]);
+        n_cases++;
+    }
+    secp256k1_scalar_set_int(&cases[n_cases], 0);
+    secp256k1_scalar_cadd_bit(&cases[n_cases], BK_SC_HALF_BITS, 1);
+    n_cases++;
+    while (n_cases < 40) {
+        test_rng_scalar(&cases[n_cases++]);
+    }
+
+    /* Test unblinded, two chained random blindings, and reset to unblinded. */
+    for (round = 0; round < 4; round++) {
+        if (round == 1 || round == 2) {
+            unsigned char seed[32];
+            for (i = 0; i < 32; i++) {
+                seed[i] = (unsigned char)(round * 37 + i * 13);
+            }
+            secp256k1_ecmult_gen_blind(&ctx, &hctx, seed);
+        } else if (round == 3) {
+            secp256k1_ecmult_gen_blind(&ctx, &hctx, NULL);
+        }
+
+        for (i = 0; i < n_cases; i++) {
+            secp256k1_gej rj, expected;
+            secp256k1_ge rge;
+            secp256k1_ecmult(&expected, &gj, &secp256k1_scalar_zero, &cases[i]);
+            secp256k1_ecmult_gen_gej(&ctx, &rj, &cases[i]);
+            CHECK_T(secp256k1_gej_eq_var(&rj, &expected), "ecmult_gen_gej", round * 100 + i);
+            secp256k1_ecmult_gen_ge(&ctx, &rge, &cases[i]);
+            CHECK_T(secp256k1_gej_eq_ge_var(&expected, &rge), "ecmult_gen_ge", round * 100 + i);
+        }
+    }
+
+    secp256k1_ecmult_gen_context_clear(&ctx);
+    CHECK_T(secp256k1_ecmult_gen_context_is_built(&ctx) == 0, "ecmult_gen cleared", 0);
+}
+
+static void test_ecmult_const(void) {
+    secp256k1_ge pts[4];
+    secp256k1_scalar scalars[32];
+    int n_sc = 0;
+    int p_idx, s_idx;
+
+    /* Prepare test points: G, -G, lambda*G, random*G. */
+    pts[0] = secp256k1_ge_const_g;
+    secp256k1_ge_neg(&pts[1], &secp256k1_ge_const_g);
+    secp256k1_ge_mul_lambda(&pts[2], &secp256k1_ge_const_g);
+    {
+        secp256k1_scalar rk;
+        secp256k1_gej rj, gj;
+        test_rng_scalar(&rk);
+        secp256k1_gej_set_ge(&gj, &secp256k1_ge_const_g);
+        secp256k1_ecmult(&rj, &gj, &secp256k1_scalar_zero, &rk);
+        secp256k1_ge_set_gej_var(&pts[3], &rj);
+    }
+
+    /* Edge scalars: 0, 1, 2, n-1, K, -K, S_OFFSET, -S_OFFSET, random. */
+    secp256k1_scalar_set_int(&scalars[n_sc++], 0);
+    secp256k1_scalar_set_int(&scalars[n_sc++], 1);
+    secp256k1_scalar_set_int(&scalars[n_sc++], 2);
+    secp256k1_scalar_set_int(&scalars[n_sc], 1);
+    secp256k1_scalar_negate(&scalars[n_sc], &scalars[n_sc]);
+    n_sc++;
+    scalars[n_sc++] = secp256k1_ecmult_const_K;
+    secp256k1_scalar_negate(&scalars[n_sc], &secp256k1_ecmult_const_K);
+    n_sc++;
+    secp256k1_scalar_set_int(&scalars[n_sc], 0);
+    secp256k1_scalar_cadd_bit(&scalars[n_sc], BK_SC_HALF_BITS, 1);
+    n_sc++;
+    secp256k1_scalar_negate(&scalars[n_sc], &scalars[n_sc - 1]);
+    n_sc++;
+    while (n_sc < 32) {
+        test_rng_scalar(&scalars[n_sc++]);
+    }
+
+    /* Infinity base point always yields infinity. */
+    {
+        secp256k1_ge inf;
+        secp256k1_gej r;
+        secp256k1_ge_set_infinity(&inf);
+        for (s_idx = 0; s_idx < 4; s_idx++) {
+            secp256k1_ecmult_const(&r, &inf, &scalars[s_idx]);
+            CHECK_T(secp256k1_gej_is_infinity(&r), "ecmult_const inf", s_idx);
+        }
+    }
+
+    for (p_idx = 0; p_idx < 4; p_idx++) {
+        secp256k1_gej aj;
+        secp256k1_gej_set_ge(&aj, &pts[p_idx]);
+        for (s_idx = 0; s_idx < n_sc; s_idx++) {
+            secp256k1_gej r, expected;
+            secp256k1_ecmult_const(&r, &pts[p_idx], &scalars[s_idx]);
+            secp256k1_ecmult(&expected, &aj, &scalars[s_idx], NULL);
+            CHECK_T(secp256k1_gej_eq_var(&r, &expected), "ecmult_const eq", p_idx * 100 + s_idx);
+        }
+    }
+
+    /* Test secp256k1_ecmult_const_xonly with d == NULL and d != NULL, known_on_curve 0/1. */
+    for (p_idx = 0; p_idx < 4; p_idx++) {
+        secp256k1_fe d, num;
+        secp256k1_gej aj;
+        secp256k1_gej_set_ge(&aj, &pts[p_idx]);
+        secp256k1_fe_set_int(&d, 17 + p_idx * 29);
+        secp256k1_fe_mul(&d, &d, &secp256k1_const_beta);
+        secp256k1_fe_mul(&num, &pts[p_idx].x, &d);
+
+        for (s_idx = 1; s_idx < 10; s_idx++) {
+            secp256k1_gej expected_j;
+            secp256k1_ge expected;
+            secp256k1_fe rx;
+            int known;
+            if (secp256k1_scalar_is_zero(&scalars[s_idx])) {
+                continue;
+            }
+            secp256k1_ecmult(&expected_j, &aj, &scalars[s_idx], NULL);
+            secp256k1_ge_set_gej_var(&expected, &expected_j);
+            for (known = 0; known <= 1; known++) {
+                CHECK_T(secp256k1_ecmult_const_xonly(&rx, &pts[p_idx].x, NULL, &scalars[s_idx], known) == 1, "xonly d=NULL ok", s_idx);
+                CHECK_T(secp256k1_fe_equal(&rx, &expected.x), "xonly d=NULL eq", s_idx);
+                CHECK_T(secp256k1_ecmult_const_xonly(&rx, &num, &d, &scalars[s_idx], known) == 1, "xonly d!=NULL ok", s_idx);
+                CHECK_T(secp256k1_fe_equal(&rx, &expected.x), "xonly d!=NULL eq", s_idx);
+            }
+        }
+    }
+
+    /* Off-curve x must return 0 when known_on_curve == 0 (both d == NULL and d != NULL). */
+    {
+        secp256k1_fe x_bad, d, num, rx;
+        int tries = 0;
+        secp256k1_fe_set_int(&x_bad, 1);
+        while (secp256k1_ge_x_on_curve_var(&x_bad)) {
+            secp256k1_fe_add_int(&x_bad, 1);
+            secp256k1_fe_normalize_weak(&x_bad);
+            tries++;
+            CHECK_T(tries < 100, "find off-curve x", tries);
+        }
+        secp256k1_fe_set_int(&d, 42);
+        secp256k1_fe_mul(&d, &d, &secp256k1_const_beta);
+        secp256k1_fe_mul(&num, &x_bad, &d);
+        CHECK_T(secp256k1_ecmult_const_xonly(&rx, &x_bad, NULL, &scalars[1], 0) == 0, "xonly off-curve d=NULL", 0);
+        CHECK_T(secp256k1_ecmult_const_xonly(&rx, &num, &d, &scalars[1], 0) == 0, "xonly off-curve d!=NULL", 0);
+    }
+}
+
 static void test_verify(void) {
     int i;
     for (i = 0; i < TD_BIP_COUNT; i++) {
@@ -497,6 +668,8 @@ int main(void) {
     test_scratch();
     test_wnaf_fixed();
     test_ecmult_multi();
+    test_ecmult_gen();
+    test_ecmult_const();
     test_verify();
     if (failures) {
         printf("%s: %d verify tests FAILED\n", BK_NAME, failures);

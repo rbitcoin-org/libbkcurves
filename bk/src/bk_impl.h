@@ -25,6 +25,8 @@
 #include "scratch.h"
 #include "scratch_impl.h"
 #include "ecmult_impl.h"
+#include "ecmult_gen_impl.h"
+#include "ecmult_const_impl.h"
 
 #if BK_CURVE == 383
 #include "../include/bk383.h"

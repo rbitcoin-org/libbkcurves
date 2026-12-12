@@ -15,7 +15,7 @@ To benchmark, see [BENCHMARKING.md](BENCHMARKING.md).
 | Path | What |
 |------|------|
 | `include/bk383.h`, `include/bk511.h` | Public API: `init`, `pubkey_parse`, `schnorr_verify` |
-| `src/bk383.c`, `src/bk511.c`, `src/precomputed_ecmult_bk*.c` | One library per curve, paired with its static precomputed generator tables (hidden visibility via `SECP256K1_LOCAL_VAR`, all internal functions static). |
+| `src/bk383.c`, `src/bk511.c`, `src/precomputed_ecmult*_bk*.c` | One library per curve, paired with its static precomputed generator and comb tables (hidden visibility via `SECP256K1_LOCAL_VAR`, all internal functions static). |
 | `src/field_nxr*.h` | Generic 64-bit radix-2^R field with N limbs: 7×55 for bk383, 9×57 for bk511, and 5×52 for checking against secp256k1 |
 | `src/field_nxr32*.h` | Portable 32-bit (`SECP256K1_WIDEMUL_INT64`) radix-2^26 field fallback: 15×26 for bk383, 20×26 for bk511, 10×26 for secp256k1 |
 | `src/scalar_impl.h` | Scalars in N 64-bit words, with 2D/4D GLV and Eisenstein splits |
@@ -58,4 +58,5 @@ python3 tools/gen_curve.py      # src/curves/*.h
 python3 tools/gen_testdata.py   # src/testdata/{bk383,bk511,secp256k1}.h
 python3 tools/gen_sigdata.py    # src/testdata/*_sigs.h (slow: about 3 minutes)
 make precompute-ecmult          # src/precomputed_ecmult_bk{383,511}.c (windows up to 15; pass ECMULT_WINDOW_SIZE=N for N > 15)
+make precompute-ecmult-gen      # src/precomputed_ecmult_gen_bk{383,511}.c (comb tables)
 ```

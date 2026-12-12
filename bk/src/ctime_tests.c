@@ -15,9 +15,15 @@
 
 #include "bk_curve.h"
 #include "checkmem.h"
+#include "hash_impl.h"
 #include "field_impl.h"
 #include "scalar_impl.h"
 #include "group_impl.h"
+#include "scratch.h"
+#include "scratch_impl.h"
+#include "ecmult_impl.h"
+#include "ecmult_gen_impl.h"
+#include "ecmult_const_impl.h"
 
 #if !SECP256K1_CHECKMEM_ENABLED
 #  error "This tool cannot be compiled without memory-checking interface (valgrind or msan)"
@@ -169,6 +175,103 @@ static void run_field_scalar_ctime_tests(void) {
     }
 }
 
+static void run_ecmult_ctime_tests(void) {
+    secp256k1_hash_ctx hctx;
+    secp256k1_ecmult_gen_context gen_ctx;
+    unsigned char seed[32];
+    unsigned char buf[BK_FE_BYTES];
+    secp256k1_scalar k, zero;
+    secp256k1_gej rj, refj, gj;
+    secp256k1_ge rge, pub;
+    secp256k1_fe rx, d, num;
+    int i, ok;
+
+    secp256k1_hash_ctx_init(&hctx);
+    secp256k1_ecmult_gen_context_build(&gen_ctx, &hctx);
+
+    for (i = 0; i < 32; i++) {
+        seed[i] = (unsigned char)(i + 11);
+    }
+    for (i = 0; i < BK_FE_BYTES; i++) {
+        buf[i] = (unsigned char)(i + 31);
+    }
+    buf[0] &= 0x3f;
+    secp256k1_scalar_set_bytes(&k, buf, NULL);
+    secp256k1_scalar_set_int(&zero, 0);
+
+    /* Constant-time generator blinding with secret seed. */
+    SECP256K1_CHECKMEM_UNDEFINE(seed, sizeof(seed));
+    secp256k1_ecmult_gen_blind(&gen_ctx, &hctx, seed);
+    SECP256K1_CHECKMEM_DEFINE(seed, sizeof(seed));
+
+    /* Constant-time ecmult_gen_gej / ecmult_gen_ge with secret scalar (nonzero and zero). */
+    SECP256K1_CHECKMEM_UNDEFINE(&k, sizeof(k));
+    secp256k1_ecmult_gen_gej(&gen_ctx, &rj, &k);
+    secp256k1_ecmult_gen_ge(&gen_ctx, &rge, &k);
+    SECP256K1_CHECKMEM_DEFINE(&k, sizeof(k));
+    SECP256K1_CHECKMEM_DEFINE(&rj, sizeof(rj));
+    SECP256K1_CHECKMEM_DEFINE(&rge, sizeof(rge));
+
+    secp256k1_gej_set_ge(&gj, &secp256k1_ge_const_g);
+    secp256k1_ecmult(&refj, &gj, &zero, &k);
+    CHECK(secp256k1_gej_eq_var(&rj, &refj));
+    CHECK(secp256k1_gej_eq_ge_var(&refj, &rge));
+
+    SECP256K1_CHECKMEM_UNDEFINE(&zero, sizeof(zero));
+    secp256k1_ecmult_gen_gej(&gen_ctx, &rj, &zero);
+    SECP256K1_CHECKMEM_DEFINE(&zero, sizeof(zero));
+    SECP256K1_CHECKMEM_DEFINE(&rj, sizeof(rj));
+    CHECK(secp256k1_gej_is_infinity(&rj));
+
+    /* Constant-time ecmult_const with public point and secret scalar (nonzero and zero). */
+    pub = rge;
+    SECP256K1_CHECKMEM_UNDEFINE(&k, sizeof(k));
+    secp256k1_ecmult_const(&rj, &pub, &k);
+    SECP256K1_CHECKMEM_DEFINE(&k, sizeof(k));
+    SECP256K1_CHECKMEM_DEFINE(&rj, sizeof(rj));
+    {
+        secp256k1_gej pubj;
+        secp256k1_gej_set_ge(&pubj, &pub);
+        secp256k1_ecmult(&refj, &pubj, &k, NULL);
+        CHECK(secp256k1_gej_eq_var(&rj, &refj));
+    }
+
+    SECP256K1_CHECKMEM_UNDEFINE(&zero, sizeof(zero));
+    secp256k1_ecmult_const(&rj, &pub, &zero);
+    SECP256K1_CHECKMEM_DEFINE(&zero, sizeof(zero));
+    SECP256K1_CHECKMEM_DEFINE(&rj, sizeof(rj));
+    CHECK(secp256k1_gej_is_infinity(&rj));
+
+    /* Constant-time ecmult_const_xonly with public n/d and secret nonzero scalar. */
+    secp256k1_fe_set_int(&d, 23);
+    secp256k1_fe_mul(&d, &d, &secp256k1_const_beta);
+    secp256k1_fe_mul(&num, &pub.x, &d);
+
+    SECP256K1_CHECKMEM_UNDEFINE(&k, sizeof(k));
+    ok = secp256k1_ecmult_const_xonly(&rx, &pub.x, NULL, &k, 0);
+    SECP256K1_CHECKMEM_DEFINE(&ok, sizeof(ok));
+    SECP256K1_CHECKMEM_DEFINE(&rx, sizeof(rx));
+    CHECK(ok);
+    {
+        secp256k1_ge refge;
+        secp256k1_ge_set_gej_var(&refge, &refj);
+        CHECK(secp256k1_fe_equal(&rx, &refge.x));
+    }
+
+    ok = secp256k1_ecmult_const_xonly(&rx, &num, &d, &k, 1);
+    SECP256K1_CHECKMEM_DEFINE(&k, sizeof(k));
+    SECP256K1_CHECKMEM_DEFINE(&ok, sizeof(ok));
+    SECP256K1_CHECKMEM_DEFINE(&rx, sizeof(rx));
+    CHECK(ok);
+    {
+        secp256k1_ge refge;
+        secp256k1_ge_set_gej_var(&refge, &refj);
+        CHECK(secp256k1_fe_equal(&rx, &refge.x));
+    }
+
+    secp256k1_ecmult_gen_context_clear(&gen_ctx);
+}
+
 int main(void) {
     if (!SECP256K1_CHECKMEM_RUNNING()) {
         fprintf(stderr, "This test can only usefully be run inside valgrind because it was not compiled under msan.\n");
@@ -178,6 +281,7 @@ int main(void) {
 
     run_modinv_ctime_tests();
     run_field_scalar_ctime_tests();
+    run_ecmult_ctime_tests();
     printf("bk%d: ctime tests passed\n", BK_CURVE);
     return EXIT_SUCCESS;
 }
