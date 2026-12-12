@@ -589,6 +589,107 @@ static void run_extrakeys_schnorrsig_ctime_tests(void) {
 #endif
 }
 
+static void run_ecdh_recovery_ctime_tests(void) {
+#if defined(ENABLE_MODULE_ECDH) || defined(ENABLE_MODULE_RECOVERY)
+    BK_CONTEXT *ctx;
+    unsigned char key_src[BK_L], key_work[BK_L];
+    int i, ret;
+
+    ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT | BK_FLAGS_BIT_CONTEXT_DECLASSIFY);
+    CHECK(ctx != NULL);
+
+    for (i = 0; i < BK_L; i++) {
+        key_src[i] = (unsigned char)(i + 73);
+    }
+    key_src[0] &= 0x3f;
+
+#ifdef ENABLE_MODULE_ECDH
+    {
+        BK_PUBKEY pub;
+        unsigned char out[32];
+
+        CHECK(BK_FN(ec_pubkey_create)(ctx, &pub, key_src) == 1);
+
+        /* ecdh with valid, zero, and overflow (>= n) secret keys */
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(ecdh)(ctx, out, &pub, key_work, NULL, NULL);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(out, sizeof(out));
+        CHECK(ret == 1);
+
+        memset(key_work, 0, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(ecdh)(ctx, out, &pub, key_work, NULL, NULL);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(out, sizeof(out));
+        CHECK(ret == 0);
+
+        memset(key_work, 0xff, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(ecdh)(ctx, out, &pub, key_work, NULL, NULL);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(out, sizeof(out));
+        CHECK(ret == 0);
+    }
+#endif
+
+#ifdef ENABLE_MODULE_RECOVERY
+    {
+        BK_ECDSA_RECOVERABLE_SIGNATURE rsig;
+        unsigned char msg[BK_L], extra[32];
+
+        for (i = 0; i < BK_L; i++) {
+            msg[i] = (unsigned char)(i + 113);
+        }
+        for (i = 0; i < 32; i++) {
+            extra[i] = (unsigned char)(i + 37);
+        }
+
+        /* ecdsa_sign_recoverable: valid, extra entropy, retry path, zero, overflow */
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(ecdsa_sign_recoverable)(ctx, &rsig, msg, key_work, NULL, NULL);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(&rsig, sizeof(rsig));
+        CHECK(ret == 1);
+
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(extra, sizeof(extra));
+        ret = BK_FN(ecdsa_sign_recoverable)(ctx, &rsig, msg, key_work, NULL, extra);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(&rsig, sizeof(rsig));
+        SECP256K1_CHECKMEM_DEFINE(extra, sizeof(extra));
+        CHECK(ret == 1);
+
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(ecdsa_sign_recoverable)(ctx, &rsig, msg, key_work, ctime_nonce_retry, NULL);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(&rsig, sizeof(rsig));
+        CHECK(ret == 1);
+
+        memset(key_work, 0, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(ecdsa_sign_recoverable)(ctx, &rsig, msg, key_work, NULL, NULL);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(&rsig, sizeof(rsig));
+        CHECK(ret == 0);
+
+        memset(key_work, 0xff, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(ecdsa_sign_recoverable)(ctx, &rsig, msg, key_work, NULL, NULL);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(&rsig, sizeof(rsig));
+        CHECK(ret == 0);
+    }
+#endif
+
+    BK_FN(context_destroy)(ctx);
+#endif
+}
+
 int main(void) {
     if (!SECP256K1_CHECKMEM_RUNNING()) {
         fprintf(stderr, "This test can only usefully be run inside valgrind because it was not compiled under msan.\n");
@@ -601,6 +702,7 @@ int main(void) {
     run_ecmult_ctime_tests();
     run_api_ctime_tests();
     run_extrakeys_schnorrsig_ctime_tests();
+    run_ecdh_recovery_ctime_tests();
     printf("bk%d: ctime tests passed\n", BK_CURVE);
     return EXIT_SUCCESS;
 }

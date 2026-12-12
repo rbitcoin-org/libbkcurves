@@ -1974,6 +1974,295 @@ static void test_schnorrsig_api(void) {
 }
 #endif
 
+#ifdef ENABLE_MODULE_ECDH
+static int test_ecdh_hash_fail(unsigned char *out, const unsigned char *x, const unsigned char *y, void *data) {
+    (void)out; (void)x; (void)y; (void)data;
+    return 0;
+}
+
+static int test_ecdh_hash_raw(unsigned char *out, const unsigned char *x, const unsigned char *y, void *data) {
+    int *calls = (int *)data;
+    (*calls)++;
+    memcpy(out, x, BK_L);
+    memcpy(out + BK_L, y, BK_L);
+    return 1;
+}
+
+static int test_ecdh_hash_forward(unsigned char *out, const unsigned char *x, const unsigned char *y, void *data) {
+    return BK_FN(ecdh_hash_function_sha256)(out, x, y, data);
+}
+
+static void test_ecdh_api(void) {
+    BK_CONTEXT *ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+    int ecount = 0;
+    unsigned char ska[BK_L], skb[BK_L], zero[BK_L], order[BK_L], over_sk[BK_L];
+    unsigned char sec1[32], sec2[32], sec_ref[32], raw[2 * BK_L], uncomp[2 * BK_L + 1];
+    BK_PUBKEY pka, pkb, pk_shared, pk_zero;
+    int seen_y_parity = 0;
+    int i;
+
+    BK_FN(context_set_illegal_callback)(ctx, test_counting_cb, &ecount);
+    CHECK_T(BK_FN(ecdh_hash_function_default) == BK_FN(ecdh_hash_function_sha256), "ecdh default == sha256", 0);
+
+    memset(zero, 0, sizeof(zero));
+    memset(over_sk, 0xff, sizeof(over_sk));
+    memset(&pk_zero, 0, sizeof(pk_zero));
+    {
+        secp256k1_scalar minus_one;
+        secp256k1_scalar_set_int(&minus_one, 1);
+        secp256k1_scalar_negate(&minus_one, &minus_one);
+        secp256k1_scalar_get_bytes(order, &minus_one);
+        for (i = BK_L - 1; i >= 0; i--) {
+            order[i]++;
+            if (order[i] != 0) break;
+        }
+    }
+
+    /* Commutativity + exact match with SHA256(compressed(ska*pkb)) across 12 keypairs
+     * covering both even and odd shared-point y parities. */
+    for (i = 0; i < 12; i++) {
+        unsigned char comp[BK_L];
+        size_t len;
+        secp256k1_sha256 sha;
+        int j;
+        for (j = 0; j < BK_L; j++) {
+            ska[j] = (unsigned char)((i + 1) * 37 + j * 13);
+            skb[j] = (unsigned char)((i + 2) * 53 + j * 17);
+        }
+        ska[0] &= 0x3f;
+        skb[0] &= 0x3f;
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pka, ska) == 1, "ecdh pka", i);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pkb, skb) == 1, "ecdh pkb", i);
+        CHECK_T(BK_FN(ecdh)(ctx, sec1, &pkb, ska, NULL, NULL) == 1, "ecdh a*B", i);
+        CHECK_T(BK_FN(ecdh)(ctx, sec2, &pka, skb, NULL, NULL) == 1, "ecdh b*A", i);
+        CHECK_T(memcmp(sec1, sec2, 32) == 0, "ecdh commutative", i);
+
+        pk_shared = pkb;
+        CHECK_T(BK_FN(ec_pubkey_tweak_mul)(ctx, &pk_shared, ska) == 1, "ecdh ref mul", i);
+        len = sizeof(comp);
+        CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, comp, &len, &pk_shared, BK_EC_COMPRESSED) == 1, "ecdh ref comp", i);
+        seen_y_parity |= (comp[0] & 0x80) ? 2 : 1;
+        secp256k1_sha256_initialize(&sha);
+        secp256k1_sha256_write(secp256k1_get_hash_context(ctx), &sha, comp, BK_L);
+        secp256k1_sha256_finalize(secp256k1_get_hash_context(ctx), &sha, sec_ref);
+        CHECK_T(memcmp(sec1, sec_ref, 32) == 0, "ecdh == SHA256(comp)", i);
+    }
+    CHECK_T(seen_y_parity == 3, "ecdh hit both shared y parities", seen_y_parity);
+
+    /* Forwarding wrapper and context_static both match default; custom raw hashfp matches uncompressed coords; fail hashfp returns 0. */
+    CHECK_T(BK_FN(ecdh)(ctx, sec2, &pkb, ska, test_ecdh_hash_forward, NULL) == 1, "ecdh forward", 0);
+    CHECK_T(memcmp(sec1, sec2, 32) == 0, "ecdh forward eq", 0);
+    CHECK_T(BK_FN(ecdh)(BK_FN(context_static), sec2, &pkb, ska, NULL, NULL) == 1, "ecdh static ctx", 0);
+    CHECK_T(memcmp(sec1, sec2, 32) == 0, "ecdh static ctx eq", 0);
+    {
+        int calls = 0;
+        size_t ulen = sizeof(uncomp);
+        CHECK_T(BK_FN(ecdh)(ctx, raw, &pkb, ska, test_ecdh_hash_raw, &calls) == 1 && calls == 1, "ecdh raw", 0);
+        CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, uncomp, &ulen, &pk_shared, BK_EC_UNCOMPRESSED) == 1, "ecdh uncomp", 0);
+        CHECK_T(memcmp(raw, uncomp + 1, 2 * BK_L) == 0, "ecdh raw x||y exact", 0);
+    }
+    CHECK_T(BK_FN(ecdh)(ctx, sec2, &pkb, ska, test_ecdh_hash_fail, NULL) == 0, "ecdh hashfp fail", 0);
+
+    /* Custom SHA256 compression callback is honored by default ecdh. */
+    BK_FN(context_set_sha256_compression)(ctx, test_sha256_counting_compression);
+    test_sha256_count = 0;
+    CHECK_T(BK_FN(ecdh)(ctx, sec2, &pkb, ska, NULL, NULL) == 1, "ecdh custom sha256", 0);
+    CHECK_T(test_sha256_count > 0 && memcmp(sec1, sec2, 32) == 0, "ecdh custom sha256 used & exact", 0);
+    BK_FN(context_set_sha256_compression)(ctx, NULL);
+
+    /* Invalid scalars (0, n, 0xff..ff) return 0. */
+    CHECK_T(BK_FN(ecdh)(ctx, sec2, &pkb, zero, NULL, NULL) == 0, "ecdh sk=0 fails", 0);
+    CHECK_T(BK_FN(ecdh)(ctx, sec2, &pkb, order, NULL, NULL) == 0, "ecdh sk=n fails", 0);
+    CHECK_T(BK_FN(ecdh)(ctx, sec2, &pkb, over_sk, NULL, NULL) == 0, "ecdh sk=0xff fails", 0);
+
+    /* Illegal-argument callback checks. */
+    ecount = 0;
+    CHECK_T(BK_FN(ecdh)(ctx, NULL, &pkb, ska, NULL, NULL) == 0 && ecount == 1, "ecdh null out", 0);
+    CHECK_T(BK_FN(ecdh)(ctx, sec2, NULL, ska, NULL, NULL) == 0 && ecount == 2, "ecdh null pk", 0);
+    CHECK_T(BK_FN(ecdh)(ctx, sec2, &pkb, NULL, NULL, NULL) == 0 && ecount == 3, "ecdh null sk", 0);
+    CHECK_T(BK_FN(ecdh)(ctx, sec2, &pk_zero, ska, NULL, NULL) == 0 && ecount == 4, "ecdh zero pk", 0);
+
+    BK_FN(context_destroy)(ctx);
+}
+#endif
+
+#ifdef ENABLE_MODULE_RECOVERY
+static void test_recovery_api(void) {
+    BK_CONTEXT *ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+    BK_CONTEXT static_copy = *BK_FN(context_static);
+    int ecount = 0;
+    unsigned char sk[BK_L], msg[BK_L], zero[BK_L], order[BK_L];
+    unsigned char compact[2 * BK_L], compact2[2 * BK_L];
+    BK_PUBKEY pk, rec_pk, pk_zero;
+    BK_ECDSA_SIGNATURE sig, sig_conv, sig_norm;
+    BK_ECDSA_RECOVERABLE_SIGNATURE rsig, rsig2, rsig_zero;
+    int recid, recid2, seen_recid = 0;
+    int i;
+
+    BK_FN(context_set_illegal_callback)(ctx, test_counting_cb, &ecount);
+    BK_FN(context_set_illegal_callback)(&static_copy, test_counting_cb, &ecount);
+    memset(zero, 0, sizeof(zero));
+    memset(&pk_zero, 0, sizeof(pk_zero));
+    memset(&rsig_zero, 0, sizeof(rsig_zero));
+    {
+        secp256k1_scalar minus_one;
+        secp256k1_scalar_set_int(&minus_one, 1);
+        secp256k1_scalar_negate(&minus_one, &minus_one);
+        secp256k1_scalar_get_bytes(order, &minus_one);
+        for (i = BK_L - 1; i >= 0; i--) {
+            order[i]++;
+            if (order[i] != 0) break;
+        }
+    }
+
+    /* Sign + recover + serialize/parse + convert across 16 keys/messages. */
+    for (i = 0; i < 16; i++) {
+        int j;
+        for (j = 0; j < BK_L; j++) {
+            sk[j] = (unsigned char)((i + 1) * 29 + j * 11);
+            msg[j] = (unsigned char)((i + 3) * 41 + j * 7) | 1;
+        }
+        sk[0] &= 0x3f;
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk, sk) == 1, "rec pk_create", i);
+        CHECK_T(BK_FN(ecdsa_sign_recoverable)(ctx, &rsig, msg, sk, NULL, NULL) == 1, "rec sign", i);
+        CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig, msg, sk, NULL, NULL) == 1, "rec ref sign", i);
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_convert)(ctx, &sig_conv, &rsig) == 1, "rec convert", i);
+        CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, compact, &sig) == 1, "rec ser ref", i);
+        CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, compact2, &sig_conv) == 1, "rec ser conv", i);
+        CHECK_T(memcmp(compact, compact2, 2 * BK_L) == 0, "rec convert == ecdsa_sign", i);
+
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_serialize_compact)(ctx, compact2, &recid, &rsig) == 1, "rec ser compact", i);
+        CHECK_T(recid >= 0 && recid <= 3 && memcmp(compact, compact2, 2 * BK_L) == 0, "rec ser compact eq", i);
+        seen_recid |= (1 << recid);
+
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact2, recid) == 1, "rec parse compact", i);
+        CHECK_T(memcmp(&rsig, &rsig2, sizeof(rsig)) == 0, "rec memcmp identical", i);
+
+        CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, msg) == 1, "rec recover", i);
+        CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &rec_pk, &pk) == 0, "rec recovered pk == pk", i);
+
+        /* Wrong parity recid recovers a different pubkey. */
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact2, recid ^ 1) == 1, "rec parse wrong recid", i);
+        CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, msg) == 1, "rec wrong recid recovers other", i);
+        CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &rec_pk, &pk) != 0, "rec wrong recid != pk", i);
+    }
+    CHECK_T((seen_recid & 3) == 3, "rec hit both recid 0 and 1", seen_recid);
+
+    /* High-S recoverable signature: negate s and flip recid^1 -> recovers same pk,
+     * fails verify until normalized. */
+    {
+        secp256k1_scalar r, s;
+        secp256k1_ecdsa_recoverable_signature_load(ctx, &r, &s, &recid, &rsig);
+        secp256k1_scalar_negate(&s, &s);
+        secp256k1_ecdsa_recoverable_signature_save(&rsig2, &r, &s, recid ^ 1);
+        CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, msg) == 1, "rec high-S recovers", 0);
+        CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &rec_pk, &pk) == 0, "rec high-S pk == pk", 0);
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_convert)(ctx, &sig_conv, &rsig2) == 1, "rec high-S convert", 0);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig_conv, msg, &pk) == 0, "rec high-S unnormalized fails verify", 0);
+        CHECK_T(BK_FN(ecdsa_signature_normalize)(ctx, &sig_norm, &sig_conv) == 1, "rec high-S normalize", 0);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig_norm, msg, &pk) == 1, "rec high-S normalized verifies", 0);
+    }
+
+    /* Deterministic test of recid == 2 and recid == 3 (R.x >= n) and recid >= 2
+     * overflow rejection when sigr >= p - n. */
+    {
+        secp256k1_fe x = secp256k1_ecdsa_const_order_as_fe;
+        secp256k1_ge R, P, negG_ge;
+        secp256k1_gej Rj, Pj, negG;
+        secp256k1_scalar sigr, sigs, rinv, m;
+        unsigned char xbytes[BK_L], mbytes[BK_L];
+        int over = 0, tries = 0, odd;
+
+        secp256k1_fe_add_int(&x, 1);
+        secp256k1_fe_normalize_var(&x);
+        while (!secp256k1_ge_set_xo_var(&R, &x, 0)) {
+            secp256k1_fe_add_int(&x, 1);
+            secp256k1_fe_normalize_var(&x);
+            tries++;
+            CHECK_T(tries < 100, "rec find x > n", tries);
+        }
+        secp256k1_fe_get_bytes(xbytes, &R.x);
+        secp256k1_scalar_set_bytes(&sigr, xbytes, &over);
+        CHECK_T(over == 1 && !secp256k1_scalar_is_zero(&sigr), "rec R.x > n", 0);
+        secp256k1_scalar_set_int(&sigs, 1);
+        secp256k1_scalar_set_int(&m, 2); /* bits2int(2) == 1 */
+        secp256k1_scalar_get_bytes(mbytes, &m);
+        secp256k1_ge_neg(&negG_ge, &secp256k1_ge_const_g);
+        secp256k1_gej_set_ge(&negG, &negG_ge);
+        secp256k1_scalar_inverse_var(&rinv, &sigr);
+
+        for (odd = 0; odd <= 1; odd++) {
+            CHECK_T(secp256k1_ge_set_xo_var(&R, &x, odd) == 1, "rec set R parity", odd);
+            secp256k1_gej_add_ge_var(&Rj, &negG, &R, NULL);
+            secp256k1_ecmult(&Pj, &Rj, &rinv, NULL);
+            secp256k1_ge_set_gej_var(&P, &Pj);
+            secp256k1_pubkey_save(&pk, &P);
+            secp256k1_ecdsa_recoverable_signature_save(&rsig2, &sigr, &sigs, 2 | odd);
+            CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, mbytes) == 1, "rec recid 2/3 ok", odd);
+            CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &rec_pk, &pk) == 0, "rec recid 2/3 pk exact", odd);
+            CHECK_T(BK_FN(ecdsa_recoverable_signature_convert)(ctx, &sig_conv, &rsig2) == 1, "rec recid 2/3 convert", odd);
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig_conv, mbytes, &pk) == 1, "rec recid 2/3 verifies", odd);
+        }
+
+        /* recid = 2 with sigr = (p - n) + G.x (>= p - n) must fail and zero pubkey. */
+        {
+            secp256k1_fe xwrap = secp256k1_ecdsa_const_p_minus_order;
+            secp256k1_fe_add(&xwrap, &secp256k1_ge_const_g.x);
+            secp256k1_fe_normalize_var(&xwrap);
+            secp256k1_fe_get_bytes(xbytes, &xwrap);
+            secp256k1_scalar_set_bytes(&sigr, xbytes, &over);
+            CHECK_T(over == 0, "rec wrap sigr < n", 0);
+            secp256k1_ecdsa_recoverable_signature_save(&rsig2, &sigr, &sigs, 2);
+            memset(&rec_pk, 0xaa, sizeof(rec_pk));
+            CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, mbytes) == 0, "rec recid>=2 r>=p-n fails", 0);
+            CHECK_T(memcmp(&rec_pk, &pk_zero, sizeof(rec_pk)) == 0, "rec fail clears pk", 0);
+        }
+    }
+
+    /* Zero r/s and overflow r/s edge cases. */
+    memset(compact, 0, sizeof(compact));
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, 0) == 1, "rec parse zero", 0);
+    memset(&rec_pk, 0xaa, sizeof(rec_pk));
+    CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, msg) == 0, "rec zero fails", 0);
+    CHECK_T(memcmp(&rec_pk, &pk_zero, sizeof(rec_pk)) == 0, "rec zero clears pk", 0);
+
+    memset(compact, 0xff, sizeof(compact));
+    memset(&rsig2, 0xaa, sizeof(rsig2));
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, 0) == 0, "rec parse overflow fails", 0);
+    CHECK_T(memcmp(&rsig2, &rsig_zero, sizeof(rsig2)) == 0, "rec parse overflow clears", 0);
+
+    /* Sign failures: invalid seckey (0, n) and failing noncefp. */
+    CHECK_T(BK_FN(ecdsa_sign_recoverable)(ctx, &rsig2, msg, zero, NULL, NULL) == 0, "rec sign sk=0 fails", 0);
+    CHECK_T(BK_FN(ecdsa_sign_recoverable)(ctx, &rsig2, msg, order, NULL, NULL) == 0, "rec sign sk=n fails", 0);
+    CHECK_T(BK_FN(ecdsa_sign_recoverable)(ctx, &rsig2, msg, sk, test_nonce_fail, NULL) == 0, "rec sign noncefp fail", 0);
+
+    /* Illegal-argument callback checks. */
+    ecount = 0;
+    CHECK_T(BK_FN(ecdsa_sign_recoverable)(&static_copy, &rsig2, msg, sk, NULL, NULL) == 0 && ecount == 1, "rec sign static", 0);
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, -1) == 0 && ecount == 2, "rec parse recid -1", 0);
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, 4) == 0 && ecount == 3, "rec parse recid 4", 0);
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, NULL, compact, 0) == 0 && ecount == 4, "rec parse null sig", 0);
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, NULL, 0) == 0 && ecount == 5, "rec parse null in", 0);
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_serialize_compact)(ctx, NULL, &recid2, &rsig) == 0 && ecount == 6, "rec ser null out", 0);
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_serialize_compact)(ctx, compact, NULL, &rsig) == 0 && ecount == 7, "rec ser null recid", 0);
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_serialize_compact)(ctx, compact, &recid2, NULL) == 0 && ecount == 8, "rec ser null sig", 0);
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_convert)(ctx, NULL, &rsig) == 0 && ecount == 9, "rec conv null out", 0);
+    CHECK_T(BK_FN(ecdsa_recoverable_signature_convert)(ctx, &sig, NULL) == 0 && ecount == 10, "rec conv null in", 0);
+    CHECK_T(BK_FN(ecdsa_sign_recoverable)(ctx, NULL, msg, sk, NULL, NULL) == 0 && ecount == 11, "rec sign null sig", 0);
+    CHECK_T(BK_FN(ecdsa_sign_recoverable)(ctx, &rsig2, NULL, sk, NULL, NULL) == 0 && ecount == 12, "rec sign null msg", 0);
+    CHECK_T(BK_FN(ecdsa_sign_recoverable)(ctx, &rsig2, msg, NULL, NULL, NULL) == 0 && ecount == 13, "rec sign null sk", 0);
+    CHECK_T(BK_FN(ecdsa_recover)(ctx, NULL, &rsig, msg) == 0 && ecount == 14, "rec recover null pk", 0);
+    CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, NULL, msg) == 0 && ecount == 15, "rec recover null sig", 0);
+    CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig, NULL) == 0 && ecount == 16, "rec recover null msg", 0);
+    /* Corrupted recid >= 4 in opaque struct triggers ARG_CHECK. */
+    rsig2 = rsig;
+    rsig2.data[2 * BK_L] = 4;
+    CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, msg) == 0 && ecount == 17, "rec recover bad recid", 0);
+
+    BK_FN(context_destroy)(ctx);
+}
+#endif
+
 int main(void) {
     BK_FN(selftest)();
     test_xmd();
@@ -1987,6 +2276,12 @@ int main(void) {
     test_context_api();
     test_ec_keys_api();
     test_ecdsa_api();
+#ifdef ENABLE_MODULE_ECDH
+    test_ecdh_api();
+#endif
+#ifdef ENABLE_MODULE_RECOVERY
+    test_recovery_api();
+#endif
 #ifdef ENABLE_MODULE_EXTRAKEYS
     test_extrakeys_api();
 #endif

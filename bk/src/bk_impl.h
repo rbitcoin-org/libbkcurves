@@ -41,6 +41,7 @@
 #define BK_FLAGS_BIT_CONTEXT_DECLASSIFY BK383_FLAGS_BIT_CONTEXT_DECLASSIFY
 #define BK_FLAGS_BIT_COMPRESSION BK383_FLAGS_BIT_COMPRESSION
 #define BK_EC_COMPRESSED BK383_EC_COMPRESSED
+#define BK_EC_UNCOMPRESSED BK383_EC_UNCOMPRESSED
 #define BK_NAME "BK383"
 #elif BK_CURVE == 511
 #define BK511_BUILD
@@ -64,6 +65,7 @@
 #define BK_FLAGS_BIT_CONTEXT_DECLASSIFY BK511_FLAGS_BIT_CONTEXT_DECLASSIFY
 #define BK_FLAGS_BIT_COMPRESSION BK511_FLAGS_BIT_COMPRESSION
 #define BK_EC_COMPRESSED BK511_EC_COMPRESSED
+#define BK_EC_UNCOMPRESSED BK511_EC_UNCOMPRESSED
 #define BK_NAME "BK511"
 #else
 #error "bk_impl.h needs BK_CURVE 383 or 511"
@@ -936,6 +938,14 @@ static void bk_xmd(const secp256k1_hash_ctx *hash_ctx, unsigned char *out, size_
     secp256k1_memclear_explicit(bi, sizeof(bi));
     secp256k1_memclear_explicit(in, sizeof(in));
 }
+
+#ifdef ENABLE_MODULE_ECDH
+# include "modules/ecdh/main_impl.h"
+#endif
+
+#ifdef ENABLE_MODULE_RECOVERY
+# include "modules/recovery/main_impl.h"
+#endif
 
 #ifdef ENABLE_MODULE_EXTRAKEYS
 # include "modules/extrakeys/main_impl.h"
