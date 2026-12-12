@@ -529,17 +529,17 @@ SECP256K1_INLINE static void bk_si3_sub_i8(uint64_t x[3], int8_t d) {
     }
 }
 
-/* Convert signed 3-word Eisenstein integer (a_in + b_in*w) to w=3 Z[w]-wNAF.
- * Uses ctz64 to jump directly over zero runs. Returns highest nonzero index + 1. */
-static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint64_t b_in[3]) {
+/* Convert signed 3-word Eisenstein integer (a_in + b_in*w) to sparse w=3
+ * Z[w]-wNAF ops: ops[k] = (pos << 8) | code in ascending bit order.
+ * Returns count of emitted ops, and writes highest nonzero index + 1 to *max_bit. */
+static int bk_eisenstein_wnaf3_ops(uint16_t *ops, int *max_bit, const uint64_t a_in[3], const uint64_t b_in[3]) {
     uint64_t a[3], b[3];
-    int pos = 0, last = -1;
-    memset(wnaf, 0, BK_WNAF4_LEN + 4);
+    int pos = 0, cnt = 0;
     a[0] = a_in[0]; a[1] = a_in[1]; a[2] = a_in[2];
     b[0] = b_in[0]; b[1] = b_in[1]; b[2] = b_in[2];
 #if defined(SECP256K1_INT128_NATIVE)
     /* Peel the first 1-2 digits in 3-word arithmetic until |a|, |b| < 2^126,
-     * then run the remaining ~124 bits branchlessly in two int128_t regs. */
+     * then run the remaining ~124 bits in two int128_t regs. */
     while ((a[2] != (uint64_t)((int64_t)a[1] >> 63)) ||
            (b[2] != (uint64_t)((int64_t)b[1] >> 63)) ||
            (((int64_t)a[1] >> 62) != ((int64_t)a[1] >> 63)) ||
@@ -565,8 +565,7 @@ static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint
             unsigned int idx = (unsigned int)(((a[0] & 7) << 3) | (b[0] & 7));
             bk_si3_sub_i8(a, bk_eis_wnaf3_lut[idx].d0);
             bk_si3_sub_i8(b, bk_eis_wnaf3_lut[idx].d1);
-            wnaf[pos] = bk_eis_wnaf3_lut[idx].code;
-            last = pos;
+            ops[cnt++] = (uint16_t)((pos << 8) | bk_eis_wnaf3_lut[idx].code);
             pos += 3;
             a[0] = (a[0] >> 3) | (a[1] << 61);
             a[1] = (a[1] >> 3) | (a[2] << 61);
@@ -582,23 +581,24 @@ static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint
         while ((A | B) != 0) {
             uint64_t low = (uint64_t)(A | B);
             unsigned int idx;
-            if (EXPECT(low == 0, 0)) {
-                A >>= 64;
-                B >>= 64;
-                pos += 64;
-                continue;
-            }
-            {
-                int tz = secp256k1_ctz64_var(low);
-                A >>= tz;
-                B >>= tz;
-                pos += tz;
+            if (EXPECT((low & 1) == 0, 0)) {
+                if (EXPECT(low == 0, 0)) {
+                    A >>= 64;
+                    B >>= 64;
+                    pos += 64;
+                    continue;
+                }
+                {
+                    int tz = secp256k1_ctz64_var(low);
+                    A >>= tz;
+                    B >>= tz;
+                    pos += tz;
+                }
             }
             idx = (unsigned int)((((uint64_t)A & 7) << 3) | ((uint64_t)B & 7));
-            wnaf[pos] = bk_eis_wnaf3_lut[idx].code;
+            ops[cnt++] = (uint16_t)((pos << 8) | bk_eis_wnaf3_lut[idx].code);
             A = (A - bk_eis_wnaf3_lut[idx].d0) >> 3;
             B = (B - bk_eis_wnaf3_lut[idx].d1) >> 3;
-            last = pos;
             pos += 3;
         }
     }
@@ -623,11 +623,9 @@ static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint
             }
         } else {
             unsigned int idx = (unsigned int)(((a[0] & 7) << 3) | (b[0] & 7));
-            uint8_t code = bk_eis_wnaf3_lut[idx].code;
             bk_si3_sub_i8(a, bk_eis_wnaf3_lut[idx].d0);
             bk_si3_sub_i8(b, bk_eis_wnaf3_lut[idx].d1);
-            wnaf[pos] = code;
-            last = pos;
+            ops[cnt++] = (uint16_t)((pos << 8) | bk_eis_wnaf3_lut[idx].code);
             pos += 3;
             a[0] = (a[0] >> 3) | (a[1] << 61);
             a[1] = (a[1] >> 3) | (a[2] << 61);
@@ -638,7 +636,8 @@ static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint
         }
     }
 #endif
-    return last + 1;
+    *max_bit = (cnt > 0) ? ((int)(ops[cnt - 1] >> 8) + 1) : 0;
+    return cnt;
 }
 
 /* Co-Z conjugate addition ZADDC (5M + 3S): given A=(ax,ay) and B=(bx,by) sharing Z
@@ -941,15 +940,15 @@ static int bk_ecmult_verify_4d(
     secp256k1_fe pR45_m, pR23_m, pP45_m, pP23_m, sc;
     secp256k1_ge tmpa;
     secp256k1_gej r;
-    uint8_t wnaf_R[BK_WNAF4_LEN + 4], wnaf_P[BK_WNAF4_LEN + 4];
+    uint16_t r_ops[64], p_ops[64];
     bk_g_op g_ops[64];
-    int b_R, b_P, b_g, g_cnt = 0, g_pos = 0;
+    int b_R, b_P, b_g, r_pos, p_pos, g_cnt = 0, g_pos = 0;
     uint64_t ma[BK_SC_HALF_WORDS], mb[BK_SC_HALF_WORDS];
     int sa, sb, bits, i, j;
 
-    /* 1. Build 2D Eisenstein w=3 wNAFs for R and P, and sparse sorted G ops. */
-    b_R = bk_eisenstein_wnaf3(wnaf_R, v1, v2);
-    b_P = bk_eisenstein_wnaf3(wnaf_P, u1, u2);
+    /* 1. Build sparse 2D Eisenstein w=3 ops for R and P, and sparse sorted G ops. */
+    r_pos = bk_eisenstein_wnaf3_ops(r_ops, &b_R, v1, v2) - 1;
+    p_pos = bk_eisenstein_wnaf3_ops(p_ops, &b_P, u1, u2) - 1;
     bits = b_R > b_P ? b_R : b_P;
 
     bk_scalar_split_lambda_mag(ma, &sa, mb, &sb, w);
@@ -1037,16 +1036,17 @@ static int bk_ecmult_verify_4d(
     /* 3. Quarter-length Strauss main loop (~129 doublings for bk511, ~97 for bk383). */
     secp256k1_gej_set_infinity(&r);
     for (i = bits - 1; i >= 0; i--) {
-        uint8_t code;
         if (!r.infinity) {
             secp256k1_gej_double(&r, &r);
         }
-        if (i < b_R && (code = wnaf_R[i])) {
+        if (r_pos >= 0 && (int)(r_ops[r_pos] >> 8) == i) {
+            unsigned int code = r_ops[r_pos--] & 0xffU;
             unsigned int rep = code >> 3;
             unsigned int unit = (code & 7) - 1;
             bk_gej_add_xy_var(&r, &pre_x[unit >> 1][rep], &pts[rep].y, (int)(unit & 1));
         }
-        if (i < b_P && (code = wnaf_P[i])) {
+        if (p_pos >= 0 && (int)(p_ops[p_pos] >> 8) == i) {
+            unsigned int code = p_ops[p_pos--] & 0xffU;
             unsigned int rep = (code >> 3) + 8;
             unsigned int unit = (code & 7) - 1;
             bk_gej_add_xy_var(&r, &pre_x[unit >> 1][rep], &pts[rep].y, (int)(unit & 1));
