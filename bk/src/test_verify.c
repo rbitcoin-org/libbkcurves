@@ -26,7 +26,7 @@ static int verify_case(const unsigned char *pk, const unsigned char *sig, size_t
     if (siglen != 2 * BK_L) {
         return 0;
     }
-    if (!BK_FN(pubkey_parse)(&p, pk)) {
+    if (!BK_FN(ec_pubkey_parse)(BK_FN(context_static), &p, pk, BK_L)) {
         return 0;
     }
     return BK_FN(schnorr_verify)(sig, msg, msglen, &p);
@@ -38,7 +38,8 @@ static void test_xmd(void) {
         unsigned char out[256];
         const unsigned char *piece = td_xmd[i].msg;
         size_t len = td_xmd[i].msglen;
-        bk_xmd(out, td_xmd[i].outlen, td_xmd_dst, sizeof(td_xmd_dst), &piece, &len, 1);
+        bk_xmd(secp256k1_get_hash_context(BK_FN(context_static)),
+               out, td_xmd[i].outlen, td_xmd_dst, sizeof(td_xmd_dst), &piece, &len, 1);
         CHECK_T(memcmp(out, td_xmd[i].out, td_xmd[i].outlen) == 0, "expand_message_xmd RFC 9380 K.1", i);
     }
 }
@@ -660,8 +661,908 @@ static void test_verify(void) {
     }
 }
 
+static void test_counting_cb(const char *str, void *data) {
+    int *count = (int *)data;
+    (void)str;
+    (*count)++;
+}
+
+static size_t test_sha256_count = 0;
+static void test_sha256_counting_compression(uint32_t *state, const unsigned char *blocks64, size_t n_blocks) {
+    test_sha256_count += n_blocks;
+    secp256k1_sha256_transform(state, blocks64, n_blocks);
+}
+
+static void test_sha256_broken_compression(uint32_t *state, const unsigned char *blocks64, size_t n_blocks) {
+    (void)blocks64;
+    (void)n_blocks;
+    state[0] ^= 1;
+}
+
+static int test_nonce_fail(unsigned char *nonce, const unsigned char *msg, const unsigned char *key,
+                           const unsigned char *algo16, void *data, unsigned int attempt) {
+    (void)nonce; (void)msg; (void)key; (void)algo16; (void)data; (void)attempt;
+    return 0;
+}
+
+static int test_nonce_retry(unsigned char *nonce, const unsigned char *msg, const unsigned char *key,
+                            const unsigned char *algo16, void *data, unsigned int attempt) {
+    int *calls = (int *)data;
+    (void)msg; (void)key; (void)algo16;
+    (*calls)++;
+    if (attempt == 0) {
+        /* Write an all-zero (invalid) nonce on first attempt to test retry path. */
+        memset(nonce, 0, BK_L);
+        return 1;
+    }
+    if (attempt == 1) {
+        /* Return 0xff..ff (overflow >= n) on second attempt. */
+        memset(nonce, 0xff, BK_L);
+        return 1;
+    }
+    memset(nonce, 0, BK_L);
+    nonce[BK_L - 1] = 42;
+    return 1;
+}
+
+static void test_context_api(void) {
+    BK_CONTEXT *ctx, *clone, *pctx, *pclone, static_copy;
+    void *buf1, *buf2;
+    size_t sz, csz;
+    int ecount = 0;
+    unsigned char seed[32];
+    unsigned char sk[BK_L], msg[BK_L], h1[32], h2[32];
+    BK_PUBKEY pk1, pk2;
+    BK_ECDSA_SIGNATURE sig1, sig2;
+    unsigned char c1[2 * BK_L], c2[2 * BK_L];
+    int i;
+
+    BK_FN(selftest)();
+
+    /* Create with NONE, SIGN, VERIFY (deprecated equivalents) and destroy(NULL). */
+    ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+    CHECK_T(ctx != NULL, "context_create NONE", 0);
+    {
+        BK_CONTEXT *csign = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT | BK_FLAGS_BIT_CONTEXT_SIGN);
+        BK_CONTEXT *cver = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT | BK_FLAGS_BIT_CONTEXT_VERIFY);
+        CHECK_T(csign != NULL && cver != NULL, "context_create SIGN/VERIFY", 0);
+        BK_FN(context_destroy)(csign);
+        BK_FN(context_destroy)(cver);
+    }
+    BK_FN(context_destroy)(NULL);
+    BK_FN(context_preallocated_destroy)(NULL);
+
+    memset(sk, 0, BK_L);
+    sk[BK_L - 1] = 7;
+    memset(msg, 0x33, BK_L);
+
+    /* Preallocated create / clone / destroy + actual sign & verify through them. */
+    sz = BK_FN(context_preallocated_size)(BK_FLAGS_TYPE_CONTEXT);
+    CHECK_T(sz > 0, "preallocated_size", 0);
+    csz = BK_FN(context_preallocated_clone_size)(ctx);
+    CHECK_T(csz == sz, "preallocated_clone_size", 0);
+    buf1 = malloc(sz);
+    buf2 = malloc(csz);
+    CHECK_T(buf1 != NULL && buf2 != NULL, "malloc prealloc", 0);
+    pctx = BK_FN(context_preallocated_create)(buf1, BK_FLAGS_TYPE_CONTEXT);
+    CHECK_T(pctx == (BK_CONTEXT *)buf1, "preallocated_create", 0);
+    CHECK_T(BK_FN(ec_pubkey_create)(pctx, &pk1, sk) == 1, "prealloc pubkey_create", 0);
+    CHECK_T(BK_FN(ecdsa_sign)(pctx, &sig1, msg, sk, NULL, NULL) == 1, "prealloc ecdsa_sign", 0);
+    pclone = BK_FN(context_preallocated_clone)(pctx, buf2);
+    CHECK_T(pclone == (BK_CONTEXT *)buf2, "preallocated_clone", 0);
+    CHECK_T(BK_FN(ecdsa_verify)(pclone, &sig1, msg, &pk1) == 1, "prealloc clone verify", 0);
+    BK_FN(context_preallocated_destroy)(pclone);
+    BK_FN(context_preallocated_destroy)(pctx);
+    free(buf2);
+    free(buf1);
+
+    /* Copy of static context allows installing callbacks for testing illegal-arg paths. */
+    static_copy = *BK_FN(context_static);
+    BK_FN(context_set_illegal_callback)(&static_copy, test_counting_cb, &ecount);
+    BK_FN(context_set_error_callback)(&static_copy, test_counting_cb, &ecount);
+
+    /* Operations requiring a proper context must trigger illegal_callback on static_copy. */
+    ecount = 0;
+    CHECK_T(BK_FN(context_preallocated_clone_size)(&static_copy) == 0 && ecount == 1, "clone_size on static", 0);
+    CHECK_T(BK_FN(context_clone)(&static_copy) == NULL && ecount == 2, "clone on static", 0);
+    CHECK_T(BK_FN(context_randomize)(&static_copy, NULL) == 0 && ecount == 3, "randomize on static", 0);
+    CHECK_T(BK_FN(ec_pubkey_create)(&static_copy, &pk1, sk) == 0 && ecount == 4, "pubkey_create on static", 0);
+    CHECK_T(BK_FN(ecdsa_sign)(&static_copy, &sig1, msg, sk, NULL, NULL) == 0 && ecount == 5, "ecdsa_sign on static", 0);
+    BK_FN(context_set_sha256_compression)(&static_copy, test_sha256_counting_compression);
+    CHECK_T(ecount == 6, "set_sha256_compression on static", 0);
+
+    /* Context randomization preserves deterministic results. */
+    for (i = 0; i < 32; i++) {
+        seed[i] = (unsigned char)(i * 13 + 5);
+    }
+    CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk1, sk) == 1, "pubkey_create pre-rand", 0);
+    CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig1, msg, sk, NULL, NULL) == 1, "ecdsa_sign pre-rand", 0);
+    CHECK_T(BK_FN(context_randomize)(ctx, seed) == 1, "context_randomize seed", 0);
+    CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk2, sk) == 1, "pubkey_create post-rand", 0);
+    CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, msg, sk, NULL, NULL) == 1, "ecdsa_sign post-rand", 0);
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk1, &pk2) == 0, "pubkey same after rand", 0);
+    CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, c1, &sig1) == 1, "ser c1", 0);
+    CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, c2, &sig2) == 1, "ser c2", 0);
+    CHECK_T(memcmp(c1, c2, sizeof(c1)) == 0, "ecdsa sig same after rand", 0);
+    CHECK_T(BK_FN(context_randomize)(ctx, NULL) == 1, "context_randomize NULL", 0);
+
+    /* Custom SHA256 compression callback + broken callback rejection + clone preserves callbacks/SHA256 + reset. */
+    BK_FN(context_set_illegal_callback)(ctx, test_counting_cb, &ecount);
+    ecount = 0;
+    test_sha256_count = 0;
+    BK_FN(context_set_sha256_compression)(ctx, test_sha256_counting_compression);
+    CHECK_T(ecount == 0 && test_sha256_count > 0, "custom sha256 selftest ran", 0);
+    test_sha256_count = 0;
+    CHECK_T(BK_FN(tagged_sha256)(ctx, h1, (const unsigned char *)"tag", 3, (const unsigned char *)"msg", 3) == 1, "tagged_sha256 custom", 0);
+    CHECK_T(test_sha256_count > 0, "custom sha256 used in tagged_sha256", 0);
+    test_sha256_count = 0;
+    CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, msg, sk, NULL, NULL) == 1, "ecdsa_sign custom sha256", 0);
+    CHECK_T(test_sha256_count > 0, "custom sha256 used in ecdsa_sign", 0);
+    test_sha256_count = 0;
+    CHECK_T(BK_FN(context_randomize)(ctx, seed) == 1, "randomize custom sha256", 0);
+    CHECK_T(test_sha256_count > 0, "custom sha256 used in randomize", 0);
+
+    /* Cloned context inherits illegal_callback and custom SHA256, and signs/verifies cleanly. */
+    clone = BK_FN(context_clone)(ctx);
+    CHECK_T(clone != NULL, "context_clone", 0);
+    test_sha256_count = 0;
+    CHECK_T(BK_FN(ecdsa_sign)(clone, &sig2, msg, sk, NULL, NULL) == 1, "clone ecdsa_sign", 0);
+    CHECK_T(test_sha256_count > 0, "clone preserved custom sha256", 0);
+    CHECK_T(BK_FN(ecdsa_verify)(clone, &sig2, msg, &pk1) == 1, "clone ecdsa_verify", 0);
+    ecount = 0;
+    CHECK_T(BK_FN(ec_seckey_verify)(clone, NULL) == 0 && ecount == 1, "clone preserved illegal_cb", 0);
+    BK_FN(context_destroy)(clone);
+
+    /* NULL-argument illegal-callback coverage across public API. */
+    ecount = 0;
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, NULL, sk, BK_L) == 0 && ecount == 1, "null parse pk", 0);
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, NULL, BK_L) == 0 && ecount == 2, "null parse in", 0);
+    CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, NULL, &sz, &pk1, BK_EC_COMPRESSED) == 0 && ecount == 3, "null ser out", 0);
+    CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, c1, NULL, &pk1, BK_EC_COMPRESSED) == 0 && ecount == 4, "null ser len", 0);
+    CHECK_T(BK_FN(ec_pubkey_negate)(ctx, NULL) == 0 && ecount == 5, "null pubkey_negate", 0);
+    CHECK_T(BK_FN(ec_seckey_negate)(ctx, NULL) == 0 && ecount == 6, "null seckey_negate", 0);
+    CHECK_T(BK_FN(ec_seckey_tweak_add)(ctx, NULL, sk) == 0 && ecount == 7, "null sk_tweak_add sk", 0);
+    CHECK_T(BK_FN(ec_seckey_tweak_add)(ctx, sk, NULL) == 0 && ecount == 8, "null sk_tweak_add tw", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_add)(ctx, NULL, sk) == 0 && ecount == 9, "null pk_tweak_add pk", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_add)(ctx, &pk2, NULL) == 0 && ecount == 10, "null pk_tweak_add tw", 0);
+    CHECK_T(BK_FN(ec_seckey_tweak_mul)(ctx, NULL, sk) == 0 && ecount == 11, "null sk_tweak_mul sk", 0);
+    CHECK_T(BK_FN(ec_seckey_tweak_mul)(ctx, sk, NULL) == 0 && ecount == 12, "null sk_tweak_mul tw", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_mul)(ctx, NULL, sk) == 0 && ecount == 13, "null pk_tweak_mul pk", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_mul)(ctx, &pk2, NULL) == 0 && ecount == 14, "null pk_tweak_mul tw", 0);
+    CHECK_T(BK_FN(ec_pubkey_sort)(ctx, NULL, 1) == 0 && ecount == 15, "null pubkey_sort", 0);
+    {
+        const BK_PUBKEY *null_entry[2];
+        null_entry[0] = &pk1;
+        null_entry[1] = NULL;
+        CHECK_T(BK_FN(ec_pubkey_sort)(ctx, null_entry, 2) == 0 && ecount == 16, "null entry pubkey_sort", 0);
+    }
+    CHECK_T(BK_FN(ecdsa_sign)(ctx, NULL, msg, sk, NULL, NULL) == 0 && ecount == 17, "null ecdsa_sign sig", 0);
+    CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, NULL, sk, NULL, NULL) == 0 && ecount == 18, "null ecdsa_sign msg", 0);
+    CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, msg, NULL, NULL, NULL) == 0 && ecount == 19, "null ecdsa_sign sk", 0);
+    CHECK_T(BK_FN(ecdsa_verify)(ctx, NULL, msg, &pk1) == 0 && ecount == 20, "null ecdsa_verify sig", 0);
+    CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig1, NULL, &pk1) == 0 && ecount == 21, "null ecdsa_verify msg", 0);
+    CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig1, msg, NULL) == 0 && ecount == 22, "null ecdsa_verify pk", 0);
+    CHECK_T(BK_FN(ecdsa_signature_normalize)(ctx, &sig2, NULL) == 0 && ecount == 23, "null normalize sigin", 0);
+    CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, NULL, c1) == 0 && ecount == 24, "null parse_compact sig", 0);
+    CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, NULL) == 0 && ecount == 25, "null parse_compact in", 0);
+    CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, NULL, c1, 8) == 0 && ecount == 26, "null parse_der sig", 0);
+    CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, NULL, 8) == 0 && ecount == 27, "null parse_der in", 0);
+    CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, NULL, &sig1) == 0 && ecount == 28, "null ser_compact out", 0);
+    CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, c1, NULL) == 0 && ecount == 29, "null ser_compact sig", 0);
+    CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, NULL, &sz, &sig1) == 0 && ecount == 30, "null ser_der out", 0);
+    CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, c1, NULL, &sig1) == 0 && ecount == 31, "null ser_der len", 0);
+    CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, c1, &sz, NULL) == 0 && ecount == 32, "null ser_der sig", 0);
+    CHECK_T(BK_FN(tagged_sha256)(ctx, NULL, (const unsigned char *)"a", 1, (const unsigned char *)"b", 1) == 0 && ecount == 33, "null tagged out", 0);
+    CHECK_T(BK_FN(tagged_sha256)(ctx, h1, NULL, 0, (const unsigned char *)"b", 1) == 0 && ecount == 34, "null tagged tag", 0);
+    CHECK_T(BK_FN(tagged_sha256)(ctx, h1, (const unsigned char *)"a", 1, NULL, 0) == 0 && ecount == 35, "null tagged msg", 0);
+    ecount = 0;
+
+    /* Broken SHA256 must be rejected via illegal_callback and not installed. */
+    BK_FN(context_set_sha256_compression)(ctx, test_sha256_broken_compression);
+    CHECK_T(ecount == 1, "broken sha256 rejected", 0);
+    /* Reset to default and confirm identical digest. */
+    BK_FN(context_set_sha256_compression)(ctx, NULL);
+    test_sha256_count = 0;
+    CHECK_T(BK_FN(tagged_sha256)(ctx, h2, (const unsigned char *)"tag", 3, (const unsigned char *)"msg", 3) == 1, "tagged_sha256 default", 0);
+    CHECK_T(test_sha256_count == 0, "default sha256 restored", 0);
+    CHECK_T(memcmp(h1, h2, 32) == 0, "tagged_sha256 matches", 0);
+
+    /* Verify tagged_sha256 matches manual SHA256(SHA256(tag)||SHA256(tag)||msg). */
+    {
+        secp256k1_sha256 sha;
+        unsigned char th[32], expected[32];
+        const secp256k1_hash_ctx *hctx = secp256k1_get_hash_context(ctx);
+        secp256k1_sha256_initialize(&sha);
+        secp256k1_sha256_write(hctx, &sha, (const unsigned char *)"tag", 3);
+        secp256k1_sha256_finalize(hctx, &sha, th);
+        secp256k1_sha256_initialize(&sha);
+        secp256k1_sha256_write(hctx, &sha, th, 32);
+        secp256k1_sha256_write(hctx, &sha, th, 32);
+        secp256k1_sha256_write(hctx, &sha, (const unsigned char *)"msg", 3);
+        secp256k1_sha256_finalize(hctx, &sha, expected);
+        CHECK_T(memcmp(h2, expected, 32) == 0, "tagged_sha256 exact", 0);
+
+        /* Empty tag and empty msg. */
+        CHECK_T(BK_FN(tagged_sha256)(ctx, h1, (const unsigned char *)"", 0, (const unsigned char *)"", 0) == 1, "tagged_sha256 empty", 0);
+        secp256k1_sha256_initialize(&sha);
+        secp256k1_sha256_finalize(hctx, &sha, th);
+        secp256k1_sha256_initialize(&sha);
+        secp256k1_sha256_write(hctx, &sha, th, 32);
+        secp256k1_sha256_write(hctx, &sha, th, 32);
+        secp256k1_sha256_finalize(hctx, &sha, expected);
+        CHECK_T(memcmp(h1, expected, 32) == 0, "tagged_sha256 empty exact", 0);
+    }
+
+    /* Restore default callbacks via NULL. */
+    BK_FN(context_set_illegal_callback)(ctx, NULL, NULL);
+    BK_FN(context_set_error_callback)(ctx, NULL, NULL);
+    BK_FN(context_destroy)(ctx);
+}
+
+static void test_ec_keys_api(void) {
+    BK_CONTEXT *ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+    int ecount = 0;
+    unsigned char sk[BK_L], sk2[BK_L], zero[BK_L], order[BK_L], tweak[BK_L], bad[BK_L];
+    unsigned char comp[BK_L], uncomp[2 * BK_L + 1], hybrid[2 * BK_L + 1];
+    BK_PUBKEY pk, pk2, pk_neg, pk_comb, pk_zero;
+    size_t len;
+    int i;
+
+    BK_FN(context_set_illegal_callback)(ctx, test_counting_cb, &ecount);
+
+    memset(zero, 0, BK_L);
+    memset(bad, 0xff, BK_L);
+    {
+        secp256k1_scalar minus_one;
+        secp256k1_scalar_set_int(&minus_one, 1);
+        secp256k1_scalar_negate(&minus_one, &minus_one);
+        secp256k1_scalar_get_bytes(order, &minus_one);
+        /* order = n - 1 -> valid; increment to get exact n -> invalid. */
+        CHECK_T(BK_FN(ec_seckey_verify)(ctx, order) == 1, "seckey n-1 valid", 0);
+        for (i = BK_L - 1; i >= 0; i--) {
+            order[i]++;
+            if (order[i] != 0) break;
+        }
+        CHECK_T(BK_FN(ec_seckey_verify)(ctx, order) == 0, "seckey n invalid", 0);
+    }
+    CHECK_T(BK_FN(ec_seckey_verify)(ctx, zero) == 0, "seckey 0 invalid", 0);
+    CHECK_T(BK_FN(ec_seckey_verify)(ctx, bad) == 0, "seckey 0xff invalid", 0);
+
+    for (i = 0; i < BK_L; i++) {
+        sk[i] = (unsigned char)(i * 19 + 3);
+    }
+    sk[0] &= 0x3f;
+    CHECK_T(BK_FN(ec_seckey_verify)(ctx, sk) == 1, "seckey random valid", 0);
+
+    /* ec_pubkey_create: invalid seckey returns 0 and zeroes entire pubkey struct. */
+    memset(&pk_zero, 0, sizeof(pk_zero));
+    memset(&pk, 0xaa, sizeof(pk));
+    CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk, zero) == 0, "pubkey_create zero fails", 0);
+    CHECK_T(memcmp(&pk, &pk_zero, sizeof(pk)) == 0, "pubkey_create zero clears out", 0);
+    memset(&pk, 0xaa, sizeof(pk));
+    CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk, order) == 0, "pubkey_create n fails", 0);
+    CHECK_T(memcmp(&pk, &pk_zero, sizeof(pk)) == 0, "pubkey_create n clears out", 0);
+    CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk, sk) == 1, "pubkey_create valid", 0);
+
+    /* Serialize compressed and uncompressed, parse compressed / uncompressed / hybrid. */
+    len = sizeof(comp);
+    CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, comp, &len, &pk, BK_EC_COMPRESSED) == 1 && len == BK_L, "ser comp", 0);
+    len = sizeof(uncomp);
+    CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, uncomp, &len, &pk, BK_FLAGS_TYPE_COMPRESSION) == 1 && len == 2 * BK_L + 1, "ser uncomp", 0);
+    CHECK_T(uncomp[0] == 0x04, "uncomp prefix 0x04", 0);
+
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, comp, BK_L) == 1, "parse comp", 0);
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk, &pk2) == 0, "parse comp eq", 0);
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, uncomp, 2 * BK_L + 1) == 1, "parse uncomp", 0);
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk, &pk2) == 0, "parse uncomp eq", 0);
+
+    /* Hybrid encoding: 0x06 for even y, 0x07 for odd y. */
+    memcpy(hybrid, uncomp, sizeof(hybrid));
+    hybrid[0] = (unsigned char)((uncomp[2 * BK_L] & 1) ? 0x07 : 0x06);
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, hybrid, 2 * BK_L + 1) == 1, "parse hybrid ok", 0);
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk, &pk2) == 0, "parse hybrid eq", 0);
+    /* Wrong hybrid parity must fail. */
+    hybrid[0] ^= 1;
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, hybrid, 2 * BK_L + 1) == 0, "parse hybrid wrong parity fails", 0);
+    /* Bad prefix, bad lengths, off-curve point, x >= p, x == 0. */
+    hybrid[0] = 0x05;
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, hybrid, 2 * BK_L + 1) == 0, "parse bad prefix fails", 0);
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, comp, BK_L - 1) == 0, "parse short fails", 0);
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, comp, BK_L + 1) == 0, "parse bad len fails", 0);
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, zero, BK_L) == 0, "parse x=0 comp fails", 0);
+    uncomp[2 * BK_L] ^= 1;
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, uncomp, 2 * BK_L + 1) == 0, "parse off-curve uncomp fails", 0);
+    uncomp[2 * BK_L] ^= 1;
+    memset(uncomp + 1, 0xff, BK_L);
+    CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &pk2, uncomp, 2 * BK_L + 1) == 0, "parse x>=p uncomp fails", 0);
+
+    /* Undersized outputlen / bad flags / uninitialized pubkey trigger illegal_callback. */
+    ecount = 0;
+    len = BK_L - 1;
+    CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, comp, &len, &pk, BK_EC_COMPRESSED) == 0 && ecount == 1, "ser comp too small", 0);
+    len = 2 * BK_L;
+    CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, uncomp, &len, &pk, BK_FLAGS_TYPE_COMPRESSION) == 0 && ecount == 2, "ser uncomp too small", 0);
+    len = sizeof(uncomp);
+    CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, uncomp, &len, &pk, 0) == 0 && ecount == 3, "ser bad flags", 0);
+    memset(&pk_zero, 0, sizeof(pk_zero));
+    len = sizeof(comp);
+    CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, comp, &len, &pk_zero, BK_EC_COMPRESSED) == 0 && ecount == 4, "ser zero pk", 0);
+    /* Invalid (all-zero) pubkey compares strictly < any valid pubkey, and fails negate. */
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk_zero, &pk) < 0 && ecount == 5, "cmp zero < valid", 0);
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk, &pk_zero) > 0 && ecount == 6, "cmp valid > zero", 0);
+    pk2 = pk_zero;
+    CHECK_T(BK_FN(ec_pubkey_negate)(ctx, &pk2) == 0 && ecount == 7, "negate zero pk illegal", 0);
+    ecount = 0;
+
+    /* Negation: (-sk)*G == -(sk*G), double negation restores original. */
+    memcpy(sk2, sk, BK_L);
+    CHECK_T(BK_FN(ec_seckey_negate)(ctx, sk2) == 1, "seckey_negate", 0);
+    CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk2, sk2) == 1, "pubkey_create(-sk)", 0);
+    pk_neg = pk;
+    CHECK_T(BK_FN(ec_pubkey_negate)(ctx, &pk_neg) == 1, "pubkey_negate", 0);
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk2, &pk_neg) == 0, "(-sk)*G == -(sk*G)", 0);
+    CHECK_T(BK_FN(ec_seckey_negate)(ctx, sk2) == 1, "seckey_negate 2", 0);
+    CHECK_T(memcmp(sk2, sk, BK_L) == 0, "double seckey_negate", 0);
+    CHECK_T(BK_FN(ec_pubkey_negate)(ctx, &pk_neg) == 1, "pubkey_negate 2", 0);
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk_neg, &pk) == 0, "double pubkey_negate", 0);
+    memcpy(sk2, order, BK_L);
+    CHECK_T(BK_FN(ec_seckey_negate)(ctx, sk2) == 0 && memcmp(sk2, zero, BK_L) == 0, "seckey_negate invalid zeroes", 0);
+
+    /* Tweak add: (sk + t)*G == sk*G + t*G, t=0 identity, t=-sk fails, t>=n fails. */
+    for (i = 0; i < BK_L; i++) {
+        tweak[i] = (unsigned char)(i * 7 + 11);
+    }
+    tweak[0] &= 0x3f;
+    memcpy(sk2, sk, BK_L);
+    pk2 = pk;
+    CHECK_T(BK_FN(ec_seckey_tweak_add)(ctx, sk2, tweak) == 1, "seckey_tweak_add", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_add)(ctx, &pk2, tweak) == 1, "pubkey_tweak_add", 0);
+    CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk_comb, sk2) == 1, "pubkey_create(sk+t)", 0);
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk2, &pk_comb) == 0, "(sk+t)*G == P+t*G", 0);
+    /* Tweak 0 is identity. */
+    memcpy(sk2, sk, BK_L);
+    pk2 = pk;
+    CHECK_T(BK_FN(ec_seckey_tweak_add)(ctx, sk2, zero) == 1 && memcmp(sk2, sk, BK_L) == 0, "seckey_tweak_add 0", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_add)(ctx, &pk2, zero) == 1 && BK_FN(ec_pubkey_cmp)(ctx, &pk2, &pk) == 0, "pubkey_tweak_add 0", 0);
+    /* Tweak -sk gives 0 / infinity -> fails and zeroes. */
+    memcpy(tweak, sk, BK_L);
+    CHECK_T(BK_FN(ec_seckey_negate)(ctx, tweak) == 1, "negate for tweak", 0);
+    memcpy(sk2, sk, BK_L);
+    pk2 = pk;
+    CHECK_T(BK_FN(ec_seckey_tweak_add)(ctx, sk2, tweak) == 0 && memcmp(sk2, zero, BK_L) == 0, "seckey_tweak_add -sk fails", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_add)(ctx, &pk2, tweak) == 0 && memcmp(&pk2, &pk_zero, sizeof(pk2)) == 0, "pubkey_tweak_add -sk fails", 0);
+    /* Tweak >= n fails and zeroes output. */
+    memcpy(sk2, sk, BK_L);
+    pk2 = pk;
+    CHECK_T(BK_FN(ec_seckey_tweak_add)(ctx, sk2, order) == 0 && memcmp(sk2, zero, BK_L) == 0, "seckey_tweak_add n fails", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_add)(ctx, &pk2, order) == 0 && memcmp(&pk2, &pk_zero, sizeof(pk2)) == 0, "pubkey_tweak_add n fails", 0);
+
+    /* Tweak mul: (sk * t)*G == t*(sk*G), t=0 fails, t>=n fails. */
+    for (i = 0; i < BK_L; i++) {
+        tweak[i] = (unsigned char)(i * 23 + 9);
+    }
+    tweak[0] &= 0x3f;
+    memcpy(sk2, sk, BK_L);
+    pk2 = pk;
+    CHECK_T(BK_FN(ec_seckey_tweak_mul)(ctx, sk2, tweak) == 1, "seckey_tweak_mul", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_mul)(ctx, &pk2, tweak) == 1, "pubkey_tweak_mul", 0);
+    CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk_comb, sk2) == 1, "pubkey_create(sk*t)", 0);
+    CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk2, &pk_comb) == 0, "(sk*t)*G == t*P", 0);
+    memcpy(sk2, sk, BK_L);
+    pk2 = pk;
+    CHECK_T(BK_FN(ec_seckey_tweak_mul)(ctx, sk2, zero) == 0 && memcmp(sk2, zero, BK_L) == 0, "seckey_tweak_mul 0 fails", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_mul)(ctx, &pk2, zero) == 0 && memcmp(&pk2, &pk_zero, sizeof(pk2)) == 0, "pubkey_tweak_mul 0 fails", 0);
+    memcpy(sk2, sk, BK_L);
+    pk2 = pk;
+    CHECK_T(BK_FN(ec_seckey_tweak_mul)(ctx, sk2, order) == 0 && memcmp(sk2, zero, BK_L) == 0, "seckey_tweak_mul n fails", 0);
+    CHECK_T(BK_FN(ec_pubkey_tweak_mul)(ctx, &pk2, order) == 0 && memcmp(&pk2, &pk_zero, sizeof(pk2)) == 0, "pubkey_tweak_mul n fails", 0);
+
+    /* Combine and sort. */
+    {
+        BK_PUBKEY pks[5];
+        const BK_PUBKEY *ptrs[5];
+        unsigned char s[5][BK_L];
+        secp256k1_scalar sum, sc;
+        unsigned char sum_bytes[BK_L];
+        secp256k1_scalar_set_int(&sum, 0);
+        for (i = 0; i < 5; i++) {
+            int j;
+            for (j = 0; j < BK_L; j++) {
+                s[i][j] = (unsigned char)((i + 1) * 37 + j * 11);
+            }
+            s[i][0] &= 0x3f;
+            CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pks[i], s[i]) == 1, "combine create", i);
+            ptrs[i] = &pks[i];
+            secp256k1_scalar_set_bytes(&sc, s[i], NULL);
+            secp256k1_scalar_add(&sum, &sum, &sc);
+        }
+        secp256k1_scalar_get_bytes(sum_bytes, &sum);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk2, sum_bytes) == 1, "combine expected", 0);
+        CHECK_T(BK_FN(ec_pubkey_combine)(ctx, &pk_comb, ptrs, 5) == 1, "combine 5", 0);
+        CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk_comb, &pk2) == 0, "combine 5 eq", 0);
+
+        /* P + (-P) = O fails and zeroes output. */
+        pk_neg = pks[0];
+        CHECK_T(BK_FN(ec_pubkey_negate)(ctx, &pk_neg) == 1, "combine neg", 0);
+        {
+            const BK_PUBKEY *pair[2];
+            pair[0] = &pks[0];
+            pair[1] = &pk_neg;
+            memset(&pk_comb, 0xaa, sizeof(pk_comb));
+            CHECK_T(BK_FN(ec_pubkey_combine)(ctx, &pk_comb, pair, 2) == 0, "combine P+(-P) fails", 0);
+            CHECK_T(memcmp(&pk_comb, &pk_zero, sizeof(pk_comb)) == 0, "combine P+(-P) clears out", 0);
+        }
+        /* n == 0 triggers illegal_callback. */
+        ecount = 0;
+        CHECK_T(BK_FN(ec_pubkey_combine)(ctx, &pk_comb, ptrs, 0) == 0 && ecount == 1, "combine n=0 illegal", 0);
+        /* Uninitialized pubkey in combine triggers illegal_callback and returns 0. */
+        {
+            const BK_PUBKEY *bad_pair[2];
+            bad_pair[0] = &pks[0];
+            bad_pair[1] = &pk_zero;
+            CHECK_T(BK_FN(ec_pubkey_combine)(ctx, &pk_comb, bad_pair, 2) == 0 && ecount == 2, "combine zero pk illegal", 0);
+        }
+
+        /* Sort 5 keys and verify both non-decreasing compressed order and exact permutation. */
+        {
+            int seen[5] = {0, 0, 0, 0, 0};
+            int j;
+            CHECK_T(BK_FN(ec_pubkey_sort)(ctx, ptrs, 5) == 1, "pubkey_sort 5", 0);
+            for (i = 0; i < 5; i++) {
+                int matched = 0;
+                for (j = 0; j < 5; j++) {
+                    if (ptrs[i] == &pks[j]) {
+                        seen[j]++;
+                        matched = 1;
+                    }
+                }
+                CHECK_T(matched == 1, "sorted ptr from original set", i);
+            }
+            for (j = 0; j < 5; j++) {
+                CHECK_T(seen[j] == 1, "sorted permutation exact", j);
+            }
+            for (i = 0; i < 4; i++) {
+                unsigned char b0[BK_L], b1[BK_L];
+                size_t l0 = BK_L, l1 = BK_L;
+                CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, ptrs[i], ptrs[i + 1]) <= 0, "sorted cmp", i);
+                CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, b0, &l0, ptrs[i], BK_EC_COMPRESSED) == 1, "sort ser 0", i);
+                CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, b1, &l1, ptrs[i + 1], BK_EC_COMPRESSED) == 1, "sort ser 1", i);
+                CHECK_T(memcmp(b0, b1, BK_L) <= 0, "sorted bytes", i);
+            }
+        }
+        CHECK_T(BK_FN(ec_pubkey_sort)(ctx, ptrs, 0) == 1, "pubkey_sort 0", 0);
+    }
+
+    BK_FN(context_destroy)(ctx);
+}
+
+static void test_ecdsa_api(void) {
+    BK_CONTEXT *ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+    unsigned char sk[BK_L], msg[BK_L], extra[32], compact[2 * BK_L], compact2[2 * BK_L];
+    unsigned char der[2 * BK_L + 16];
+    BK_PUBKEY pk;
+    BK_ECDSA_SIGNATURE sig, sig2, sig_high, sig_norm;
+    size_t derlen;
+    int i;
+
+    CHECK_T(BK_FN(nonce_function_default) == BK_FN(nonce_function_rfc6979), "default noncefp == rfc6979", 0);
+
+    for (i = 0; i < BK_L; i++) {
+        sk[i] = (unsigned char)(i * 29 + 7);
+        msg[i] = (unsigned char)(i * 41 + 13);
+    }
+    sk[0] &= 0x3f;
+    CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk, sk) == 1, "ecdsa pubkey_create", 0);
+
+    /* Basic sign + verify + compact & DER round-trip. */
+    for (i = 0; i < 8; i++) {
+        msg[BK_L - 1] = (unsigned char)i;
+        CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig, msg, sk, NULL, NULL) == 1, "ecdsa_sign", i);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig, msg, &pk) == 1, "ecdsa_verify", i);
+        CHECK_T(BK_FN(ecdsa_signature_normalize)(ctx, NULL, &sig) == 0, "ecdsa_sign already low-S", i);
+
+        /* Flip a bit in message -> verify fails. */
+        msg[0] ^= 1;
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig, msg, &pk) == 0, "ecdsa_verify wrong msg", i);
+        msg[0] ^= 1;
+
+        /* Compact round-trip. */
+        CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, compact, &sig) == 1, "ecdsa ser compact", i);
+        CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 1, "ecdsa parse compact", i);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 1, "ecdsa verify compact", i);
+
+        /* DER round-trip. */
+        derlen = sizeof(der);
+        CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, der, &derlen, &sig) == 1, "ecdsa ser der", i);
+        CHECK_T(derlen <= (size_t)((4 + 2 * BK_L >= 128 ? 3 : 2) + 4 + 2 * BK_L), "ecdsa der <= max", i);
+        CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, der, derlen) == 1, "ecdsa parse der", i);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 1, "ecdsa verify der", i);
+    }
+
+    /* Extra entropy changes signature; custom noncefp failure and retry. */
+    memset(extra, 0x5a, sizeof(extra));
+    CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig, msg, sk, NULL, NULL) == 1, "sign no extra", 0);
+    CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, msg, sk, NULL, extra) == 1, "sign with extra", 0);
+    CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 1, "verify with extra", 0);
+    CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, compact, &sig) == 1, "ser no extra", 0);
+    CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, compact2, &sig2) == 1, "ser extra", 0);
+    CHECK_T(memcmp(compact, compact2, sizeof(compact)) != 0, "extra changes sig", 0);
+
+    CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, msg, sk, test_nonce_fail, NULL) == 0, "noncefp fail", 0);
+    {
+        int calls = 0;
+        CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, msg, sk, test_nonce_retry, &calls) == 1, "noncefp retry ok", 0);
+        CHECK_T(calls == 3, "noncefp retry count == 3", calls);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 1, "noncefp retry verify", 0);
+    }
+
+    /* High-S rejection and normalization (including exact half-order boundary). */
+    {
+        secp256k1_scalar r, s, half_n;
+        secp256k1_ecdsa_signature_load(ctx, &r, &s, &sig);
+        secp256k1_scalar_negate(&s, &s);
+        secp256k1_ecdsa_signature_save(&sig_high, &r, &s);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig_high, msg, &pk) == 0, "high-S rejected", 0);
+        CHECK_T(BK_FN(ecdsa_signature_normalize)(ctx, NULL, &sig_high) == 1, "normalize check high", 0);
+        CHECK_T(BK_FN(ecdsa_signature_normalize)(ctx, &sig_norm, &sig_high) == 1, "normalize high->low", 0);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig_norm, msg, &pk) == 1, "normalized verifies", 0);
+        CHECK_T(BK_FN(ecdsa_signature_normalize)(ctx, &sig_norm, &sig_norm) == 0, "normalize low->low", 0);
+
+        /* Exact floor(n/2) vs floor(n/2)+1 boundary. */
+        secp256k1_scalar_set_int(&half_n, 1);
+        secp256k1_scalar_negate(&half_n, &half_n);
+        secp256k1_scalar_half(&half_n, &half_n); /* (n-1)/2 == floor(n/2) */
+        secp256k1_ecdsa_signature_save(&sig2, &r, &half_n);
+        CHECK_T(BK_FN(ecdsa_signature_normalize)(ctx, NULL, &sig2) == 0, "floor(n/2) is low", 0);
+        secp256k1_scalar_add(&s, &half_n, &secp256k1_scalar_one);
+        secp256k1_ecdsa_signature_save(&sig2, &r, &s);
+        CHECK_T(BK_FN(ecdsa_signature_normalize)(ctx, &sig_norm, &sig2) == 1, "floor(n/2)+1 is high", 0);
+        secp256k1_ecdsa_signature_load(ctx, &r, &s, &sig_norm);
+        CHECK_T(secp256k1_scalar_eq(&s, &half_n), "neg(floor(n/2)+1) == floor(n/2)", 0);
+    }
+
+    /* Compact parse overflow / zero edge cases. */
+    memset(compact, 0xff, sizeof(compact));
+    CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 0, "compact overflow fails", 0);
+    memset(compact, 0, sizeof(compact));
+    CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 1, "compact zero parses", 0);
+    CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 0, "compact zero fails verify", 0);
+
+    /* DER boundary tests: small values, 0x80 sign pad, and bk511 long-form 127/128/132. */
+    {
+        unsigned char rbuf[BK_L], sbuf[BK_L];
+        size_t want_len;
+        /* Case 0: r=0, s=1 -> minimal DER (8 bytes). */
+        memset(rbuf, 0, BK_L);
+        memset(sbuf, 0, BK_L);
+        sbuf[BK_L - 1] = 1;
+        memcpy(compact, rbuf, BK_L);
+        memcpy(compact + BK_L, sbuf, BK_L);
+        CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 1, "der small parse", 0);
+        derlen = sizeof(der);
+        CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, der, &derlen, &sig2) == 1 && derlen == 8, "der small len 8", (int)derlen);
+        CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig_norm, der, derlen) == 1, "der small roundtrip", 0);
+
+        /* Case 1: r=0x80 (needs leading 0x00), s=0x7f (no leading 0x00). */
+        rbuf[BK_L - 1] = 0x80;
+        sbuf[BK_L - 1] = 0x7f;
+        memcpy(compact, rbuf, BK_L);
+        memcpy(compact + BK_L, sbuf, BK_L);
+        CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 1, "der 0x80 parse", 0);
+        derlen = sizeof(der);
+        CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, der, &derlen, &sig2) == 1 && derlen == 9, "der 0x80 len 9", (int)derlen);
+        CHECK_T(der[3] == 2 && der[4] == 0x00 && der[5] == 0x80, "der 0x80 pad", 0);
+        CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig_norm, der, derlen) == 1, "der 0x80 roundtrip", 0);
+
+        /* Case 2: Max-length (r, s) -> tests max DER size (102 for bk383, 135 long-form for bk511). */
+        memset(rbuf, 0x55, BK_L);
+        memset(sbuf, 0x66, BK_L);
+        rbuf[0] = 0x7f;
+        sbuf[0] = 0x3f;
+        memcpy(compact, rbuf, BK_L);
+        memcpy(compact + BK_L, sbuf, BK_L);
+        CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 1, "der max parse", 0);
+        want_len = (size_t)((4 + 2 * BK_L >= 128 ? 3 : 2) + 4 + 2 * BK_L);
+        /* Undersized buffer returns 0 and sets *outputlen = want_len. */
+        derlen = want_len - 1;
+        CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, der, &derlen, &sig2) == 0 && derlen == want_len, "der undersized", (int)derlen);
+        CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, der, &derlen, &sig2) == 1 && derlen == want_len, "der exact max", (int)derlen);
+        if (4 + 2 * BK_L >= 128) {
+            CHECK_T(der[0] == 0x30 && der[1] == 0x81 && der[2] == (unsigned char)(4 + 2 * BK_L), "der long-form header", 0);
+        } else {
+            CHECK_T(der[0] == 0x30 && der[1] == (unsigned char)(4 + 2 * BK_L), "der short-form header", 0);
+        }
+        CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig_norm, der, derlen) == 1, "der max roundtrip", 0);
+        CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, compact2, &sig_norm) == 1, "der max ser", 0);
+        CHECK_T(memcmp(compact, compact2, sizeof(compact)) == 0, "der max eq", 0);
+
+        /* Case 3 (bk511): exact seqlen == 127 (short-form) vs seqlen == 128 (long-form). */
+#if BK_CURVE == 511
+        {
+            /* lenR = 64, lenS = 59 -> seqlen = 4 + 64 + 59 = 127 (short-form, total 129). */
+            memset(sbuf, 0, BK_L);
+            memset(sbuf + 5, 0x44, 59);
+            memcpy(compact + BK_L, sbuf, BK_L);
+            CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 1, "der 127 parse", 0);
+            derlen = sizeof(der);
+            CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, der, &derlen, &sig2) == 1 && derlen == 129, "der seqlen 127", (int)derlen);
+            CHECK_T(der[0] == 0x30 && der[1] == 127, "der 127 short header", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig_norm, der, derlen) == 1, "der 127 roundtrip", 0);
+
+            /* lenR = 64, lenS = 60 -> seqlen = 4 + 64 + 60 = 128 (long-form 0x81 0x80, total 131). */
+            memset(sbuf, 0, BK_L);
+            memset(sbuf + 4, 0x44, 60);
+            memcpy(compact + BK_L, sbuf, BK_L);
+            CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 1, "der 128 parse", 0);
+            derlen = sizeof(der);
+            CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, der, &derlen, &sig2) == 1 && derlen == 131, "der seqlen 128", (int)derlen);
+            CHECK_T(der[0] == 0x30 && der[1] == 0x81 && der[2] == 0x80, "der 128 long header", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig_norm, der, derlen) == 1, "der 128 roundtrip", 0);
+        }
+#endif
+
+        /* Malformed DER cases must be rejected. */
+        {
+            static const unsigned char bad_empty[1] = { 0x30 };
+            static const unsigned char bad_nonmin[9] = { 0x30, 0x81, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_indef[8] = { 0x30, 0x80, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_fflen[8] = { 0x30, 0xff, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_pad[9] = { 0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_trail[9] = { 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00 };
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_empty, 0) == 0, "der empty", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_empty, 1) == 0, "der trunc", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_nonmin, sizeof(bad_nonmin)) == 0, "der non-minimal len", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_indef, sizeof(bad_indef)) == 0, "der indefinite len", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_fflen, sizeof(bad_fflen)) == 0, "der 0xff len", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_pad, sizeof(bad_pad)) == 0, "der excess 0x00 pad", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_trail, sizeof(bad_trail)) == 0, "der trailing byte", 0);
+        }
+    }
+
+    /* Deterministic test of the xr + n == X(pr) branch in inversion-free ecdsa_verify:
+     * Find a curve point R with R.x >= n (n < R.x < p), set sigr = R.x - n, sigs = 1,
+     * msg = 1, and P = sigr^{-1} * (R - G), so u1*G + u2*P = G + sigr*P = R. */
+    {
+        secp256k1_fe x = secp256k1_ecdsa_const_order_as_fe;
+        secp256k1_ge R, P;
+        secp256k1_gej Rj, Pj, negG;
+        secp256k1_scalar sigr, sigs, rinv, m;
+        unsigned char xbytes[BK_L], mbytes[BK_L];
+        int over = 0, tries = 0;
+
+        secp256k1_fe_add_int(&x, 1);
+        secp256k1_fe_normalize_var(&x);
+        while (!secp256k1_ge_set_xo_var(&R, &x, 0)) {
+            secp256k1_fe_add_int(&x, 1);
+            secp256k1_fe_normalize_var(&x);
+            tries++;
+            CHECK_T(tries < 100, "find point with x > n", tries);
+        }
+        secp256k1_fe_get_bytes(xbytes, &R.x);
+        secp256k1_scalar_set_bytes(&sigr, xbytes, &over);
+        CHECK_T(over == 1 && !secp256k1_scalar_is_zero(&sigr), "R.x overflows n", 0);
+
+        /* Note: ecdsa_verify applies bits2int (>> 1) to mbytes, so set mbytes = 2
+         * so that bits2int(mbytes) == 1. */
+        secp256k1_scalar_set_int(&sigs, 1);
+        secp256k1_scalar_set_int(&m, 2);
+        secp256k1_scalar_get_bytes(mbytes, &m);
+
+        secp256k1_ge_neg(&P, &secp256k1_ge_const_g);
+        secp256k1_gej_set_ge(&negG, &P);
+        secp256k1_gej_add_ge_var(&Rj, &negG, &R, NULL); /* R - G */
+        secp256k1_scalar_inverse_var(&rinv, &sigr);
+        secp256k1_ecmult(&Pj, &Rj, &rinv, NULL); /* r^{-1} * (R - G) */
+        secp256k1_ge_set_gej_var(&P, &Pj);
+        secp256k1_pubkey_save(&pk, &P);
+        secp256k1_ecdsa_signature_save(&sig2, &sigr, &sigs);
+
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, mbytes, &pk) == 1, "ecdsa_verify xr+n==X(R) branch", 0);
+        mbytes[BK_L - 1] ^= 4;
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, mbytes, &pk) == 0, "ecdsa_verify xr+n wrong msg", 0);
+
+        /* Test the xr >= p - n guard in inversion-free ecdsa_verify:
+         * (1) Valid signature with R.x >= p - n (r + n >= p) must still accept via xr == X(R).
+         * (2) Forgery attempt with R = -G (X(R) = G.x), sigr = (p - n) + G.x (< n, >= p - n),
+         *     sigs = 1, bits2int(m) = 1, P = sigr^{-1}*(R - G): u1*G + u2*P = R has
+         *     X(R) = G.x == (sigr + n) mod p, so without the xr >= p - n guard it would
+         *     falsely verify; with the guard it must reject. */
+        {
+            secp256k1_fe xhi = secp256k1_ecdsa_const_p_minus_order;
+            secp256k1_fe xwrap;
+            secp256k1_ge Rhi, Ptest, RnegG;
+            int tries2 = 0;
+
+            while (!secp256k1_ge_set_xo_var(&Rhi, &xhi, 0)) {
+                secp256k1_fe_add_int(&xhi, 1);
+                secp256k1_fe_normalize_var(&xhi);
+                tries2++;
+                CHECK_T(tries2 < 100, "find point with x >= p - n", tries2);
+            }
+            secp256k1_fe_get_bytes(xbytes, &Rhi.x);
+            secp256k1_scalar_set_bytes(&sigr, xbytes, &over);
+            CHECK_T(over == 0 && !secp256k1_scalar_is_zero(&sigr), "Rhi.x in [p-n, n)", 0);
+            secp256k1_scalar_set_int(&m, 2);
+            secp256k1_scalar_get_bytes(mbytes, &m);
+            secp256k1_gej_add_ge_var(&Rj, &negG, &Rhi, NULL);
+            secp256k1_scalar_inverse_var(&rinv, &sigr);
+            secp256k1_ecmult(&Pj, &Rj, &rinv, NULL);
+            secp256k1_ge_set_gej_var(&Ptest, &Pj);
+            secp256k1_pubkey_save(&pk, &Ptest);
+            secp256k1_ecdsa_signature_save(&sig2, &sigr, &sigs);
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, mbytes, &pk) == 1, "ecdsa_verify valid r >= p-n accepts", 0);
+            mbytes[BK_L - 1] ^= 4;
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, mbytes, &pk) == 0, "ecdsa_verify valid r >= p-n wrong msg rejects", 0);
+
+            /* (2) Wrap-mod-p forgery guard test: sigr = (p - n) + G.x, R = -G. */
+            secp256k1_ge_neg(&RnegG, &secp256k1_ge_const_g);
+            xwrap = secp256k1_ecdsa_const_p_minus_order;
+            secp256k1_fe_add(&xwrap, &RnegG.x);
+            secp256k1_fe_normalize_var(&xwrap);
+            secp256k1_fe_get_bytes(xbytes, &xwrap);
+            secp256k1_scalar_set_bytes(&sigr, xbytes, &over);
+            CHECK_T(over == 0 && !secp256k1_scalar_is_zero(&sigr), "(p-n)+G.x < n", 0);
+            secp256k1_scalar_set_int(&m, 2);
+            secp256k1_scalar_get_bytes(mbytes, &m);
+            secp256k1_gej_add_ge_var(&Rj, &negG, &RnegG, NULL); /* -2*G */
+            secp256k1_scalar_inverse_var(&rinv, &sigr);
+            secp256k1_ecmult(&Pj, &Rj, &rinv, NULL); /* sigr^{-1} * (-G - G) */
+            secp256k1_ge_set_gej_var(&Ptest, &Pj);
+            secp256k1_pubkey_save(&pk, &Ptest);
+            secp256k1_ecdsa_signature_save(&sig2, &sigr, &sigs);
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, mbytes, &pk) == 0, "ecdsa_verify wrap-mod-p forgery rejected", 0);
+        }
+    }
+
+    /* Zeroed pubkey passed to ecdsa_verify triggers illegal_callback and returns 0. */
+    {
+        BK_PUBKEY pk_zero;
+        int ecount = 0;
+        memset(&pk_zero, 0, sizeof(pk_zero));
+        BK_FN(context_set_illegal_callback)(ctx, test_counting_cb, &ecount);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig, msg, &pk_zero) == 0 && ecount == 1, "ecdsa_verify zero pk illegal", 0);
+        BK_FN(context_set_illegal_callback)(ctx, NULL, NULL);
+    }
+
+    /* Independent Python-generated Known-Answer Tests (SEC1 bits2int + RFC 6979 HMAC-SHA256 + low-S ECDSA). */
+    {
+#if BK_CURVE == 383
+        static const unsigned char kat_sk[48] = {
+            0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89, 0x9a, 0xab, 0xbc,
+            0xcd, 0xde, 0xef, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+            0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x10, 0x21, 0x32, 0x43, 0x54,
+            0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f, 0x20
+        };
+        static const unsigned char kat_msg[48] = {
+            0x85, 0x25, 0x43, 0x63, 0x81, 0xa1, 0xbf, 0xdf, 0xfd, 0x1d, 0x3b, 0x5b,
+            0x79, 0x99, 0xb7, 0xd7, 0xf5, 0x15, 0x33, 0x53, 0x71, 0x91, 0xaf, 0xcf,
+            0xed, 0x0d, 0x2b, 0x4b, 0x69, 0x89, 0xa7, 0xc7, 0xe5, 0x05, 0x23, 0x43,
+            0x61, 0x81, 0x9f, 0xbf, 0xdd, 0xfd, 0x1b, 0x3b, 0x59, 0x79, 0x97, 0xb7
+        };
+        static const unsigned char kat_extra[32] = {
+            0x03, 0x0e, 0x19, 0x24, 0x2f, 0x3a, 0x45, 0x50, 0x5b, 0x66, 0x71, 0x7c,
+            0x87, 0x92, 0x9d, 0xa8, 0xb3, 0xbe, 0xc9, 0xd4, 0xdf, 0xea, 0xf5, 0x00,
+            0x0b, 0x16, 0x21, 0x2c, 0x37, 0x42, 0x4d, 0x58
+        };
+        static const unsigned char kat_pk_comp[48] = {
+            0x39, 0xbd, 0xf1, 0x96, 0xa0, 0x90, 0xc3, 0x11, 0x4b, 0xd8, 0x0d, 0xca,
+            0x94, 0x31, 0x53, 0x07, 0x7c, 0xd8, 0x0c, 0xe9, 0x48, 0x90, 0xda, 0x84,
+            0xb9, 0x15, 0x0c, 0xf8, 0x36, 0xe7, 0xb5, 0x26, 0x7d, 0x87, 0x38, 0x52,
+            0x44, 0x88, 0xaf, 0x6e, 0xa0, 0xe0, 0x4b, 0xd8, 0xb1, 0x80, 0x5c, 0x28
+        };
+        static const unsigned char kat_nonce0[48] = {
+            0x3a, 0x2d, 0xd6, 0xb3, 0xbb, 0x93, 0x27, 0x2e, 0x77, 0xad, 0xb4, 0x8e,
+            0xa2, 0xa0, 0x55, 0x2b, 0x54, 0x85, 0x03, 0x36, 0xe4, 0xfe, 0x78, 0x78,
+            0x25, 0x62, 0xfe, 0xa4, 0x22, 0x34, 0x0a, 0x18, 0xd1, 0x06, 0xef, 0x66,
+            0xdd, 0xaf, 0xe7, 0x08, 0xa1, 0xf0, 0x65, 0xe7, 0x57, 0xd6, 0xe2, 0x38
+        };
+        static const unsigned char kat_sig0[96] = {
+            0x2f, 0x97, 0xf0, 0xcd, 0x9b, 0x7d, 0x6e, 0x02, 0xa7, 0x63, 0x33, 0xcb,
+            0xf7, 0x22, 0x6a, 0x61, 0xd4, 0x38, 0x92, 0x62, 0xe4, 0xab, 0xab, 0xd7,
+            0x0d, 0x62, 0x5d, 0x38, 0x15, 0x5f, 0xca, 0x61, 0x27, 0x83, 0x39, 0x46,
+            0xce, 0xda, 0x1f, 0x8b, 0xee, 0x4a, 0xaf, 0xc7, 0xf1, 0xde, 0x07, 0x6c,
+            0x2d, 0xa4, 0xa3, 0x30, 0xa3, 0xd4, 0xde, 0xf9, 0xff, 0xe3, 0x34, 0x9a,
+            0x7c, 0x90, 0x97, 0xbd, 0x7d, 0x2a, 0xf5, 0xa9, 0x42, 0xc1, 0xca, 0x17,
+            0x78, 0xdd, 0x6f, 0xf9, 0x3e, 0xd8, 0x6e, 0xcd, 0x33, 0x90, 0x3e, 0x73,
+            0x25, 0xd2, 0xb9, 0x88, 0x0d, 0xee, 0xcd, 0xf5, 0x87, 0xe5, 0x05, 0x66
+        };
+        static const unsigned char kat_sig1[96] = {
+            0x0b, 0xca, 0xe8, 0x15, 0x45, 0x3e, 0xea, 0xa7, 0xbd, 0x82, 0x48, 0xee,
+            0x4a, 0x6f, 0x4c, 0xdf, 0xc4, 0x21, 0xb5, 0x35, 0xec, 0x4d, 0x67, 0x7b,
+            0xda, 0x6a, 0x1a, 0xa6, 0x3b, 0x63, 0xb5, 0x5d, 0x39, 0x77, 0x95, 0x52,
+            0x7a, 0x9b, 0xd8, 0xc7, 0x7c, 0xf9, 0x0d, 0x88, 0x44, 0x66, 0xce, 0x94,
+            0x2e, 0x96, 0x48, 0xd0, 0x23, 0x38, 0xb7, 0x48, 0xbc, 0x18, 0xb7, 0x3f,
+            0xff, 0xae, 0x54, 0xbc, 0xd1, 0x0d, 0x04, 0x16, 0x26, 0x22, 0xfd, 0x00,
+            0x04, 0x44, 0xcd, 0xf8, 0x7c, 0x65, 0x7c, 0x51, 0x28, 0x8e, 0x6e, 0x98,
+            0xb7, 0xd8, 0x10, 0xdf, 0x99, 0xd1, 0xfd, 0x5b, 0xec, 0xc9, 0x5d, 0xe2
+        };
+#else
+        static const unsigned char kat_sk[64] = {
+            0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89, 0x9a, 0xab, 0xbc,
+            0xcd, 0xde, 0xef, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+            0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x10, 0x21, 0x32, 0x43, 0x54,
+            0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f, 0x20,
+            0x31, 0x42, 0x53, 0x64, 0x75, 0x86, 0x97, 0xa8, 0xb9, 0xca, 0xdb, 0xec,
+            0xfd, 0x0e, 0x1f, 0x30
+        };
+        static const unsigned char kat_msg[64] = {
+            0x85, 0x25, 0x43, 0x63, 0x81, 0xa1, 0xbf, 0xdf, 0xfd, 0x1d, 0x3b, 0x5b,
+            0x79, 0x99, 0xb7, 0xd7, 0xf5, 0x15, 0x33, 0x53, 0x71, 0x91, 0xaf, 0xcf,
+            0xed, 0x0d, 0x2b, 0x4b, 0x69, 0x89, 0xa7, 0xc7, 0xe5, 0x05, 0x23, 0x43,
+            0x61, 0x81, 0x9f, 0xbf, 0xdd, 0xfd, 0x1b, 0x3b, 0x59, 0x79, 0x97, 0xb7,
+            0xd5, 0xf5, 0x13, 0x33, 0x51, 0x71, 0x8f, 0xaf, 0xcd, 0xed, 0x0b, 0x2b,
+            0x49, 0x69, 0x87, 0xa7
+        };
+        static const unsigned char kat_extra[32] = {
+            0x03, 0x0e, 0x19, 0x24, 0x2f, 0x3a, 0x45, 0x50, 0x5b, 0x66, 0x71, 0x7c,
+            0x87, 0x92, 0x9d, 0xa8, 0xb3, 0xbe, 0xc9, 0xd4, 0xdf, 0xea, 0xf5, 0x00,
+            0x0b, 0x16, 0x21, 0x2c, 0x37, 0x42, 0x4d, 0x58
+        };
+        static const unsigned char kat_pk_comp[64] = {
+            0x1f, 0x3c, 0xab, 0x25, 0x27, 0x6a, 0xca, 0x33, 0xa9, 0xe9, 0x45, 0x4e,
+            0x70, 0x72, 0x5e, 0xc0, 0xcb, 0x5f, 0x54, 0x6c, 0x39, 0x90, 0x72, 0x97,
+            0xd9, 0xb4, 0x4c, 0x85, 0x88, 0xf2, 0x27, 0xbf, 0xd0, 0x78, 0xdb, 0x1a,
+            0x56, 0x98, 0x1c, 0xed, 0x63, 0x84, 0xd2, 0x5e, 0x42, 0xb8, 0x2b, 0xb8,
+            0xca, 0x78, 0xd4, 0x91, 0x12, 0x09, 0x81, 0xb2, 0xaa, 0x18, 0xd3, 0x78,
+            0x1b, 0xb7, 0x1e, 0x89
+        };
+        static const unsigned char kat_nonce0[64] = {
+            0x72, 0x53, 0x96, 0x4a, 0x6e, 0x7e, 0xa4, 0x8a, 0x26, 0x07, 0x66, 0xba,
+            0x15, 0xc5, 0x7a, 0x0e, 0x71, 0x6c, 0xb2, 0x05, 0xaa, 0x91, 0x58, 0x5c,
+            0xfd, 0x04, 0x91, 0x76, 0x0d, 0x18, 0x6c, 0xfa, 0x26, 0x43, 0x4e, 0xb7,
+            0x2d, 0xaf, 0x1f, 0x85, 0x2e, 0x96, 0xd3, 0x2e, 0x5e, 0xa5, 0x58, 0xce,
+            0x2d, 0x16, 0xf7, 0x68, 0x81, 0x69, 0xe0, 0xcc, 0x76, 0x8a, 0x80, 0x69,
+            0x49, 0xef, 0xac, 0x65
+        };
+        static const unsigned char kat_sig0[128] = {
+            0x1b, 0x52, 0x9c, 0xdc, 0xc0, 0x0e, 0xc5, 0x62, 0xb8, 0x0c, 0x7a, 0x8a,
+            0xad, 0x10, 0x3c, 0xc5, 0x35, 0x51, 0x93, 0xa5, 0x93, 0x5a, 0x69, 0xa5,
+            0x85, 0x2c, 0xcb, 0xf3, 0xa9, 0x2e, 0x0f, 0x1f, 0x55, 0x33, 0xff, 0x17,
+            0x52, 0x93, 0x78, 0xbc, 0x6f, 0xc8, 0xe6, 0xdd, 0xc7, 0x58, 0x08, 0x05,
+            0xaa, 0x57, 0x55, 0xaf, 0x5d, 0xcd, 0x86, 0xea, 0x94, 0xd9, 0x66, 0xc6,
+            0x97, 0x2d, 0x51, 0x47, 0x19, 0x23, 0xe1, 0xe1, 0x92, 0x6d, 0x96, 0x61,
+            0xe6, 0x89, 0x82, 0x2f, 0xcf, 0x07, 0x1d, 0xeb, 0xb6, 0x2d, 0x6c, 0xf3,
+            0xa7, 0x2d, 0x3f, 0x2d, 0xf9, 0xbb, 0x50, 0xe4, 0x21, 0x1b, 0x63, 0xf2,
+            0x40, 0x22, 0x4d, 0xd8, 0xe1, 0x51, 0xa2, 0xd1, 0x47, 0x56, 0x4c, 0x89,
+            0x1b, 0x8b, 0x86, 0x08, 0x0b, 0x4b, 0x2b, 0xea, 0x7e, 0x47, 0x05, 0x0b,
+            0x9f, 0x02, 0x77, 0xfb, 0xdb, 0xbd, 0x75, 0xbd
+        };
+        static const unsigned char kat_sig1[128] = {
+            0x0c, 0xb2, 0xa6, 0xc1, 0x64, 0x6b, 0xf1, 0xb9, 0xe0, 0x3a, 0x8a, 0xe3,
+            0x3b, 0x81, 0xfb, 0x98, 0xbc, 0xd7, 0x20, 0xa1, 0xc1, 0xe2, 0x6a, 0x97,
+            0x7e, 0x8a, 0xf9, 0x70, 0x23, 0x18, 0xc4, 0x3a, 0xa8, 0xc1, 0x85, 0x60,
+            0x9d, 0x5f, 0x92, 0xaa, 0x58, 0xae, 0x07, 0x2b, 0xe7, 0xc0, 0x4f, 0x53,
+            0x4e, 0xae, 0xdc, 0x4f, 0xcd, 0xda, 0xc2, 0xd6, 0x26, 0xfe, 0xef, 0x87,
+            0x77, 0x87, 0xbf, 0xcb, 0x16, 0x58, 0xa5, 0x94, 0x7e, 0x9d, 0x5a, 0x0b,
+            0xa0, 0xe9, 0x4c, 0x1c, 0x93, 0x85, 0x38, 0xe4, 0x2c, 0x21, 0xa7, 0xe6,
+            0x36, 0x68, 0xe6, 0x6e, 0x27, 0x76, 0xbe, 0x4b, 0x7a, 0x49, 0xb8, 0x92,
+            0xcf, 0xda, 0xd4, 0x92, 0x4e, 0x07, 0xe4, 0xae, 0x27, 0xd5, 0xb0, 0x71,
+            0x40, 0x2e, 0xe7, 0x22, 0xd8, 0xf4, 0xdf, 0x80, 0x9c, 0xf9, 0x5a, 0x36,
+            0xe7, 0x2a, 0xe8, 0xc8, 0xc8, 0xb5, 0xee, 0xdb
+        };
+#endif
+        unsigned char pk_out[BK_L], nonce_out[BK_L];
+        size_t pk_len = sizeof(pk_out);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk, kat_sk) == 1, "kat pubkey_create", 0);
+        CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, pk_out, &pk_len, &pk, BK_EC_COMPRESSED) == 1 && pk_len == BK_L, "kat pubkey ser", 0);
+        CHECK_T(memcmp(pk_out, kat_pk_comp, BK_L) == 0, "kat pubkey exact", 0);
+        CHECK_T(BK_FN(nonce_function_rfc6979)(nonce_out, kat_msg, kat_sk, NULL, NULL, 0) == 1, "kat rfc6979 nonce", 0);
+        CHECK_T(memcmp(nonce_out, kat_nonce0, BK_L) == 0, "kat rfc6979 nonce exact", 0);
+        CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig, kat_msg, kat_sk, NULL, NULL) == 1, "kat ecdsa_sign 0", 0);
+        CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, compact, &sig) == 1, "kat ser 0", 0);
+        CHECK_T(memcmp(compact, kat_sig0, 2 * BK_L) == 0, "kat ecdsa_sig0 exact", 0);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig, kat_msg, &pk) == 1, "kat verify 0", 0);
+        CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, kat_msg, kat_sk, NULL, kat_extra) == 1, "kat ecdsa_sign 1", 0);
+        CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, compact2, &sig2) == 1, "kat ser 1", 0);
+        CHECK_T(memcmp(compact2, kat_sig1, 2 * BK_L) == 0, "kat ecdsa_sig1 exact", 0);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, kat_msg, &pk) == 1, "kat verify 1", 0);
+    }
+
+    BK_FN(context_destroy)(ctx);
+}
+
 int main(void) {
-    BK_FN(init)();
+    BK_FN(selftest)();
     test_xmd();
     test_group();
     test_precomputed_ecmult();
@@ -670,11 +1571,14 @@ int main(void) {
     test_ecmult_multi();
     test_ecmult_gen();
     test_ecmult_const();
+    test_context_api();
+    test_ec_keys_api();
+    test_ecdsa_api();
     test_verify();
     if (failures) {
         printf("%s: %d verify tests FAILED\n", BK_NAME, failures);
-        return 1;
+        return EXIT_FAILURE;
     }
     printf("%s: all verify tests passed\n", BK_NAME);
-    return 0;
+    return EXIT_SUCCESS;
 }

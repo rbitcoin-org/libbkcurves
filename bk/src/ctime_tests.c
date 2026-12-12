@@ -13,17 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "bk_curve.h"
-#include "checkmem.h"
-#include "hash_impl.h"
-#include "field_impl.h"
-#include "scalar_impl.h"
-#include "group_impl.h"
-#include "scratch.h"
-#include "scratch_impl.h"
-#include "ecmult_impl.h"
-#include "ecmult_gen_impl.h"
-#include "ecmult_const_impl.h"
+#include "bk_impl.h"
 
 #if !SECP256K1_CHECKMEM_ENABLED
 #  error "This tool cannot be compiled without memory-checking interface (valgrind or msan)"
@@ -272,6 +262,198 @@ static void run_ecmult_ctime_tests(void) {
     secp256k1_ecmult_gen_context_clear(&gen_ctx);
 }
 
+static int ctime_nonce_retry(unsigned char *nonce, const unsigned char *msg, const unsigned char *key,
+                             const unsigned char *algo16, void *data, unsigned int attempt) {
+    (void)msg; (void)key; (void)algo16; (void)data;
+    if (attempt == 0) {
+        memset(nonce, 0, BK_L);
+    } else if (attempt == 1) {
+        memset(nonce, 0xff, BK_L);
+    } else {
+        memset(nonce, 0, BK_L);
+        nonce[BK_L - 1] = 42;
+    }
+    SECP256K1_CHECKMEM_UNDEFINE(nonce, BK_L);
+    return 1;
+}
+
+static void run_api_ctime_tests(void) {
+    BK_CONTEXT *ctx;
+    unsigned char key_src[BK_L], key_work[BK_L], tweak_src[BK_L], tweak_work[BK_L];
+    unsigned char msg[BK_L], seed[32], extra[32];
+    BK_PUBKEY pubkey;
+    BK_ECDSA_SIGNATURE sig;
+    int i, ret;
+
+    ctx = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT | BK_FLAGS_BIT_CONTEXT_DECLASSIFY);
+    CHECK(ctx != NULL);
+
+    for (i = 0; i < BK_L; i++) {
+        key_src[i] = (unsigned char)(i + 65);
+        tweak_src[i] = (unsigned char)(i + 17);
+        msg[i] = (unsigned char)(i + 101);
+    }
+    key_src[0] &= 0x3f;
+    tweak_src[0] &= 0x3f;
+    for (i = 0; i < 32; i++) {
+        seed[i] = (unsigned char)(i + 7);
+        extra[i] = (unsigned char)(i + 41);
+    }
+
+    /* context_randomize with secret seed */
+    SECP256K1_CHECKMEM_UNDEFINE(seed, sizeof(seed));
+    ret = BK_FN(context_randomize)(ctx, seed);
+    SECP256K1_CHECKMEM_DEFINE(seed, sizeof(seed));
+    CHECK(ret == 1);
+
+    /* ec_seckey_verify with valid, zero, and overflow (>= n) secret keys.
+     * Refresh poison before every call and never copy from an undefined buffer
+     * (so both Valgrind and MSan see clean test setup). */
+    memcpy(key_work, key_src, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ec_seckey_verify)(ctx, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+
+    memset(key_work, 0, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ec_seckey_verify)(ctx, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    memset(key_work, 0xff, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ec_seckey_verify)(ctx, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    /* ec_pubkey_create with valid, zero, and overflow secret keys */
+    memcpy(key_work, key_src, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ec_pubkey_create)(ctx, &pubkey, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&pubkey, sizeof(pubkey));
+    CHECK(ret == 1);
+
+    memset(key_work, 0, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ec_pubkey_create)(ctx, &pubkey, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&pubkey, sizeof(pubkey));
+    CHECK(ret == 0);
+
+    memset(key_work, 0xff, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ec_pubkey_create)(ctx, &pubkey, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&pubkey, sizeof(pubkey));
+    CHECK(ret == 0);
+
+    /* ec_seckey_negate (valid and invalid) */
+    memcpy(key_work, key_src, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ec_seckey_negate)(ctx, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+
+    memset(key_work, 0, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ec_seckey_negate)(ctx, key_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    /* ec_seckey_tweak_add (valid, invalid key, and overflow tweak >= n) */
+    memcpy(key_work, key_src, sizeof(key_work));
+    memcpy(tweak_work, tweak_src, sizeof(tweak_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(tweak_work, sizeof(tweak_work));
+    ret = BK_FN(ec_seckey_tweak_add)(ctx, key_work, tweak_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+
+    memset(key_work, 0, sizeof(key_work));
+    memcpy(tweak_work, tweak_src, sizeof(tweak_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(tweak_work, sizeof(tweak_work));
+    ret = BK_FN(ec_seckey_tweak_add)(ctx, key_work, tweak_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    memcpy(key_work, key_src, sizeof(key_work));
+    memset(tweak_work, 0xff, sizeof(tweak_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(tweak_work, sizeof(tweak_work));
+    ret = BK_FN(ec_seckey_tweak_add)(ctx, key_work, tweak_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    /* ec_seckey_tweak_mul (valid, invalid key, zero tweak, and overflow tweak >= n) */
+    memcpy(key_work, key_src, sizeof(key_work));
+    memcpy(tweak_work, tweak_src, sizeof(tweak_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(tweak_work, sizeof(tweak_work));
+    ret = BK_FN(ec_seckey_tweak_mul)(ctx, key_work, tweak_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+
+    memset(key_work, 0, sizeof(key_work));
+    memcpy(tweak_work, tweak_src, sizeof(tweak_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(tweak_work, sizeof(tweak_work));
+    ret = BK_FN(ec_seckey_tweak_mul)(ctx, key_work, tweak_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    memcpy(key_work, key_src, sizeof(key_work));
+    memset(tweak_work, 0, sizeof(tweak_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(tweak_work, sizeof(tweak_work));
+    ret = BK_FN(ec_seckey_tweak_mul)(ctx, key_work, tweak_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    memcpy(key_work, key_src, sizeof(key_work));
+    memset(tweak_work, 0xff, sizeof(tweak_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(tweak_work, sizeof(tweak_work));
+    ret = BK_FN(ec_seckey_tweak_mul)(ctx, key_work, tweak_work);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 0);
+
+    /* ecdsa_sign: valid key, extra entropy, nonce retry path, and invalid key */
+    memcpy(key_work, key_src, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ecdsa_sign)(ctx, &sig, msg, key_work, NULL, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&sig, sizeof(sig));
+    CHECK(ret == 1);
+
+    memcpy(key_work, key_src, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(extra, sizeof(extra));
+    ret = BK_FN(ecdsa_sign)(ctx, &sig, msg, key_work, NULL, extra);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&sig, sizeof(sig));
+    SECP256K1_CHECKMEM_DEFINE(extra, sizeof(extra));
+    CHECK(ret == 1);
+
+    memcpy(key_work, key_src, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ecdsa_sign)(ctx, &sig, msg, key_work, ctime_nonce_retry, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&sig, sizeof(sig));
+    CHECK(ret == 1);
+
+    memset(key_work, 0xff, sizeof(key_work));
+    SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+    ret = BK_FN(ecdsa_sign)(ctx, &sig, msg, key_work, NULL, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    SECP256K1_CHECKMEM_DEFINE(&sig, sizeof(sig));
+    CHECK(ret == 0);
+
+    BK_FN(context_destroy)(ctx);
+}
+
 int main(void) {
     if (!SECP256K1_CHECKMEM_RUNNING()) {
         fprintf(stderr, "This test can only usefully be run inside valgrind because it was not compiled under msan.\n");
@@ -282,6 +464,7 @@ int main(void) {
     run_modinv_ctime_tests();
     run_field_scalar_ctime_tests();
     run_ecmult_ctime_tests();
+    run_api_ctime_tests();
     printf("bk%d: ctime tests passed\n", BK_CURVE);
     return EXIT_SUCCESS;
 }

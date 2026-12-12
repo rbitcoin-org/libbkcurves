@@ -1925,6 +1925,11 @@ def gen(name, C, lay, lay32, glv):
         # Verify -b is not a cube mod p (so x^3 + b == 0 has no roots in F_p,
         # ensuring no 2-torsion / y == 0 points and g != 0 in ecmult_const_xonly).
         assert (p - 1) % 3 == 0 and pow((-C.b) % p, (p - 1) // 3, p) != 1
+        # Verify b is not a square mod p (so x == 0 is never on the curve,
+        # allowing all-zero pubkeys to serve as an unambiguous invalid sentinel).
+        assert pow(C.b, (p - 1) // 2, p) == p - 1
+        # Verify n < p < 2*n (for inversion-free ECDSA verification and recovery).
+        assert p > n and 2 * n > p
         sw = (Kn + 63) // 64
         nc = 2**Kn - n
         half_bits, mb1, mb2, mlam = glv_checks(C, glv)
@@ -1937,12 +1942,16 @@ def gen(name, C, lay, lay32, glv):
         w("#define BK_GX_LIMBS %s" % c_array(fe_limbs(lay32, C.gx), "0x%08xUL"))
         w("#define BK_GY_LIMBS %s" % c_array(fe_limbs(lay32, C.gy), "0x%08xUL"))
         w("#define BK_BETA_LIMBS %s" % c_array(fe_limbs(lay32, C.beta), "0x%08xUL"))
+        w("#define BK_FE_ORDER_LIMBS %s" % c_array(fe_limbs(lay32, n), "0x%08xUL"))
+        w("#define BK_FE_P_MINUS_ORDER_LIMBS %s" % c_array(fe_limbs(lay32, p - n), "0x%08xUL"))
         w("#define BK_MODINV32_N %s" % c_array(signed30(n, limbs30), "0x%08xL"))
         w("#define BK_MODINV32_N_INV30 0x%08xUL" % (pow(n, -1, 2**30)))
         w("#else")
         w("#define BK_GX_LIMBS %s" % c_array(fe_limbs(lay, C.gx)))
         w("#define BK_GY_LIMBS %s" % c_array(fe_limbs(lay, C.gy)))
         w("#define BK_BETA_LIMBS %s" % c_array(fe_limbs(lay, C.beta)))
+        w("#define BK_FE_ORDER_LIMBS %s" % c_array(fe_limbs(lay, n)))
+        w("#define BK_FE_P_MINUS_ORDER_LIMBS %s" % c_array(fe_limbs(lay, p - n)))
         w("#define BK_MODINV64_N %s" % c_array(signed62(n, limbs)))
         w("#define BK_MODINV64_N_INV62 0x%016xULL" % (pow(n, -1, 2**62)))
         w("#endif")

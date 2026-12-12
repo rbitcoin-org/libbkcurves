@@ -34,11 +34,11 @@ void ENTRY(struct verify_bench_result *out, int iters, int rounds) {
     int i, j, k, sink = 0;
     unsigned char bad[2 * L];
 
-    FN(init)();
+    FN(selftest)();
     out->ok = 1;
     for (i = 0; i < TD_BENCH_COUNT; i++) {
         const unsigned char *m = td_bench_msgs + td_bench[i].msgoff;
-        if (!FN(pubkey_parse)(&keys[i], td_bench[i].pk) || !FN(schnorr_verify)(td_bench[i].sig, m, 32, &keys[i])) {
+        if (!FN(ec_pubkey_parse)(FN(context_static), &keys[i], td_bench[i].pk, L) || !FN(schnorr_verify)(td_bench[i].sig, m, 32, &keys[i])) {
             out->ok = 0;
         }
         memcpy(bad, td_bench[i].sig, 2 * L);
@@ -53,7 +53,7 @@ void ENTRY(struct verify_bench_result *out, int iters, int rounds) {
         PK tmp;
         t0 = bench_now_ns();
         for (j = 0; j < iters; j++) {
-            for (i = 0; i < TD_BENCH_COUNT; i++) sink += FN(pubkey_parse)(&tmp, td_bench[i].pk);
+            for (i = 0; i < TD_BENCH_COUNT; i++) sink += FN(ec_pubkey_parse)(FN(context_static), &tmp, td_bench[i].pk, L);
         }
         t1 = bench_now_ns();
         for (j = 0; j < iters; j++) {
@@ -64,7 +64,7 @@ void ENTRY(struct verify_bench_result *out, int iters, int rounds) {
         t2 = bench_now_ns();
         for (j = 0; j < iters; j++) {
             for (i = 0; i < TD_BENCH_COUNT; i++) {
-                sink += FN(pubkey_parse)(&tmp, td_bench[i].pk);
+                sink += FN(ec_pubkey_parse)(FN(context_static), &tmp, td_bench[i].pk, L);
                 sink += FN(schnorr_verify)(td_bench[i].sig, td_bench_msgs + td_bench[i].msgoff, 32, &tmp);
             }
         }
