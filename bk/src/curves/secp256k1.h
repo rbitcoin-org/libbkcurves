@@ -6,6 +6,19 @@
 #define BK_FE_C 0x1000003d1ULL
 #define BK_FE_BYTES 32
 
+#if defined(SECP256K1_WIDEMUL_INT64)
+#define BK_FE_N 10
+#define BK_FE_R 26
+#define BK_FE_TOP 22
+#define BK_FE_FOLD 0x1000003d10ULL /* 2^(R*N) mod p */
+#define BK_FE_WORDS 8
+#define BK_FE_NEG_BORROW 0
+#define BK_FE_P_LIMBS {0x03fffc2fUL, 0x03ffffbfUL, 0x03ffffffUL, 0x03ffffffUL, 0x03ffffffUL, 0x03ffffffUL, 0x03ffffffUL, 0x03ffffffUL, 0x03ffffffUL, 0x003fffffUL}
+#define BK_MODINV32_LIMBS 9
+#define BK_MODINV32_P {0x3ffffc2fL, 0x3ffffffbL, 0x3fffffffL, 0x3fffffffL, 0x3fffffffL, 0x3fffffffL, 0x3fffffffL, 0x3fffffffL, 0x0000ffffL}
+#define BK_MODINV32_P_INV30 0x2ddacacfUL
+#define BK_MODINV32_MAX_ITERS 28
+#else
 #define BK_FE_N 5
 #define BK_FE_R 52
 #define BK_FE_TOP 48
@@ -16,6 +29,7 @@
 #define BK_MODINV64_P {0x3ffffffefffffc2fULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x00000000000000ffULL}
 #define BK_MODINV64_P_INV62 0x27c7f6e22ddacacfULL
 #define BK_MODINV64_MAX_ITERS 14
+#endif
 
 #define BK_FE_POW_SQRT_ONES 223
 #define BK_FE_POW_SQRT_LOWBITS 31

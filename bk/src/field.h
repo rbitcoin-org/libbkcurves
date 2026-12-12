@@ -40,6 +40,8 @@
 
 #if defined(SECP256K1_WIDEMUL_INT128)
 #include "field_nxr.h"
+#elif defined(SECP256K1_WIDEMUL_INT64)
+#include "field_nxr32.h"
 #else
 #error "Please select wide multiplication implementation"
 #endif

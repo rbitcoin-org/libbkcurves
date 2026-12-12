@@ -28,6 +28,13 @@ LAYOUTS = {
     "secp256k1": dict(N=5, R=52),
 }
 
+# 32-bit fallback field layouts (SECP256K1_WIDEMUL_INT64): 26-bit limbs so
+# 2 * MAX_MAG * (2^26 - 1) < 2^32 and products use only 32x32->64 multiplies.
+LAYOUTS32 = {
+    "bk383": dict(N=15, R=26),
+    "bk511": dict(N=20, R=26),
+    "secp256k1": dict(N=10, R=26),
+}
 
 # The GLV basis from curves-spec.md (libsecp256k1 convention).
 GLV = {
@@ -1110,11 +1117,501 @@ def emit_sqr_n_inter(lay, K, c, fold):
     return "\n".join(o)
 
 
+def check_field_layout_32(name, p, lay):
+    """Asserts the limb bounds the 32-bit generic field code relies on."""
+    N, R = lay["N"], lay["R"]
+    K = p.bit_length()
+    c = 2**K - p
+    TOP = K - R * (N - 1)
+    assert 0 < TOP <= R, (name, TOP)
+    fold = (2 ** (R * N)) % p
+    assert fold == c << (R * N - K)
+    # Every limb of a magnitude-MAX_MAG element fits in 32 bits.
+    assert 2 * MAX_MAG * (2**R - 1) < 2**32
+    P = fe_limbs(lay, p)
+    M, TOPM = 2**R - 1, 2**TOP - 1
+    direct_ok = all(
+        P[i] * 2 * (m + 1) >= 2 * m * (TOPM if i == N - 1 else M)
+        for m in range(MAX_MAG) for i in range(N)
+    )
+    if direct_ok:
+        neg_borrow = 0
+    else:
+        # Borrow (k - 1) from limb 1 to limb 0 in negate/sub/sub2 (needed when
+        # p[0] is small relative to 2^R, as for bk511 at R=26).
+        for m in range(MAX_MAG):
+            k = 2 * (m + 1)
+            b0 = P[0] * k + (k - 1) * (1 << R)
+            b1 = P[1] * k - (k - 1)
+            assert 2 * m * M <= b0 <= k * M < 2**32, (name, m, b0)
+            assert 2 * m * M <= b1 <= k * M < 2**32, (name, m, b1)
+            for i in range(2, N):
+                lim_i = TOPM if i == N - 1 else M
+                assert P[i] * k >= 2 * m * lim_i
+        neg_borrow = 1
+    return K, c, TOP, fold, neg_borrow
 
-def emit_field_mul_header(name, lay, p):
+
+class Acc32:
+    """Upper-bound tracker for a uint64_t accumulator plus optional carry
+    uint64_t <name>_hi (weighted 2^R), used by emit_mulsqr_32."""
+
+    def __init__(self, name, R, w):
+        self.name = name
+        self.hi_name = name + "_hi"
+        self.R = R
+        self.M = (1 << R) - 1
+        self.w = w
+        self.v = 0
+        self.hi = 0
+        self.hi_used = False
+
+    def reset(self):
+        self.w("    %s = 0;" % self.name)
+        if self.hi > 0:
+            self.w("    %s = 0;" % self.hi_name)
+        self.v = 0
+        self.hi = 0
+
+    def maybe_flush(self, add_b):
+        if self.v + add_b >= 2**64:
+            assert add_b < 2**64 - self.M, "single term too large"
+            self.hi_used = True
+            if self.hi == 0:
+                self.w("    %s = %s >> %d; %s &= 0x%xULL;" % (self.hi_name, self.name, self.R, self.name, self.M))
+            else:
+                self.w("    %s += %s >> %d; %s &= 0x%xULL;" % (self.hi_name, self.name, self.R, self.name, self.M))
+            self.hi += self.v >> self.R
+            assert self.hi < 2**64
+            self.v = min(self.v, self.M)
+
+    def add_expr(self, expr, b):
+        self.maybe_flush(b)
+        self.w("    %s += %s;" % (self.name, expr))
+        self.v += b
+        assert self.v < 2**64
+
+    def extract_rshift(self):
+        if self.hi > 0:
+            self.w("    %s = (%s >> %d) + %s;" % (self.name, self.name, self.R, self.hi_name))
+            self.v = (self.v >> self.R) + self.hi
+            self.hi = 0
+            assert self.v < 2**64
+        else:
+            self.w("    %s >>= %d;" % (self.name, self.R))
+            self.v >>= self.R
+
+
+def emit_mulsqr_32(lay, K, c_const, fold, sqr):
+    """Straight-line C for 32-bit fe_mul / fe_sqr using only 32x32->64
+    multiplies, with an upper-bound model verifying no uint64_t overflow for
+    inputs of magnitude MUL_MAG."""
+    N, R = lay["N"], lay["R"]
+    TOP = K - R * (N - 1)
+    SHIFT = R * N - K
+    M = 2**R - 1
+    TOPM = 2**TOP - 1
+    assert 0 < SHIFT and R + SHIFT <= 64
+    assert fold == c_const << SHIFT
+    lim = [2 * MUL_MAG * M] * (N - 1) + [2 * MUL_MAG * TOPM]
+    assert all(2 * x < 2**32 for x in lim)
+
+    body = []
+    w = body.append
+
+    def col(acc, k):
+        lo = max(0, k - N + 1)
+        hi = min(k, N - 1)
+        if not sqr:
+            for i in range(lo, hi + 1):
+                acc.add_expr("(uint64_t)a%d * b->n[%d]" % (i, k - i), lim[i] * lim[k - i])
+        else:
+            for i in range(lo, hi + 1):
+                j = k - i
+                if i < j:
+                    acc.add_expr("(uint64_t)(a%d * 2) * a%d" % (i, j), 2 * lim[i] * lim[j])
+                elif i == j:
+                    acc.add_expr("(uint64_t)a%d * a%d" % (i, i), lim[i] * lim[i])
+
+    def fold_expr(var_expr):
+        if fold >= 2**32 and c_const < 2**32:
+            return "(((uint64_t)((uint32_t)%s & 0x%xUL) * 0x%xUL) << %d)" % (var_expr, M, c_const, SHIFT)
+        return "(%s & 0x%xULL) * 0x%xULL" % (var_expr, M, fold)
+
+    def fold_rem_expr(var_expr):
+        if fold >= 2**32 and c_const < 2**32:
+            return "(((uint64_t)(uint32_t)%s * 0x%xUL) << %d)" % (var_expr, c_const, SHIFT)
+        return "%s * 0x%xULL" % (var_expr, fold)
+
+    d = Acc32("d", R, w)
+    cc = Acc32("c", R, w)
+    d.reset()
+    col(d, N - 2)
+    cc.reset()
+    col(cc, 2 * N - 2)
+    d.add_expr(fold_expr("c"), min(cc.v, M) * fold)
+    cc.extract_rshift()
+    w("    tn2 = (uint32_t)d & 0x%xUL;" % M)
+    d.extract_rshift()
+    col(d, N - 1)
+    assert cc.v * fold < 2**64
+    if fold >= 2**32 and c_const < 2**32:
+        assert cc.v < 2**32
+    d.add_expr(fold_rem_expr("c"), cc.v * fold)
+    w("    tn1 = (uint32_t)d & 0x%xUL;" % M)
+    d.extract_rshift()
+    w("    tx = tn1 >> %d;" % TOP)
+    w("    tn1 &= 0x%xUL;" % TOPM)
+    cc.reset()
+    for j in range(N - 2):
+        col(cc, j)
+        col(d, N + j)
+        if j == 0:
+            w("    u = ((d & 0x%xULL) << %d) | tx;" % (M, SHIFT))
+            d.extract_rshift()
+            u_max = (M << SHIFT) | (2**SHIFT - 1)
+            assert u_max * c_const < 2**64
+            cc.add_expr("u * 0x%xULL" % c_const, u_max * c_const)
+        else:
+            cc.add_expr(fold_expr("d"), min(d.v, M) * fold)
+            d.extract_rshift()
+        w("    r->n[%d] = (uint32_t)c & 0x%xUL;" % (j, M))
+        cc.extract_rshift()
+    cc.add_expr(fold_expr("d"), min(d.v, M) * fold)
+    d.extract_rshift()
+    cc.add_expr("tn2", M)
+    w("    r->n[%d] = (uint32_t)c & 0x%xUL;" % (N - 2, M))
+    cc.extract_rshift()
+    if d.v > 0:
+        assert d.v * fold < 2**64
+        if fold >= 2**32 and c_const < 2**32:
+            assert d.v < 2**32
+        cc.add_expr(fold_rem_expr("d"), d.v * fold)
+    cc.add_expr("tn1", TOPM)
+    if cc.v <= 2 * TOPM:
+        w("    r->n[%d] = (uint32_t)c;" % (N - 1))
+    else:
+        tx_max = cc.v >> TOP
+        assert tx_max < 2**32
+        f0_max = M + tx_max * c_const
+        assert f0_max < 2**64
+        f1_max = M + (f0_max >> R)
+        assert f1_max < 2**64
+        assert M + (f1_max >> R) <= 2 * M, "top-fold carry exceeds magnitude 1"
+        w("    tx = (uint32_t)(c >> %d);" % TOP)
+        w("    r->n[%d] = (uint32_t)c & 0x%xUL;" % (N - 1, TOPM))
+        w("    c = (uint64_t)r->n[0] + (uint64_t)tx * 0x%xULL;" % c_const)
+        w("    r->n[0] = (uint32_t)c & 0x%xUL;" % M)
+        w("    c = (c >> %d) + r->n[1];" % R)
+        w("    r->n[1] = (uint32_t)c & 0x%xUL;" % M)
+        w("    r->n[2] += (uint32_t)(c >> %d);" % R)
+
+    decls = []
+    for i in range(N):
+        decls.append("    uint32_t a%d = a->n[%d];" % (i, i))
+    decls.append("    uint32_t tn2, tn1, tx;")
+    u64s = ["c", "d", "u"]
+    if cc.hi_used:
+        u64s.append("c_hi")
+    if d.hi_used:
+        u64s.append("d_hi")
+    decls.append("    uint64_t " + ", ".join(u64s) + ";")
+    return "\n".join(decls + body)
+
+
+def _mul_col_32(a_arr, b_arr, n, k, is_sqr=False):
+    terms = []
+    for i in range(n):
+        j = k - i
+        if 0 <= j < n:
+            if is_sqr:
+                if i < j:
+                    terms.append("(uint64_t)(%s[%d] * 2) * %s[%d]" % (a_arr, i, a_arr, j))
+                elif i == j:
+                    terms.append("(uint64_t)%s[%d] * %s[%d]" % (a_arr, i, a_arr, i))
+            else:
+                terms.append("(uint64_t)%s[%d] * %s[%d]" % (a_arr, i, b_arr, j))
+    return " + ".join(terms)
+
+
+def _mul5_arr_32(pa, pb_arr, pb_off, k):
+    return " + ".join(
+        "(uint64_t)%s%d * %s[%d]" % (pa, i, pb_arr, pb_off + k - i)
+        for i in range(5) if 0 <= k - i < 5
+    )
+
+
+def emit_mul_low_32_20(lay, K, c_const, fold):
+    """Streaming 2x2 Karatsuba low-magnitude multiplication for 20x26 bk511:
+    225 product muls + 20 32x32->64 fold muls (vs 421 schoolbook), using
+    two parallel carry accumulators (c, d), no mid[19] array, and write-once
+    lo[19] / hi[19] blocks with 5-limb inner register scopes.
+    Asserts both low-mag regimes:
+      (1) a <= M+256, a_top <= 2*TOPM; b <= 15*M+256, b_top <= 15*TOPM+256
+      (2) a <= 5*M/2+256, a_top <= 5*TOPM/2+256; b <= 5*M+512, b_top <= 5*TOPM+512"""
+    N, R = lay["N"], lay["R"]
+    assert N == 20 and R == 26
+    TOP = K - R * (N - 1)
+    SHIFT = R * N - K
+    M = 2**R - 1
+    TOPM = 2**TOP - 1
+    assert c_const < 2**32 and fold == (c_const << SHIFT)
+    for la, lb, lat, lbt in (
+        (M + 256, 15 * M + 256, 2 * TOPM, 15 * TOPM + 256),
+        ((5 * M) // 2 + 256, 5 * M + 512, (5 * TOPM) // 2 + 256, 5 * TOPM + 512),
+    ):
+        assert 4 * la < 2**32 and 4 * lb < 2**32
+        assert 5 * (4 * la) * (4 * lb) < 2**64
+        p_max = 20 * la * lb
+        d_max = p_max + (p_max >> R) + 1
+        assert d_max < 2**64
+        c_max = p_max + (M * fold) + (p_max >> R) + (M * fold >> R) + 1
+        assert c_max < 2**64
+        d_end = (lat * lbt + (d_max >> R)) >> R
+        assert d_end < 2**32 and d_end * fold < 2**64
+        c19 = p_max + d_end * fold + (c_max >> R)
+        assert c19 < 2**64
+        u1 = (c19 >> TOP) >> R
+        assert u1 < 2**32
+        f0 = M + M * c_const
+        f1 = (f0 >> R) + M + u1 * c_const
+        assert f0 < 2**64 and f1 < 2**64
+        assert M + ((M + (f1 >> R)) >> R) <= M + 2
+
+    o = []
+    w = o.append
+
+    def emit_mul10_clean(dst, a_arr, b_arr, off):
+        w("    {")
+        w("        uint64_t l5, l6, l7, l8, h0, h1, h2, h3;")
+        w("        {")
+        w("            uint32_t " + ", ".join("x%d = %s[%d]" % (i, a_arr, off + i) for i in range(5)) + ";")
+        for k in range(5):
+            w("            %s[%d] = %s;" % (dst, k, _mul5_arr_32("x", b_arr, off, k)))
+        for k in range(5, 9):
+            w("            l%d = %s;" % (k, _mul5_arr_32("x", b_arr, off, k)))
+        w("        }")
+        w("        {")
+        w("            uint32_t " + ", ".join("x%d = %s[%d]" % (i, a_arr, off + 5 + i) for i in range(5)) + ";")
+        for k in range(4):
+            w("            h%d = %s;" % (k, _mul5_arr_32("x", b_arr, off + 5, k)))
+        for k in range(4, 9):
+            w("            %s[%d] = %s;" % (dst, 10 + k, _mul5_arr_32("x", b_arr, off + 5, k)))
+        w("        }")
+        w("        {")
+        w("            uint32_t " + ", ".join("s%d = %s[%d] + %s[%d]" % (i, a_arr, off + i, a_arr, off + 5 + i) for i in range(5)) + ";")
+        w("            uint32_t t[5];")
+        for i in range(5):
+            w("            t[%d] = %s[%d] + %s[%d];" % (i, b_arr, off + i, b_arr, off + 5 + i))
+        for k in range(4):
+            w("            %s[%d] = l%d + ((%s) - %s[%d] - h%d);" % (dst, 5 + k, 5 + k, _mul5_arr_32("s", "t", 0, k), dst, k, k))
+        w("            %s[9] = (%s) - %s[4] - %s[14];" % (dst, _mul5_arr_32("s", "t", 0, 4), dst, dst))
+        for k in range(4):
+            w("            %s[%d] = h%d + ((%s) - l%d - %s[%d]);" % (dst, 10 + k, k, _mul5_arr_32("s", "t", 0, 5 + k), 5 + k, dst, 15 + k))
+        w("        }")
+        w("    }")
+
+    w("    uint64_t lo[19], hi[19], ml[9], mh[9], c = 0, d = 0;")
+    w("    uint32_t t0, t1, t2, u0, u1;")
+    emit_mul10_clean("lo", "a->n", "b->n", 0)
+    emit_mul10_clean("hi", "a->n", "b->n", 10)
+    w("    {")
+    w("        uint32_t sa[10], sb[10];")
+    for i in range(10):
+        w("        sa[%d] = a->n[%d] + a->n[%d]; sb[%d] = b->n[%d] + b->n[%d];" % (i, i, 10 + i, i, i, 10 + i))
+    w("        {")
+    w("            uint32_t x0 = sa[0], x1 = sa[1], x2 = sa[2], x3 = sa[3], x4 = sa[4];")
+    for k in range(9):
+        w("            ml[%d] = %s;" % (k, _mul5_arr_32("x", "sb", 0, k)))
+    w("        }")
+    w("        {")
+    w("            uint32_t x0 = sa[5], x1 = sa[6], x2 = sa[7], x3 = sa[8], x4 = sa[9];")
+    for k in range(9):
+        w("            mh[%d] = %s;" % (k, _mul5_arr_32("x", "sb", 5, k)))
+    w("        }")
+    w("        {")
+    w("            uint32_t wa0 = sa[0] + sa[5], wa1 = sa[1] + sa[6], wa2 = sa[2] + sa[7], wa3 = sa[3] + sa[8], wa4 = sa[4] + sa[9];")
+    w("            uint32_t wb[5];")
+    for i in range(5):
+        w("            wb[%d] = sb[%d] + sb[%d];" % (i, i, i + 5))
+
+    def mmid_expr(k):
+        if k < 5:
+            return "ml[%d]" % k
+        if k < 9:
+            return "(ml[%d] + ((%s) - ml[%d] - mh[%d]))" % (k, _mul5_arr_32("wa", "wb", 0, k - 5), k - 5, k - 5)
+        if k == 9:
+            return "((%s) - ml[4] - mh[4])" % _mul5_arr_32("wa", "wb", 0, 4)
+        if k < 14:
+            return "(mh[%d] + ((%s) - ml[%d] - mh[%d]))" % (k - 10, _mul5_arr_32("wa", "wb", 0, k - 5), k - 5, k - 5)
+        return "mh[%d]" % (k - 10)
+
+    for j in range(19):
+        ph = ("hi[%d] + (%s - lo[%d] - hi[%d])" % (j, mmid_expr(10 + j), 10 + j, 10 + j)) if j < 9 else ("hi[%d]" % j)
+        pl = ("lo[%d]" % j) if j < 10 else ("lo[%d] + (%s - lo[%d] - hi[%d])" % (j, mmid_expr(j - 10), j - 10, j - 10))
+        w("            d += %s;" % ph)
+        w("            c += %s + (((uint64_t)((uint32_t)d & 0x%xUL) * 0x%xUL) << %d);" % (pl, M, c_const, SHIFT))
+        w("            d >>= %d;" % R)
+        if j < 3:
+            w("            t%d = (uint32_t)c & 0x%xUL; c >>= %d;" % (j, M, R))
+        else:
+            w("            r->n[%d] = (uint32_t)c & 0x%xUL; c >>= %d;" % (j, M, R))
+    w("            c += (%s - lo[9] - hi[9]) + (((uint64_t)(uint32_t)d * 0x%xUL) << %d);" % (mmid_expr(9), c_const, SHIFT))
+    w("        }")
+    w("    }")
+    w("    r->n[19] = (uint32_t)c & 0x%xUL; c >>= %d;" % (TOPM, TOP))
+    w("    u0 = (uint32_t)c & 0x%xUL; u1 = (uint32_t)(c >> %d);" % (M, R))
+    w("    c = (uint64_t)t0 + (uint64_t)u0 * 0x%xUL; r->n[0] = (uint32_t)c & 0x%xUL;" % (c_const, M))
+    w("    c = (c >> %d) + t1 + (uint64_t)u1 * 0x%xUL; r->n[1] = (uint32_t)c & 0x%xUL;" % (R, c_const, M))
+    w("    c = (c >> %d) + t2; r->n[2] = (uint32_t)c & 0x%xUL; r->n[3] += (uint32_t)(c >> %d);" % (R, M, R))
+    return "\n".join(o)
+
+
+def _sqr10_5reg_32(p, arr, off, k):
+    terms = []
+    for i in range(10):
+        j = k - i
+        if 0 <= j < 10:
+            ai = "%s%d" % (p, i) if i < 5 else "%s[%d]" % (arr, off + i)
+            aj = "%s%d" % (p, j) if j < 5 else "%s[%d]" % (arr, off + j)
+            if i < j:
+                terms.append("(uint64_t)(%s * 2) * %s" % (ai, aj))
+            elif i == j:
+                terms.append("(uint64_t)%s * %s" % (ai, ai))
+    return " + ".join(terms)
+
+
+def emit_sqr_low_32_20(lay, K, c_const, fold):
+    """Streaming 2-way Karatsuba low-magnitude squaring for 20x26 bk511
+    (165 product muls + 20 32x32->64 fold muls, vs 231 schoolbook). Keeps only
+    5 limbs in register locals per half (avoiding x0..x9 / 2*x0..2*x8 register
+    spills) and streams mid directly into the (c, d) reducer (no mid[19] or
+    p[39] array). Asserts a <= 3*M+256, a_top <= 4*TOPM."""
+    N, R = lay["N"], lay["R"]
+    assert N == 20 and R == 26
+    TOP = K - R * (N - 1)
+    SHIFT = R * N - K
+    M = 2**R - 1
+    TOPM = 2**TOP - 1
+    assert c_const < 2**32 and fold == (c_const << SHIFT)
+    la, lat = 3 * M + 256, 4 * TOPM
+    assert 4 * la < 2**32  # 2 * (a_lo + a_hi) fits in uint32_t
+    assert 10 * (2 * la) * (2 * la) < 2**64
+    p_max = 20 * la * la
+    assert p_max + M * fold + (p_max >> R) + (M * fold >> R) + 1 < 2**64
+    d_end = (lat * lat + (p_max >> R)) >> R
+    assert d_end < 2**32 and d_end * fold < 2**64
+
+    o = []
+    w = o.append
+    w("    uint64_t lo[19], hi[19], c = 0, d = 0;")
+    w("    uint32_t s[10], t0, t1, t2, u0, u1;")
+    w("    {")
+    w("        uint32_t " + ", ".join("x%d = a->n[%d]" % (i, i) for i in range(5)) + ";")
+    for k in range(19):
+        w("        lo[%d] = %s;" % (k, _sqr10_5reg_32("x", "a->n", 0, k)))
+    w("    }")
+    w("    {")
+    w("        uint32_t " + ", ".join("x%d = a->n[%d]" % (i, 10 + i) for i in range(5)) + ";")
+    for k in range(19):
+        w("        hi[%d] = %s;" % (k, _sqr10_5reg_32("x", "a->n", 10, k)))
+    w("    }")
+    for i in range(5, 10):
+        w("    s[%d] = a->n[%d] + a->n[%d];" % (i, i, 10 + i))
+    w("    {")
+    w("        uint32_t " + ", ".join("s%d = a->n[%d] + a->n[%d]" % (i, i, 10 + i) for i in range(5)) + ";")
+    for j in range(19):
+        if j < 9:
+            w("        d += hi[%d] + ((%s) - lo[%d] - hi[%d]);" % (j, _sqr10_5reg_32("s", "s", 0, 10 + j), 10 + j, 10 + j))
+        else:
+            w("        d += hi[%d];" % j)
+        if j < 10:
+            w("        c += lo[%d] + (((uint64_t)((uint32_t)d & 0x%xUL) * 0x%xUL) << %d);" % (j, M, c_const, SHIFT))
+        else:
+            w("        c += lo[%d] + ((%s) - lo[%d] - hi[%d]) + (((uint64_t)((uint32_t)d & 0x%xUL) * 0x%xUL) << %d);" % (
+                j, _sqr10_5reg_32("s", "s", 0, j - 10), j - 10, j - 10, M, c_const, SHIFT))
+        w("        d >>= %d;" % R)
+        if j < 3:
+            w("        t%d = (uint32_t)c & 0x%xUL; c >>= %d;" % (j, M, R))
+        else:
+            w("        r->n[%d] = (uint32_t)c & 0x%xUL; c >>= %d;" % (j, M, R))
+    w("        c += ((%s) - lo[9] - hi[9]) + (((uint64_t)(uint32_t)d * 0x%xUL) << %d);" % (_sqr10_5reg_32("s", "s", 0, 9), c_const, SHIFT))
+    w("    }")
+    w("    r->n[19] = (uint32_t)c & 0x%xUL; c >>= %d;" % (TOPM, TOP))
+    w("    u0 = (uint32_t)c & 0x%xUL; u1 = (uint32_t)(c >> %d);" % (M, R))
+    w("    c = (uint64_t)t0 + (uint64_t)u0 * 0x%xUL; r->n[0] = (uint32_t)c & 0x%xUL;" % (c_const, M))
+    w("    c = (c >> %d) + t1 + (uint64_t)u1 * 0x%xUL; r->n[1] = (uint32_t)c & 0x%xUL;" % (R, c_const, M))
+    w("    c = (c >> %d) + t2; r->n[2] = (uint32_t)c & 0x%xUL; r->n[3] += (uint32_t)(c >> %d);" % (R, M, R))
+    return "\n".join(o)
+
+
+def emit_mul_low_32_15(lay, K, c_const, fold):
+    """3-way Karatsuba low-magnitude multiplication for 15x26 bk383 (15 = 5+5+5,
+    150 product muls + 15 32x32->64 fold muls, vs 241 schoolbook)."""
+    N, R = lay["N"], lay["R"]
+    assert N == 15 and R == 26
+    TOP = K - R * (N - 1)
+    M = 2**R - 1
+    TOPM = 2**TOP - 1
+    assert fold < 2**32 and c_const < 2**32
+    for la, lb, lat, lbt in (
+        (M + 256, 15 * M + 256, 2 * TOPM, 15 * TOPM + 256),
+        ((5 * M) // 2 + 256, 5 * M + 512, (5 * TOPM) // 2 + 256, 5 * TOPM + 512),
+    ):
+        assert 2 * la < 2**32 and 2 * lb < 2**32
+        assert 5 * (2 * la) * (2 * lb) < 2**64
+        p_max = 15 * la * lb
+        assert p_max + M * fold + (p_max >> R) + (M * fold >> R) + 1 < 2**64
+        d_end = (lat * lbt + (p_max >> R)) >> R
+        assert d_end < 2**32 and d_end * fold < 2**64
+
+    o = []
+    w = o.append
+    w("    const uint32_t *a0 = a->n, *a1 = a->n + 5, *a2 = a->n + 10;")
+    w("    const uint32_t *b0 = b->n, *b1 = b->n + 5, *b2 = b->n + 10;")
+    w("    uint32_t a01[5], a02[5], a12[5], b01[5], b02[5], b12[5], t0, t1, t2, u0, u1;")
+    w("    uint64_t p[29], c = 0, d = 0, u0_, u1_, u2_;")
+    for i in range(5):
+        w("    a01[%d] = a0[%d] + a1[%d]; a02[%d] = a0[%d] + a2[%d]; a12[%d] = a1[%d] + a2[%d];" % (i, i, i, i, i, i, i, i, i))
+    for i in range(5):
+        w("    b01[%d] = b0[%d] + b1[%d]; b02[%d] = b0[%d] + b2[%d]; b12[%d] = b1[%d] + b2[%d];" % (i, i, i, i, i, i, i, i, i))
+    for k in range(5):
+        w("    u0_ = %s; p[%d] = u0_;" % (_mul_col_32("a0", "b0", 5, k, False), k))
+        w("    u1_ = %s;" % _mul_col_32("a1", "b1", 5, k, False))
+        w("    p[%d] = %s - u0_ - u1_;" % (5 + k, _mul_col_32("a01", "b01", 5, k, False)))
+        w("    u2_ = %s; p[%d] = u2_;" % (_mul_col_32("a2", "b2", 5, k, False), 20 + k))
+        w("    p[%d] = u1_ + (%s - u0_ - u2_);" % (10 + k, _mul_col_32("a02", "b02", 5, k, False)))
+        w("    p[%d] = %s - u1_ - u2_;" % (15 + k, _mul_col_32("a12", "b12", 5, k, False)))
+    for k in range(5, 9):
+        j = k - 5
+        w("    u0_ = %s; p[%d] += u0_;" % (_mul_col_32("a0", "b0", 5, k, False), 5 + j))
+        w("    u1_ = %s;" % _mul_col_32("a1", "b1", 5, k, False))
+        w("    p[%d] += %s - u0_ - u1_;" % (10 + j, _mul_col_32("a01", "b01", 5, k, False)))
+        w("    u2_ = %s; p[%d] = u2_;" % (_mul_col_32("a2", "b2", 5, k, False), 25 + j))
+        w("    p[%d] += u1_ + (%s - u0_ - u2_);" % (15 + j, _mul_col_32("a02", "b02", 5, k, False)))
+        w("    p[%d] += %s - u1_ - u2_;" % (20 + j, _mul_col_32("a12", "b12", 5, k, False)))
+    for j in range(14):
+        w("    d += p[%d];" % (15 + j))
+        w("    c += p[%d] + (uint64_t)((uint32_t)d & 0x%xUL) * 0x%xUL;" % (j, M, fold))
+        w("    d >>= %d;" % R)
+        if j < 3:
+            w("    t%d = (uint32_t)c & 0x%xUL; c >>= %d;" % (j, M, R))
+        else:
+            w("    r->n[%d] = (uint32_t)c & 0x%xUL; c >>= %d;" % (j, M, R))
+    w("    c += p[14] + (uint64_t)(uint32_t)d * 0x%xUL;" % fold)
+    w("    r->n[14] = (uint32_t)c & 0x%xUL; c >>= %d;" % (TOPM, TOP))
+    w("    u0 = (uint32_t)c & 0x%xUL; u1 = (uint32_t)(c >> %d);" % (M, R))
+    w("    c = (uint64_t)t0 + (uint64_t)u0 * 0x%xUL; r->n[0] = (uint32_t)c & 0x%xUL;" % (c_const, M))
+    w("    c = (c >> %d) + t1 + (uint64_t)u1 * 0x%xUL; r->n[1] = (uint32_t)c & 0x%xUL;" % (R, c_const, M))
+    w("    c = (c >> %d) + t2; r->n[2] = (uint32_t)c & 0x%xUL; r->n[3] += (uint32_t)(c >> %d);" % (R, M, R))
+    return "\n".join(o)
+
+
+def emit_field_mul_header(name, lay, lay32, p):
     K = p.bit_length()
     c = 2**K - p
     fold = (2 ** (lay["R"] * lay["N"])) % p
+    fold32 = (2 ** (lay32["R"] * lay32["N"])) % p
     sqr_n_loop = "    int i;\n    for (i = 0; i < n; i++) {\n        bk_fe_sqr_body(r, r);\n    }"
     if lay["N"] == 9:
         mul_body = "\n".join([
@@ -1177,11 +1674,66 @@ def emit_field_mul_header(name, lay, p):
         ])
     else:
         sqr_n_body = sqr_n_loop
+    if lay32["N"] == 20:
+        low32_block = [
+            "#define BK_FE_HAS_MUL_LOW 1",
+            "static void bk_fe_mul_low_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
+            emit_mul_low_32_20(lay32, K, c, fold32),
+            "}",
+            "",
+            "#define BK_FE_HAS_SQR_LOW 1",
+            "SECP256K1_FORCE_INLINE static void bk_fe_sqr_low_body(secp256k1_fe *r, const secp256k1_fe *a) {",
+            emit_sqr_low_32_20(lay32, K, c, fold32),
+            "}",
+            "",
+            "static void bk_fe_sqr_low_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
+            "    bk_fe_sqr_low_body(r, a);",
+            "}",
+            "",
+        ]
+        sqr_n32_call = "        bk_fe_sqr_low_body(&t, &t);"
+    elif lay32["N"] == 15:
+        low32_block = [
+            "#define BK_FE_HAS_MUL_LOW 1",
+            "static void bk_fe_mul_low_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
+            emit_mul_low_32_15(lay32, K, c, fold32),
+            "}",
+            "",
+            "SECP256K1_FORCE_INLINE static void bk_fe_sqr_32_body(secp256k1_fe *r, const secp256k1_fe *a) {",
+            emit_mulsqr_32(lay32, K, c, fold32, True),
+            "}",
+            "",
+        ]
+        sqr_n32_call = "        bk_fe_sqr_32_body(&t, &t);"
+    else:
+        low32_block = []
+        sqr_n32_call = "        bk_fe_sqr_inner(&t, &t);"
     o = ["/* Generated by bk/tools/gen_curve.py. Do not edit. */",
-         "/* Straight-line fe_mul / fe_sqr for %s (%dx%d). */" % (
-             name, lay["N"], lay["R"]),
+         "/* Straight-line fe_mul / fe_sqr for %s (%dx%d / 32-bit %dx%d). */" % (
+             name, lay["N"], lay["R"], lay32["N"], lay32["R"]),
          "#ifndef BK_CURVE_%s_FIELD_MUL_H" % name.upper(),
          "#define BK_CURVE_%s_FIELD_MUL_H" % name.upper(),
+         "",
+         "#if defined(SECP256K1_WIDEMUL_INT64)",
+         "",
+         "static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
+         emit_mulsqr_32(lay32, K, c, fold32, False),
+         "}",
+         "",
+         "static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
+         emit_mulsqr_32(lay32, K, c, fold32, True),
+         "}",
+         ""] + low32_block + [
+         "static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {",
+         "    secp256k1_fe t = *r;",
+         "    int i;",
+         "    for (i = 0; i < n; i++) {",
+         sqr_n32_call,
+         "    }",
+         "    *r = t;",
+         "}",
+         "",
+         "#else",
          "",
          "static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
          mul_body,
@@ -1198,6 +1750,8 @@ def emit_field_mul_header(name, lay, p):
          "static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {",
          sqr_n_body,
          "}",
+         "",
+         "#endif",
          "",
          "#endif"]
     return "\n".join(o) + "\n"
@@ -1224,6 +1778,14 @@ def signed62(v, limbs):
     assert v == 0
     return out
 
+
+def signed30(v, limbs):
+    out = []
+    for _ in range(limbs):
+        out.append(v & ((1 << 30) - 1))
+        v >>= 30
+    assert v == 0
+    return out
 
 
 def glv_checks(C, g):
@@ -1261,13 +1823,18 @@ def glv_checks(C, g):
     return half_bits, minus_b1, minus_b2, minus_lam
 
 
-def gen(name, C, lay, glv):
+def gen(name, C, lay, lay32, glv):
     p = C.p
     K, c, TOP, fold = check_field_layout(name, p, lay)
+    K32, c32, TOP32, fold32, neg_borrow32 = check_field_layout_32(name, p, lay32)
+    assert K == K32 and c == c32
     N, R = lay["N"], lay["R"]
+    N32, R32 = lay32["N"], lay32["R"]
     fe_bytes = C.size
     fe_words = (K + 63) // 64
+    fe_words32 = (K + 31) // 32
     P_limbs = fe_limbs(lay, p)
+    P_limbs32 = fe_limbs(lay32, p)
     o = []
     w = o.append
     guard = "BK_CURVE_%s_H" % name.upper()
@@ -1279,6 +1846,22 @@ def gen(name, C, lay, glv):
     w("#define BK_FE_C 0x%xULL" % c)
     w("#define BK_FE_BYTES %d" % fe_bytes)
     w("")
+    w("#if defined(SECP256K1_WIDEMUL_INT64)")
+    w("#define BK_FE_N %d" % N32)
+    w("#define BK_FE_R %d" % R32)
+    w("#define BK_FE_TOP %d" % TOP32)
+    w("#define BK_FE_FOLD 0x%xULL /* 2^(R*N) mod p */" % fold32)
+    w("#define BK_FE_WORDS %d" % fe_words32)
+    w("#define BK_FE_NEG_BORROW %d" % neg_borrow32)
+    w("#define BK_FE_P_LIMBS %s" % c_array(P_limbs32, "0x%08xUL"))
+    limbs30 = (K + 2 + 29) // 30
+    if 30 * (limbs30 - 1) + 29 < K + 2:
+        limbs30 += 1
+    w("#define BK_MODINV32_LIMBS %d" % limbs30)
+    w("#define BK_MODINV32_P %s" % c_array(signed30(p, limbs30), "0x%08xL"))
+    w("#define BK_MODINV32_P_INV30 0x%08xUL" % (pow(p, -1, 2**30)))
+    w("#define BK_MODINV32_MAX_ITERS %d" % ((3 * K) // 30 + 3))
+    w("#else")
     w("#define BK_FE_N %d" % N)
     w("#define BK_FE_R %d" % R)
     w("#define BK_FE_TOP %d" % TOP)
@@ -1292,6 +1875,7 @@ def gen(name, C, lay, glv):
     w("#define BK_MODINV64_P %s" % c_array(signed62(p, limbs)))
     w("#define BK_MODINV64_P_INV62 0x%016xULL" % (pow(p, -1, 2**62)))
     w("#define BK_MODINV64_MAX_ITERS %d" % ((3 * K) // 62 + 2))
+    w("#endif")
     w("")
     for label, e in (("SQRT", (p + 1) // 4), ("INV", p - 2), ("LEGENDRE", (p - 1) // 2)):
         m, t, low = pow_schedule(e)
@@ -1310,9 +1894,15 @@ def gen(name, C, lay, glv):
         split_g = (Kn + 1) // 2
         w("")
         w("#define BK_B %d" % C.b)
+        w("#if defined(SECP256K1_WIDEMUL_INT64)")
+        w("#define BK_GX_LIMBS %s" % c_array(fe_limbs(lay32, C.gx), "0x%08xUL"))
+        w("#define BK_GY_LIMBS %s" % c_array(fe_limbs(lay32, C.gy), "0x%08xUL"))
+        w("#define BK_BETA_LIMBS %s" % c_array(fe_limbs(lay32, C.beta), "0x%08xUL"))
+        w("#else")
         w("#define BK_GX_LIMBS %s" % c_array(fe_limbs(lay, C.gx)))
         w("#define BK_GY_LIMBS %s" % c_array(fe_limbs(lay, C.gy)))
         w("#define BK_BETA_LIMBS %s" % c_array(fe_limbs(lay, C.beta)))
+        w("#endif")
         w("")
         w("#define BK_SC_BITS %d" % Kn)
         w("#define BK_SC_WORDS %d" % sw)
@@ -1358,14 +1948,14 @@ def main():
     for name, C in targets:
         if C is not Secp:
             ref.check_curve(C)
-        text = gen(name, C, LAYOUTS[name], GLV.get(name))
+        text = gen(name, C, LAYOUTS[name], LAYOUTS32[name], GLV.get(name))
         path = os.path.join(OUT, name + ".h")
         with open(path, "w") as f:
             f.write(text)
         print("wrote", os.path.relpath(path))
         path = os.path.join(OUT, name + "_field_mul.h")
         with open(path, "w") as f:
-            f.write(emit_field_mul_header(name, LAYOUTS[name], C.p))
+            f.write(emit_field_mul_header(name, LAYOUTS[name], LAYOUTS32[name], C.p))
         print("wrote", os.path.relpath(path))
 
 
