@@ -2,15 +2,21 @@
 #ifndef BK_CURVE_BK383_H
 #define BK_CURVE_BK383_H
 
+#define BK_FE_K 383
+#define BK_FE_C 0x19dbd5ULL
+#define BK_FE_BYTES 48
+
 #define BK_FE_N 7
 #define BK_FE_R 55
 #define BK_FE_TOP 53
-#define BK_FE_K 383
-#define BK_FE_C 0x19dbd5ULL
 #define BK_FE_FOLD 0x676f54ULL /* 2^(R*N) mod p */
-#define BK_FE_BYTES 48
 #define BK_FE_WORDS 6
 #define BK_FE_P_LIMBS {0x007fffffffe6242bULL, 0x007fffffffffffffULL, 0x007fffffffffffffULL, 0x007fffffffffffffULL, 0x007fffffffffffffULL, 0x007fffffffffffffULL, 0x001fffffffffffffULL}
+#define BK_MODINV64_LIMBS 7
+#define BK_MODINV64_P {0x3fffffffffe6242bULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x00000000000007ffULL}
+#define BK_MODINV64_P_INV62 0x39592697a57d7a83ULL
+#define BK_MODINV64_MAX_ITERS 20
+
 #define BK_FE_POW_SQRT_ONES 362
 #define BK_FE_POW_SQRT_LOWBITS 19
 #define BK_FE_POW_SQRT_LOW 0x1890bULL
@@ -20,10 +26,6 @@
 #define BK_FE_POW_LEGENDRE_ONES 362
 #define BK_FE_POW_LEGENDRE_LOWBITS 20
 #define BK_FE_POW_LEGENDRE_LOW 0x31215ULL
-#define BK_MODINV64_LIMBS 7
-#define BK_MODINV64_P {0x3fffffffffe6242bULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL, 0x00000000000007ffULL}
-#define BK_MODINV64_P_INV62 0x39592697a57d7a83ULL
-#define BK_MODINV64_MAX_ITERS 20
 
 #define BK_B 14
 #define BK_GX_LIMBS {0x0000000000000003ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL}
@@ -43,10 +45,16 @@
 #define BK_SC_G1 {0x27931f1ab1b164efULL, 0x6889ad30051ce332ULL, 0x4ad01439ca663038ULL, 0x5d524ccd8444d458ULL, 0x015eaa13cef7d37fULL, 0x8c747caa60200766ULL, 0x0000000000000001ULL}
 #define BK_SC_G2 {0xc5b39635b44daaa8ULL, 0xf2e6b1c9dd5b65ccULL, 0xe719afd72718e70eULL, 0xf544bc3f3a71b6aaULL, 0xae230c31f2ba07eeULL, 0x5361b7c5015e6a8dULL, 0x0000000000000000ULL}
 #define BK_SC_GLV_SHIFT 576
+#define BK_SC_HALF_WORDS 3
+#define BK_SC_A1 {0x3406c84724e98ed5ULL, 0x299dcef0ee1ee5c8ULL, 0x9c896272af60ce6cULL}
+#define BK_SC_NEG_B1 {0x7aa25e1f9d38db55ULL, 0xd7118618f95d03f7ULL, 0x29b0dbe280af3546ULL}
+#define BK_SC_B2 {0xaea92666c2226a2aULL, 0x00af5509e77be9bfULL, 0xc63a3e55301003b3ULL}
 /* After the lambda split both halves are below 2^HALF_BITS in absolute value. */
 #define BK_SC_HALF_BITS 191
-/* The generator scalar is split at this bit (for the 2^SPLIT_G * G table). */
+/* The generator scalar is split at this bit (and halved again for 4D GLV). */
 #define BK_SC_SPLIT_G 192
+#define BK_SC_SPLIT_G4 96
 #define BK_WNAF_LEN 193
+#define BK_WNAF4_LEN 102
 
 #endif

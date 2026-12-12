@@ -36,9 +36,9 @@ typedef struct {
 
 /** Maximum allowed magnitudes for group element coordinates
  *  in affine (x, y) and jacobian (x, y, z) representation. */
-#define SECP256K1_GE_X_MAGNITUDE_MAX  4
+#define SECP256K1_GE_X_MAGNITUDE_MAX  6 /* 4 upstream; see GEJ_X */
 #define SECP256K1_GE_Y_MAGNITUDE_MAX  3
-#define SECP256K1_GEJ_X_MAGNITUDE_MAX 4
+#define SECP256K1_GEJ_X_MAGNITUDE_MAX 6 /* 4 upstream; the variable-time additions here leave X3 at 6 */
 #define SECP256K1_GEJ_Y_MAGNITUDE_MAX 4
 #define SECP256K1_GEJ_Z_MAGNITUDE_MAX 1
 

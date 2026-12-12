@@ -38,10 +38,15 @@
 #  define SECP256K1_FE_VERIFY_FIELDS
 #endif
 
-#if !defined(SECP256K1_WIDEMUL_INT128)
-#error "The bk field implementation requires 128-bit wide multiplication"
-#endif
+#if defined(SECP256K1_WIDEMUL_INT128)
 #include "field_nxr.h"
+#else
+#error "Please select wide multiplication implementation"
+#endif
+/* Constants as radix-2^R limbs. */
+#define BK_FE_GX_INIT BK_GX_LIMBS
+#define BK_FE_GY_INIT BK_GY_LIMBS
+#define BK_FE_BETA_INIT BK_BETA_LIMBS
 
 #ifdef VERIFY
 /* Constants are given normalized, with magnitude 1. */
@@ -55,7 +60,7 @@
 
 static const secp256k1_fe secp256k1_fe_one = BK_FE_CONST({1});
 #ifdef BK_BETA_LIMBS
-static const secp256k1_fe secp256k1_const_beta = BK_FE_CONST(BK_BETA_LIMBS);
+static const secp256k1_fe secp256k1_const_beta = BK_FE_CONST(BK_FE_BETA_INIT);
 #endif
 
 #ifndef VERIFY
@@ -194,6 +199,38 @@ static void secp256k1_fe_get_bytes(unsigned char *r, const secp256k1_fe *a);
  */
 static void secp256k1_fe_negate_unchecked(secp256k1_fe *r, const secp256k1_fe *a, int m);
 
+/** Subtract a field element from another.
+ *
+ * On input, r does not need to be initialized. a and b must be valid field elements;
+ * b's magnitude must not exceed m, an integer constant expression in [0,31], and
+ * a's magnitude plus m+1 must not exceed 32. Performs {r = a - b}; r may alias a or b.
+ * On output, r will not be normalized, and will have magnitude a's magnitude + m + 1,
+ * as negating b and adding a would give. One pass, where negate and add are two.
+ */
+#define secp256k1_fe_sub(r, a, b, m) ASSERT_INT_CONST_AND_DO(m, secp256k1_fe_sub_unchecked(r, a, b, m))
+
+/** Like secp256k1_fe_sub but m is not checked to be an integer constant expression.
+ *
+ * Should not be called directly outside of tests.
+ */
+static void secp256k1_fe_sub_unchecked(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m);
+
+/** Subtract twice a field element: {r = a - 2*b}, in one pass.
+ *
+ * Like secp256k1_fe_sub, with b's magnitude at most m; r has magnitude
+ * a's magnitude + 2*m + 1, which must not exceed 32. r may alias a or b.
+ */
+#define secp256k1_fe_sub2(r, a, b, m) ASSERT_INT_CONST_AND_DO(m, secp256k1_fe_sub2_unchecked(r, a, b, m))
+
+/** Like secp256k1_fe_sub2 but m is not checked to be an integer constant expression. */
+static void secp256k1_fe_sub2_unchecked(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b, int m);
+
+/** Multiply by 3/2: {r = 3*r/2}, as secp256k1_fe_mul_int(r, 3) followed by
+ * secp256k1_fe_half(r), and with the same output magnitude, (3m >> 1) + 1
+ * for input magnitude m (3m must not exceed 32). One pass where the
+ * backend allows. */
+static void secp256k1_fe_mul_3_half(secp256k1_fe *r);
+
 /** Add a small integer to a field element.
  *
  * Performs {r += a}. The magnitude of r increases by 1, and normalized is cleared.
@@ -325,5 +362,12 @@ static void secp256k1_fe_verify(const secp256k1_fe *a);
 /** Check that magnitude of a is at most m (no-op unless VERIFY is enabled). */
 static void secp256k1_fe_verify_magnitude(const secp256k1_fe *a, int m);
 #define SECP256K1_FE_VERIFY_MAGNITUDE(a, m) secp256k1_fe_verify_magnitude(a, m)
+
+/** Fast multiplication when a has limbs <= M+256 (top <= 2*TOPM) and b has
+ *  limbs <= 15*M+256 (top <= 15*TOPM+256). r must not alias b. */
+static void bk_fe_mul_low(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b);
+
+/** Fast squaring when a has limbs <= 3*M+256 (top <= 4*TOPM). */
+static void bk_fe_sqr_low(secp256k1_fe *r, const secp256k1_fe *a);
 
 #endif /* SECP256K1_FIELD_H */
