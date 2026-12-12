@@ -576,7 +576,7 @@ static int bk_eisenstein_wnaf3(uint8_t *wnaf, const uint64_t a_in[3], const uint
 
 /* Co-Z conjugate addition ZADDC (5M + 3S): given A=(ax,ay) and B=(bx,by) sharing Z
  * (all magnitude 1), computes A+B and A-B sharing Z' = Z * h, and stores h. */
-SECP256K1_INLINE static void bk_zaddc(
+static void bk_zaddc(
     secp256k1_ge *sum, secp256k1_ge *dif, secp256k1_fe *h_out,
     const secp256k1_fe *ax, const secp256k1_fe *ay,
     const secp256k1_fe *bx, const secp256k1_fe *by)
@@ -707,7 +707,7 @@ static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1
     }
 }
 
-SECP256K1_INLINE static void bk_scale_pair(secp256k1_ge *p1, secp256k1_ge *p2, const secp256k1_fe *s) {
+static void bk_scale_pair(secp256k1_ge *p1, secp256k1_ge *p2, const secp256k1_fe *s) {
     secp256k1_fe s2, s3;
     secp256k1_fe_sqr(&s2, s);
     secp256k1_fe_mul(&s3, &s2, s);
@@ -892,7 +892,6 @@ static int bk_ecmult_verify_4d(
         s = pre_x[0][i];
         secp256k1_fe_add(&s, &pre_x[1][i]);
         secp256k1_fe_negate(&pre_x[2][i], &s, 2);
-        secp256k1_fe_normalize_weak(&pre_x[2][i]);
     }
 
     /* 3. Quarter-length Strauss main loop (~129 doublings for bk511, ~97 for bk383). */

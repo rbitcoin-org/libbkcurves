@@ -689,7 +689,7 @@ static void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const se
     }
     if (EXPECT(secp256k1_fe_normalizes_to_zero_var(&h), 0)) {
         if (secp256k1_fe_normalizes_to_zero_var(&i)) {
-            secp256k1_gej_double(r, r);
+            secp256k1_gej_double_var(r, r, NULL);
         } else {
             secp256k1_gej_set_infinity(r);
         }
@@ -747,7 +747,7 @@ static void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, con
     }
     if (EXPECT(secp256k1_fe_normalizes_to_zero_var(&h), 0)) {
         if (secp256k1_fe_normalizes_to_zero_var(&i)) {
-            secp256k1_gej_double(r, r);
+            secp256k1_gej_double_var(r, r, NULL);
         } else {
             secp256k1_gej_set_infinity(r);
         }
