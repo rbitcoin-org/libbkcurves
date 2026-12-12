@@ -452,15 +452,14 @@ static void secp256k1_scalar_split_lambda(secp256k1_scalar * SECP256K1_RESTRICT 
     bk_si_half_to_scalar(r2, s2);
 }
 
-/* Split scalar k into 4 unsigned <= BK_SC_SPLIT_G4-bit magnitudes + 2 signs:
- *   k == sa*(wa0 + wa1*2^S) + sb*(wb0 + wb1*2^S)*lambda (mod n). */
-static void bk_scalar_split_g4(
-    uint64_t wa0[3], uint64_t wa1[3], int *sa,
-    uint64_t wb0[3], uint64_t wb1[3], int *sb,
+/* Split scalar k into 2 unsigned <= BK_SC_HALF_BITS-bit magnitudes + 2 signs:
+ *   k == sa*ma + sb*mb*lambda (mod n). */
+static void bk_scalar_split_lambda_mag(
+    uint64_t ma[BK_SC_HALF_WORDS], int *sa,
+    uint64_t mb[BK_SC_HALF_WORDS], int *sb,
     const secp256k1_scalar *k)
 {
     uint64_t ra[BK_EIS_W], rb[BK_EIS_W];
-    uint64_t ma[BK_SC_HALF_WORDS], mb[BK_SC_HALF_WORDS];
     int i;
 
     bk_scalar_split_lambda_signed(ra, rb, k);
@@ -490,6 +489,17 @@ static void bk_scalar_split_g4(
         *sb = 1;
         for (i = 0; i < BK_SC_HALF_WORDS; i++) mb[i] = rb[i];
     }
+}
+
+/* Split scalar k into 4 unsigned <= BK_SC_SPLIT_G4-bit magnitudes + 2 signs:
+ *   k == sa*(wa0 + wa1*2^S) + sb*(wb0 + wb1*2^S)*lambda (mod n). */
+static void bk_scalar_split_g4(
+    uint64_t wa0[3], uint64_t wa1[3], int *sa,
+    uint64_t wb0[3], uint64_t wb1[3], int *sb,
+    const secp256k1_scalar *k)
+{
+    uint64_t ma[BK_SC_HALF_WORDS], mb[BK_SC_HALF_WORDS];
+    bk_scalar_split_lambda_mag(ma, sa, mb, sb, k);
 
 #if BK_SC_SPLIT_G4 == 128
     wa0[0] = ma[0]; wa0[1] = ma[1]; wa0[2] = 0;

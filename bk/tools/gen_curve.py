@@ -732,13 +732,7 @@ def emit_field_mul_header(name, lay, lay32, p):
             emit_mulsqr(lay, K, c, fold, False),
             "#endif",
         ])
-        sqr_inner_body = "\n".join([
-            "#if defined(SECP256K1_INT128_NATIVE) && defined(__aarch64__)",
-            emit_sqr_par_mag8(lay, K, c, fold),
-            "#else",
-            "    bk_fe_sqr_body(r, a);",
-            "#endif",
-        ])
+        sqr_inner_body = "    bk_fe_sqr_body(r, a);"
     else:
         mul_body = emit_mulsqr(lay, K, c, fold, False)
         sqr_inner_body = "    bk_fe_sqr_body(r, a);"

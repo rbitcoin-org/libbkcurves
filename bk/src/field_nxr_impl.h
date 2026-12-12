@@ -425,42 +425,99 @@ static SECP256K1_INLINE void secp256k1_fe_impl_from_storage(secp256k1_fe *r, con
 /* a^e for e = (2^ones - 1) * 2^lowbits + low. The exponent is public. */
 static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones, int lowbits, uint64_t low) {
     secp256k1_fe x, t, a2, odd[4];
-    int j = 1, b, top, i;
-    x = *a;
-    for (top = 0; (ones >> (top + 1)) != 0; top++) {}
-    for (b = top - 1; b >= 0; b--) {
-        /* x = a^(2^j - 1) -> a^(2^(2j) - 1) */
-        t = x;
-        if (j == 1) {
-            secp256k1_fe_sqr(&t, &t);
-            a2 = t;
-        } else {
-            bk_fe_sqr_n_inner(&t, j);
-#ifdef VERIFY
-            t.magnitude = 1;
-            t.normalized = 0;
-#endif
-        }
-        secp256k1_fe_mul(&x, &x, &t);
-        j *= 2;
-        if (j == 2) odd[1] = x; /* a^3 */
-        if ((ones >> b) & 1) {
-            secp256k1_fe_sqr(&x, &x);
-            secp256k1_fe_mul(&x, &x, a);
-            j += 1;
-            if (j == 3) odd[3] = x; /* a^7 */
-        }
-    }
-    VERIFY_CHECK(j == ones);
-    /* Sliding 3-bit window for low (reusing a, a^3, a^7 computed above when available). */
+    int i;
     odd[0] = *a;
-    if (ones < 2) {
-        secp256k1_fe_sqr(&a2, a);
-        secp256k1_fe_mul(&odd[1], &a2, a);
-    }
-    secp256k1_fe_mul(&odd[2], &odd[1], &a2); /* a^5 */
-    if (ones < 3 || ((ones >> (top - 1)) & 1) == 0) {
-        secp256k1_fe_mul(&odd[3], &odd[2], &a2); /* a^7 */
+    if (ones == 485) {
+        /* Optimal addition chain for 485 = 5 * 97 (11 muls instead of 13):
+         * 1 -> 2 -> 3 -> 5 -> 10 -> 15 -> 30 -> 60 -> 120 -> 240 -> 480 -> 485. */
+        secp256k1_fe x5;
+        secp256k1_fe_sqr(&a2, a);                 /* a^2 */
+        secp256k1_fe_mul(&odd[1], &a2, a);        /* x2 = a^3 */
+        secp256k1_fe_mul(&odd[2], &odd[1], &a2);  /* a^5 */
+        secp256k1_fe_sqr(&t, &odd[1]);
+        secp256k1_fe_mul(&odd[3], &t, a);         /* x3 = a^7 */
+        t = odd[3]; bk_fe_sqr_n_inner(&t, 2);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        secp256k1_fe_mul(&x5, &t, &odd[1]);       /* x5 = a^(2^5 - 1) */
+        t = x5; bk_fe_sqr_n_inner(&t, 5);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        secp256k1_fe_mul(&x, &t, &x5);            /* x10 */
+        t = x; bk_fe_sqr_n_inner(&t, 5);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        secp256k1_fe_mul(&x, &t, &x5);            /* x15 */
+        t = x; bk_fe_sqr_n_inner(&t, 15);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        secp256k1_fe_mul(&x, &x, &t);             /* x30 */
+        t = x; bk_fe_sqr_n_inner(&t, 30);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        secp256k1_fe_mul(&x, &x, &t);             /* x60 */
+        t = x; bk_fe_sqr_n_inner(&t, 60);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        secp256k1_fe_mul(&x, &x, &t);             /* x120 */
+        t = x; bk_fe_sqr_n_inner(&t, 120);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        secp256k1_fe_mul(&x, &x, &t);             /* x240 */
+        t = x; bk_fe_sqr_n_inner(&t, 240);
+#ifdef VERIFY
+        t.magnitude = 1; t.normalized = 0;
+#endif
+        secp256k1_fe_mul(&x, &x, &t);             /* x480 */
+        bk_fe_sqr_n_inner(&x, 5);
+#ifdef VERIFY
+        x.magnitude = 1; x.normalized = 0;
+#endif
+        secp256k1_fe_mul(&x, &x, &x5);            /* x485 */
+    } else {
+        int j = 1, b, top;
+        x = *a;
+        for (top = 0; (ones >> (top + 1)) != 0; top++) {}
+        for (b = top - 1; b >= 0; b--) {
+            /* x = a^(2^j - 1) -> a^(2^(2j) - 1) */
+            t = x;
+            if (j == 1) {
+                secp256k1_fe_sqr(&t, &t);
+                a2 = t;
+            } else {
+                bk_fe_sqr_n_inner(&t, j);
+#ifdef VERIFY
+                t.magnitude = 1;
+                t.normalized = 0;
+#endif
+            }
+            secp256k1_fe_mul(&x, &x, &t);
+            j *= 2;
+            if (j == 2) odd[1] = x; /* a^3 */
+            if ((ones >> b) & 1) {
+                secp256k1_fe_sqr(&x, &x);
+                secp256k1_fe_mul(&x, &x, a);
+                j += 1;
+                if (j == 3) odd[3] = x; /* a^7 */
+            }
+        }
+        VERIFY_CHECK(j == ones);
+        /* Sliding 3-bit window for low (reusing a, a^3, a^7 computed above when available). */
+        if (ones < 2) {
+            secp256k1_fe_sqr(&a2, a);
+            secp256k1_fe_mul(&odd[1], &a2, a);
+        }
+        secp256k1_fe_mul(&odd[2], &odd[1], &a2); /* a^5 */
+        if (ones < 3 || ((ones >> (top - 1)) & 1) == 0) {
+            secp256k1_fe_mul(&odd[3], &odd[2], &a2); /* a^7 */
+        }
     }
     i = lowbits - 1;
     while (i >= 0) {

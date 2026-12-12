@@ -33,7 +33,14 @@ jobs:
         env:
           CC: ${{ matrix.cc }}
           BENCH_OUT_NAME: bench-${{ matrix.os }}-${{ matrix.cc }}.txt
-        run: ./bench.sh
+        run: |
+          ./bench.sh
+          {
+            echo
+            echo "=== bk511 kernel probe ==="
+            python3 tools/probe_kernels.py
+          } >> bench-${{ matrix.os }}-${{ matrix.cc }}.txt
+          cat bench-${{ matrix.os }}-${{ matrix.cc }}.txt
       - name: Summary
         if: always()
         working-directory: bk
