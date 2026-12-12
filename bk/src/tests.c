@@ -13,6 +13,7 @@
 #include "field_impl.h"
 #if BK_CURVE != 256
 #include "scalar_impl.h"
+#include "group_impl.h"
 #endif
 
 #if BK_CURVE == 383
@@ -228,6 +229,60 @@ static void test_field(void) {
         for (i = 0; i < TD_FE_REJECT_COUNT; i++) {
             secp256k1_fe r;
             CHECK_T(!secp256k1_fe_set_bytes_limit(&r, td_fe_reject[i]), "reject >= p", i);
+        }
+    }
+    /* Test secp256k1_fe_set_bytes_mod on valid inputs and overflow inputs (p, p+1, 2^K, 2^(8*L)-1). */
+    {
+        int j;
+        secp256k1_fe r, expected;
+        unsigned char buf[BK_FE_BYTES];
+        for (j = 0; j < TD_FE_COUNT; j++) {
+            secp256k1_fe_set_bytes_mod(&r, td_fe_a[j]);
+            CHECK_T(fe_is(&r, td_fe_a[j]), "set_bytes_mod valid", j);
+        }
+        /* p reduces to 0; p + 1 reduces to 1. */
+        secp256k1_fe_set_bytes_mod(&r, td_fe_reject[0]);
+        CHECK_T(secp256k1_fe_normalizes_to_zero(&r), "set_bytes_mod p == 0", 0);
+        memcpy(buf, td_fe_reject[0], BK_FE_BYTES);
+        {
+            int k;
+            for (k = BK_FE_BYTES - 1; k >= 0; k--) {
+                buf[k] += 1;
+                if (buf[k] != 0) break;
+            }
+        }
+        secp256k1_fe_set_bytes_mod(&r, buf);
+        secp256k1_fe_set_int(&expected, 1);
+        CHECK_T(secp256k1_fe_equal(&r, &expected), "set_bytes_mod p+1 == 1", 0);
+        /* All 0xFF: (2^(8*L) - 1) + 1 == 2^(8*L) == 2^(8*L - K) * C (mod p). */
+        memset(buf, 0xFF, BK_FE_BYTES);
+        secp256k1_fe_set_bytes_mod(&r, buf);
+        secp256k1_fe_add_int(&r, 1);
+        {
+            unsigned char cbytes[BK_FE_BYTES];
+            uint64_t val = (uint64_t)BK_FE_C << (8 * BK_FE_BYTES - BK_FE_K);
+            int k;
+            memset(cbytes, 0, BK_FE_BYTES);
+            for (k = 0; k < 8; k++) {
+                cbytes[BK_FE_BYTES - 1 - k] = (unsigned char)(val >> (8 * k));
+            }
+            load(&expected, cbytes);
+            CHECK_T(secp256k1_fe_equal(&expected, &r), "set_bytes_mod all-0xFF", 0);
+        }
+        /* Top bit only (0x80, 0x00, ...): 2^(8*L - 1) == C (mod p) when K == 8*L - 1. */
+        if (BK_FE_K == 8 * BK_FE_BYTES - 1) {
+            unsigned char cbytes[BK_FE_BYTES];
+            uint64_t val = (uint64_t)BK_FE_C;
+            int k;
+            memset(buf, 0, BK_FE_BYTES);
+            buf[0] = 0x80;
+            secp256k1_fe_set_bytes_mod(&r, buf);
+            memset(cbytes, 0, BK_FE_BYTES);
+            for (k = 0; k < 8; k++) {
+                cbytes[BK_FE_BYTES - 1 - k] = (unsigned char)(val >> (8 * k));
+            }
+            load(&expected, cbytes);
+            CHECK_T(secp256k1_fe_equal(&expected, &r), "set_bytes_mod 2^K == C", 0);
         }
     }
     /* Crafted and randomized constant-time modinv / fe_inv checks (powers of 2,
@@ -446,6 +501,120 @@ static void test_scalar(void) {
         secp256k1_scalar_split_half(&r, &r2, &a);
         CHECK_T(sc_is(&r, td_sc_half_lo[i]), "split_half lo", i);
         CHECK_T(sc_is(&r2, td_sc_half_hi[i]), "split_half hi", i);
+
+        /* scalar_half: 2 * half(a) == a (and aliased r == a). */
+        secp256k1_scalar_half(&r, &a);
+        secp256k1_scalar_add(&r2, &r, &r);
+        CHECK_T(secp256k1_scalar_eq(&r2, &a), "scalar_half 2*half==a", i);
+        r2 = a;
+        secp256k1_scalar_half(&r2, &r2);
+        CHECK_T(secp256k1_scalar_eq(&r2, &r), "scalar_half aliased", i);
+
+        /* scalar_inverse and scalar_inverse_var: a * inv(a) == 1 (or 0 if a == 0). */
+        secp256k1_scalar_inverse(&r, &a);
+        secp256k1_scalar_inverse_var(&r2, &a);
+        CHECK_T(secp256k1_scalar_eq(&r, &r2), "scalar_inv == scalar_inv_var", i);
+        if (secp256k1_scalar_is_zero(&a)) {
+            CHECK_T(secp256k1_scalar_is_zero(&r), "scalar_inv(0) == 0", i);
+        } else {
+            secp256k1_scalar prod;
+            secp256k1_scalar_mul(&prod, &a, &r);
+            CHECK_T(secp256k1_scalar_is_one(&prod), "a * scalar_inv(a) == 1", i);
+        }
+        r2 = a;
+        secp256k1_scalar_inverse(&r2, &r2);
+        CHECK_T(secp256k1_scalar_eq(&r2, &r), "scalar_inv aliased", i);
+    }
+    /* Crafted and randomized scalar_inverse checks (powers of 2, negations, random). */
+    {
+        secp256k1_scalar a, neg_a, inv_ct, inv_v, prod;
+        uint64_t seed = 0x517cc1b727220a95ULL;
+        int j;
+        secp256k1_scalar_set_int(&a, 1);
+        for (j = 0; j < BK_SC_BITS; j++) {
+            secp256k1_scalar_inverse(&inv_ct, &a);
+            secp256k1_scalar_inverse_var(&inv_v, &a);
+            CHECK_T(secp256k1_scalar_eq(&inv_ct, &inv_v), "scalar_inv pow2 == var", j);
+            secp256k1_scalar_mul(&prod, &a, &inv_ct);
+            CHECK_T(secp256k1_scalar_is_one(&prod), "scalar_inv pow2 * inv == 1", j);
+
+            secp256k1_scalar_negate(&neg_a, &a);
+            secp256k1_scalar_inverse(&inv_ct, &neg_a);
+            secp256k1_scalar_inverse_var(&inv_v, &neg_a);
+            CHECK_T(secp256k1_scalar_eq(&inv_ct, &inv_v), "scalar_inv -pow2 == var", j);
+            secp256k1_scalar_mul(&prod, &neg_a, &inv_ct);
+            CHECK_T(secp256k1_scalar_is_one(&prod), "scalar_inv -pow2 * inv == 1", j);
+
+            secp256k1_scalar_add(&a, &a, &a);
+        }
+        for (j = 0; j < 64; j++) {
+            unsigned char buf[BK_FE_BYTES];
+            int k, over;
+            for (k = 0; k < BK_FE_BYTES; k++) {
+                seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+                buf[k] = (unsigned char)(seed >> 56);
+            }
+            secp256k1_scalar_set_bytes(&a, buf, &over);
+            secp256k1_scalar_inverse(&inv_ct, &a);
+            secp256k1_scalar_inverse_var(&inv_v, &a);
+            CHECK_T(secp256k1_scalar_eq(&inv_ct, &inv_v), "scalar_inv rand == var", j);
+            if (!secp256k1_scalar_is_zero(&a)) {
+                secp256k1_scalar_mul(&prod, &a, &inv_ct);
+                CHECK_T(secp256k1_scalar_is_one(&prod), "scalar_inv rand * inv == 1", j);
+            }
+        }
+    }
+    /* scalar_cadd_bit across all valid bit positions with flag 0 and 1. */
+    {
+        unsigned int bit;
+        for (bit = 0; bit < BK_SC_BITS - 1; bit++) {
+            secp256k1_scalar s, expect, pow2;
+            unsigned int k;
+            secp256k1_scalar_set_int(&s, 42);
+            secp256k1_scalar_cadd_bit(&s, bit, 0);
+            secp256k1_scalar_set_int(&expect, 42);
+            CHECK_T(secp256k1_scalar_eq(&s, &expect), "cadd_bit flag=0", bit);
+
+            secp256k1_scalar_cadd_bit(&s, bit, 1);
+            secp256k1_scalar_set_int(&pow2, 1);
+            for (k = 0; k < bit; k++) {
+                secp256k1_scalar_add(&pow2, &pow2, &pow2);
+            }
+            secp256k1_scalar_add(&expect, &expect, &pow2);
+            CHECK_T(secp256k1_scalar_eq(&s, &expect), "cadd_bit flag=1", bit);
+        }
+        /* Carry propagation across word boundaries. */
+        {
+            secp256k1_scalar s, expect;
+            secp256k1_scalar_set_int(&s, 0);
+            for (bit = 0; bit < 128; bit++) {
+                secp256k1_scalar_cadd_bit(&s, bit, 1);
+            }
+            secp256k1_scalar_cadd_bit(&s, 0, 1);
+            secp256k1_scalar_set_int(&expect, 0);
+            secp256k1_scalar_cadd_bit(&expect, 128, 1);
+            CHECK_T(secp256k1_scalar_eq(&s, &expect), "cadd_bit multi-word carry", 0);
+        }
+    }
+    /* scalar_shr_int for shifts 1..15. */
+    {
+        int n;
+        for (i = 0; i < TD_SC_COUNT; i++) {
+            secp256k1_scalar a;
+            sc_load(&a, td_sc_a[i]);
+            for (n = 1; n < 16; n++) {
+                secp256k1_scalar s = a, recon, low;
+                int ret = secp256k1_scalar_shr_int(&s, n);
+                int k;
+                recon = s;
+                for (k = 0; k < n; k++) {
+                    secp256k1_scalar_add(&recon, &recon, &recon);
+                }
+                secp256k1_scalar_set_int(&low, (unsigned int)ret);
+                secp256k1_scalar_add(&recon, &recon, &low);
+                CHECK_T(secp256k1_scalar_eq(&recon, &a), "scalar_shr_int", i * 16 + n);
+            }
+        }
     }
     for (i = 0; i < TD_SC_PARSE_COUNT; i++) {
         secp256k1_scalar r;
@@ -455,12 +624,50 @@ static void test_scalar(void) {
         CHECK_T(sc_is(&r, td_sc_parse_out[i]), "scalar parse reduce", i);
     }
 }
+
+static void test_group_bytes(void) {
+    secp256k1_ge g = secp256k1_ge_const_g;
+    secp256k1_ge inf = SECP256K1_GE_CONST_INFINITY;
+    secp256k1_ge p, neg_g;
+    secp256k1_gej gj = SECP256K1_GEJ_CONST_INFINITY;
+    unsigned char buf[2 * BK_FE_BYTES];
+    int i;
+
+    CHECK_T(secp256k1_ge_is_infinity(&inf), "GE_CONST_INFINITY", 0);
+    CHECK_T(secp256k1_gej_is_infinity(&gj), "GEJ_CONST_INFINITY", 0);
+    CHECK_T(secp256k1_ge_is_in_correct_subgroup(&g), "G in correct subgroup", 0);
+
+    secp256k1_ge_to_bytes(buf, &g);
+    secp256k1_ge_from_bytes(&p, buf);
+    CHECK_T(secp256k1_ge_eq_var(&p, &g), "ge_to/from_bytes G", 0);
+
+    secp256k1_ge_neg(&neg_g, &g);
+    secp256k1_ge_to_bytes(buf, &neg_g);
+    secp256k1_ge_from_bytes(&p, buf);
+    CHECK_T(secp256k1_ge_eq_var(&p, &neg_g), "ge_to/from_bytes -G", 0);
+
+    secp256k1_ge_to_bytes_ext(buf, &inf);
+    secp256k1_ge_from_bytes_ext(&p, buf);
+    CHECK_T(secp256k1_ge_is_infinity(&p), "ge_to/from_bytes_ext inf", 0);
+
+    secp256k1_gej_set_ge(&gj, &g);
+    for (i = 0; i < 8; i++) {
+        secp256k1_ge cur, out;
+        secp256k1_gej_double_var(&gj, &gj, NULL);
+        secp256k1_gej_add_ge_var(&gj, &gj, &g, NULL);
+        secp256k1_ge_set_gej_var(&cur, &gj);
+        secp256k1_ge_to_bytes_ext(buf, &cur);
+        secp256k1_ge_from_bytes_ext(&out, buf);
+        CHECK_T(secp256k1_ge_eq_var(&cur, &out), "ge_to/from_bytes_ext pt", i);
+    }
+}
 #endif
 
 int main(void) {
     test_field();
 #if BK_CURVE != 256
     test_scalar();
+    test_group_bytes();
 #endif
     if (failures) {
         fprintf(stderr, "%s: %d failures\n", CURVE_NAME, failures);

@@ -18,6 +18,7 @@ typedef struct {
     int infinity; /* whether this represents the point at infinity */
 } secp256k1_ge;
 
+#define SECP256K1_GE_CONST_INFINITY {BK_FE_CONST_ZERO, BK_FE_CONST_ZERO, 1}
 
 /** A group element in jacobian coordinates. */
 typedef struct {
@@ -26,6 +27,8 @@ typedef struct {
     secp256k1_fe z;
     int infinity; /* whether this represents the point at infinity */
 } secp256k1_gej;
+
+#define SECP256K1_GEJ_CONST_INFINITY {BK_FE_CONST_ZERO, BK_FE_CONST_ZERO, BK_FE_CONST_ZERO, 1}
 
 
 typedef struct {
@@ -170,10 +173,28 @@ static void secp256k1_ge_storage_cmov(secp256k1_ge_storage *r, const secp256k1_g
 /** Rescale a jacobian point by b which must be non-zero. Constant-time. */
 static void secp256k1_gej_rescale(secp256k1_gej *r, const secp256k1_fe *b);
 
+/** Convert a group element that is not infinity to a (2 * BK_FE_BYTES)-byte array.
+ *  The output array is platform-dependent. */
+static void secp256k1_ge_to_bytes(unsigned char *buf, const secp256k1_ge *a);
 
+/** Convert a (2 * BK_FE_BYTES)-byte array into a group element. This function assumes
+ *  that the provided buffer correctly encodes a group element. */
+static void secp256k1_ge_from_bytes(secp256k1_ge *r, const unsigned char *buf);
 
+/** Convert a group element (that is allowed to be infinity) to a (2 * BK_FE_BYTES)-byte
+ *  array. The output array is platform-dependent. */
+static void secp256k1_ge_to_bytes_ext(unsigned char *data, const secp256k1_ge *ge);
 
+/** Convert a (2 * BK_FE_BYTES)-byte array into a group element. This function assumes
+ *  that the provided buffer is the output of secp256k1_ge_to_bytes_ext. */
+static void secp256k1_ge_from_bytes_ext(secp256k1_ge *ge, const unsigned char *data);
 
+/** Determine if a point (which is assumed to be on the curve) is in the correct (sub)group of the curve.
+ *
+ * Both bk383 and bk511 have cofactor 1 (verified by gen_curve.py via Hasse's
+ * bound and primality of n), so every point on the curve is in the group.
+ */
+static int secp256k1_ge_is_in_correct_subgroup(const secp256k1_ge *ge);
 
 /** Check invariants on an affine group element (no-op unless VERIFY is enabled). */
 static void secp256k1_ge_verify(const secp256k1_ge *a);

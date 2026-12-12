@@ -990,6 +990,14 @@ static void secp256k1_ge_mul_lambda(secp256k1_ge *r, const secp256k1_ge *a) {
     SECP256K1_GE_VERIFY(r);
 }
 
+static int secp256k1_ge_is_in_correct_subgroup(const secp256k1_ge *ge) {
+    SECP256K1_GE_VERIFY(ge);
+
+    (void)ge;
+    /* Both bk383 and bk511 have cofactor 1, so the subgroup is the entire curve. */
+    return 1;
+}
+
 static int secp256k1_ge_x_on_curve_var(const secp256k1_fe *x) {
     secp256k1_fe c;
     secp256k1_fe_sqr(&c, x);
@@ -1015,6 +1023,41 @@ static int secp256k1_ge_x_frac_on_curve_var(const secp256k1_fe *xn, const secp25
      secp256k1_fe_mul_int(&t, SECP256K1_B); /* t = B*xd^4 */
      secp256k1_fe_add(&r, &t); /* r = xd*xn^3 + B*xd^4 */
      return secp256k1_fe_is_square_var(&r);
+}
+
+static void secp256k1_ge_to_bytes(unsigned char *buf, const secp256k1_ge *a) {
+    secp256k1_ge_storage s;
+
+    /* We require that secp256k1_ge_storage has no padding (exactly 2 * BK_FE_BYTES). */
+    STATIC_ASSERT(sizeof(secp256k1_ge_storage) == 2 * BK_FE_BYTES);
+    VERIFY_CHECK(!secp256k1_ge_is_infinity(a));
+    secp256k1_ge_to_storage(&s, a);
+    memcpy(buf, &s, 2 * BK_FE_BYTES);
+}
+
+static void secp256k1_ge_from_bytes(secp256k1_ge *r, const unsigned char *buf) {
+    secp256k1_ge_storage s;
+
+    STATIC_ASSERT(sizeof(secp256k1_ge_storage) == 2 * BK_FE_BYTES);
+    memcpy(&s, buf, 2 * BK_FE_BYTES);
+    secp256k1_ge_from_storage(r, &s);
+}
+
+static void secp256k1_ge_to_bytes_ext(unsigned char *data, const secp256k1_ge *ge) {
+    if (secp256k1_ge_is_infinity(ge)) {
+        memset(data, 0, 2 * BK_FE_BYTES);
+    } else {
+        secp256k1_ge_to_bytes(data, ge);
+    }
+}
+
+static void secp256k1_ge_from_bytes_ext(secp256k1_ge *ge, const unsigned char *data) {
+    static const unsigned char zeros[2 * BK_FE_BYTES] = { 0 };
+    if (secp256k1_memcmp_var(data, zeros, sizeof(zeros)) == 0) {
+        secp256k1_ge_set_infinity(ge);
+    } else {
+        secp256k1_ge_from_bytes(ge, data);
+    }
 }
 
 #endif /* SECP256K1_GROUP_IMPL_H */

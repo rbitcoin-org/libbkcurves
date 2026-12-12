@@ -257,9 +257,26 @@ SECP256K1_INLINE static void bk_fe_words_from_limbs(uint64_t *w, const uint64_t 
     }
 }
 
-/* Parses BK_FE_BYTES big-endian bytes. Returns 0 if the value is not below p. */
+/* Parses BK_FE_BYTES big-endian bytes modulo p, leaving magnitude 1 (unnormalized). */
+static void secp256k1_fe_impl_set_bytes_mod(secp256k1_fe *r, const unsigned char *a) {
+    uint64_t w[BK_FE_WORDS];
+    int i;
+    STATIC_ASSERT(8 * BK_FE_BYTES <= BK_FE_R * BK_FE_N);
+    for (i = 0; i < BK_FE_WORDS; i++) w[i] = 0;
+    for (i = 0; i < BK_FE_BYTES; i++) {
+        int bit = 8 * (BK_FE_BYTES - 1 - i);
+        w[bit >> 6] |= (uint64_t)a[i] << (bit & 63);
+    }
+    bk_fe_limbs_from_words(r->n, w);
+    /* For BK_FE_K < 8*BK_FE_BYTES, bit K may be set in the top limb (putting it at
+     * 2*BK_FE_TOPM + 1); one fold brings all limbs within magnitude 1. */
+    bk_fe_fold_carry(r->n);
+}
+
+/* Parses BK_FE_BYTES big-endian bytes in constant time. Returns 0 if the value is not below p. */
 static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned char *a) {
     uint64_t w[BK_FE_WORDS];
+    uint64_t too_big, lt = 0, gt = 0;
     int i;
     for (i = 0; i < BK_FE_WORDS; i++) w[i] = 0;
     for (i = 0; i < BK_FE_BYTES; i++) {
@@ -267,19 +284,20 @@ static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned cha
         w[bit >> 6] |= (uint64_t)a[i] << (bit & 63);
     }
     bk_fe_limbs_from_words(r->n, w);
-    /* Bits at and above K make the value too large. */
-    if (r->n[BK_FE_N - 1] >> BK_FE_TOP) return 0;
-    if (8 * BK_FE_BYTES > BK_FE_R * BK_FE_N) {
-        /* Bits beyond the limbs (not reached by any layout in use). */
+    too_big = (uint64_t)((r->n[BK_FE_N - 1] >> BK_FE_TOP) != 0);
+#if 8 * BK_FE_BYTES > BK_FE_R * BK_FE_N
+    {
         int bit;
         for (bit = BK_FE_R * BK_FE_N; bit < 8 * BK_FE_BYTES; bit++) {
-            if ((w[bit >> 6] >> (bit & 63)) & 1) return 0;
+            too_big |= (w[bit >> 6] >> (bit & 63)) & 1;
         }
     }
+#endif
     for (i = BK_FE_N - 1; i >= 0; i--) {
-        if (r->n[i] != bk_fe_p[i]) return r->n[i] < bk_fe_p[i];
+        gt |= (uint64_t)(r->n[i] > bk_fe_p[i]) & ~lt;
+        lt |= (uint64_t)(r->n[i] < bk_fe_p[i]) & ~gt;
     }
-    return 0;
+    return (int)(lt & ~too_big);
 }
 
 /* Requires a normalized input. */

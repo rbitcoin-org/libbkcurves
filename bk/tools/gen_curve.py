@@ -9,6 +9,7 @@ rbitcoin-org/bips) and checked here before it is written. Run from anywhere:
 The output is deterministic; CI can regenerate and diff it.
 """
 
+import math
 import os
 import random
 import sys
@@ -1901,6 +1902,26 @@ def gen(name, C, lay, lay32, glv):
         n = C.n
         Kn = n.bit_length()
         assert Kn == K
+        # Verify cofactor == 1 via Hasse's bound: ref.check_curve(C) checks
+        # G != O and n*G == O; verifying n is prime (20-base Miller-Rabin here;
+        # full ECPP certificates live in bip-bk-curves/certs/) forces ord(G) = n
+        # so n | #E(F_p), and 2*n > p + 1 + floor(2*sqrt(p)) forces #E(F_p) = n.
+        assert n > 3 and (n & 1) == 1
+        d_mr, s_mr = n - 1, 0
+        while (d_mr & 1) == 0:
+            d_mr >>= 1
+            s_mr += 1
+        for base in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71):
+            x_mr = pow(base, d_mr, n)
+            if x_mr != 1 and x_mr != n - 1:
+                for _ in range(s_mr - 1):
+                    x_mr = (x_mr * x_mr) % n
+                    if x_mr == n - 1:
+                        break
+                else:
+                    assert False, "n failed Miller-Rabin primality test"
+        hasse = math.isqrt(4 * p)
+        assert abs(p + 1 - n) <= hasse and 2 * n > p + 1 + hasse
         sw = (Kn + 63) // 64
         nc = 2**Kn - n
         half_bits, mb1, mb2, mlam = glv_checks(C, glv)

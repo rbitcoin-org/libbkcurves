@@ -248,12 +248,36 @@ SECP256K1_INLINE static void bk_fe_limbs_from_words(uint32_t *n, const uint32_t 
 #endif
 }
 
-static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned char *a) {
+static void secp256k1_fe_impl_set_bytes_mod(secp256k1_fe *r, const unsigned char *a) {
     uint32_t w[BK_FE_WORDS];
     int i;
-    if (BK_FE_K < 8 * BK_FE_BYTES) {
-        if (a[0] >> (BK_FE_K - 8 * (BK_FE_BYTES - 1))) return 0;
+    for (i = 0; i < BK_FE_WORDS; i++) {
+        const unsigned char *p = a + 4 * (BK_FE_WORDS - 1 - i);
+        w[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+               ((uint32_t)p[2] << 8)  |  (uint32_t)p[3];
     }
+    bk_fe_limbs_from_words(r->n, w);
+#if BK_FE_K < 8 * BK_FE_BYTES
+    {
+        uint32_t top = (uint32_t)(a[0] >> (BK_FE_K - 8 * (BK_FE_BYTES - 1)));
+        uint64_t acc = (uint64_t)r->n[0] + (uint64_t)top * BK_FE_C;
+        r->n[0] = (uint32_t)acc & BK_FE_M;
+        for (i = 1; i < BK_FE_N - 1; i++) {
+            acc = (acc >> BK_FE_R) + r->n[i];
+            r->n[i] = (uint32_t)acc & BK_FE_M;
+        }
+        r->n[BK_FE_N - 1] += (uint32_t)(acc >> BK_FE_R);
+    }
+#endif
+}
+
+static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned char *a) {
+    uint32_t w[BK_FE_WORDS];
+    uint32_t too_big = 0, lt = 0, gt = 0;
+    int i;
+#if BK_FE_K < 8 * BK_FE_BYTES
+    too_big = (uint32_t)((a[0] >> (BK_FE_K - 8 * (BK_FE_BYTES - 1))) != 0);
+#endif
     for (i = 0; i < BK_FE_WORDS; i++) {
         const unsigned char *p = a + 4 * (BK_FE_WORDS - 1 - i);
         w[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
@@ -261,9 +285,10 @@ static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned cha
     }
     bk_fe_limbs_from_words(r->n, w);
     for (i = BK_FE_N - 1; i >= 0; i--) {
-        if (r->n[i] != bk_fe_p[i]) return r->n[i] < bk_fe_p[i];
+        gt |= (uint32_t)(r->n[i] > bk_fe_p[i]) & ~lt;
+        lt |= (uint32_t)(r->n[i] < bk_fe_p[i]) & ~gt;
     }
-    return 0; /* == p */
+    return (int)(lt & ~too_big);
 }
 
 static void secp256k1_fe_impl_get_bytes(unsigned char *r, const secp256k1_fe *a) {

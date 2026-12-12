@@ -51,14 +51,17 @@
 #define BK_FE_BETA_INIT BK_BETA_LIMBS
 
 #ifdef VERIFY
-/* Constants are given normalized, with magnitude 1. */
+/* Constants are given normalized, with magnitude 1 (or 0 for zero). */
 #define BK_FE_VERIFY_CONST , 1, 1
+#define BK_FE_VERIFY_CONST_ZERO , 0, 1
 #else
 #define BK_FE_VERIFY_CONST
+#define BK_FE_VERIFY_CONST_ZERO
 #endif
 
 /** Initializer for a secp256k1_fe from a braced list of normalized limbs. */
 #define BK_FE_CONST(limbs) {limbs BK_FE_VERIFY_CONST}
+#define BK_FE_CONST_ZERO {{0} BK_FE_VERIFY_CONST_ZERO}
 
 static const secp256k1_fe secp256k1_fe_one = BK_FE_CONST({1});
 #ifdef BK_BETA_LIMBS
@@ -78,6 +81,7 @@ static const secp256k1_fe secp256k1_const_beta = BK_FE_CONST(BK_FE_BETA_INIT);
 #  define secp256k1_fe_is_zero secp256k1_fe_impl_is_zero
 #  define secp256k1_fe_is_odd secp256k1_fe_impl_is_odd
 #  define secp256k1_fe_cmp_var secp256k1_fe_impl_cmp_var
+#  define secp256k1_fe_set_bytes_mod secp256k1_fe_impl_set_bytes_mod
 #  define secp256k1_fe_set_bytes_limit secp256k1_fe_impl_set_bytes_limit
 #  define secp256k1_fe_get_bytes secp256k1_fe_impl_get_bytes
 #  define secp256k1_fe_negate_unchecked secp256k1_fe_impl_negate_unchecked
@@ -171,6 +175,14 @@ static int secp256k1_fe_equal(const secp256k1_fe *a, const secp256k1_fe *b);
  * in range 0..p-1).
  */
 static int secp256k1_fe_cmp_var(const secp256k1_fe *a, const secp256k1_fe *b);
+
+/** Set a field element equal to the element represented by a provided BK_FE_BYTES-byte
+ * big endian value interpreted modulo p.
+ *
+ * On input, r does not need to be initialized. a must be a pointer to an initialized BK_FE_BYTES-byte array.
+ * On output, r = a (mod p). It will have magnitude 1, and not be normalized.
+ */
+static void secp256k1_fe_set_bytes_mod(secp256k1_fe *r, const unsigned char *a);
 
 /** Set a field element equal to a provided BK_FE_BYTES-byte big endian value, checking for overflow.
  *

@@ -9,9 +9,14 @@
 
 #include "scalar.h"
 #include "util.h"
-#ifdef SECP256K1_WIDEMUL_INT128
+#if defined(SECP256K1_WIDEMUL_INT128)
 #include "int128.h"
 #include "int128_impl.h"
+#include "modinv64_impl.h"
+#elif defined(SECP256K1_WIDEMUL_INT64)
+#include "modinv32_impl.h"
+#else
+#error "Please select wide multiplication implementation"
 #endif
 
 /* Portable 64x64->128 multiply-accumulate: returns low 64 bits of a*b + add1 + add2, sets *hi. */
@@ -156,9 +161,9 @@ static void secp256k1_scalar_reduce_wide(secp256k1_scalar *r, const uint64_t *w)
             for (i = 0; i < hilen && i + j < 2 * BK_SC_WORDS; i++) {
                 v[i + j] = bk_muladd_u64(hi[i], ncj, v[i + j], cy, &cy);
             }
-            for (; cy && i + j < 2 * BK_SC_WORDS; i++) {
+            for (; i + j < 2 * BK_SC_WORDS; i++) {
                 uint64_t s = v[i + j] + cy;
-                cy = (s < v[i + j]) ? 1 : 0;
+                cy = (s < v[i + j]);
                 v[i + j] = s;
             }
             VERIFY_CHECK(cy == 0);
@@ -231,6 +236,44 @@ static int secp256k1_scalar_add(secp256k1_scalar *r, const secp256k1_scalar *a, 
     return over;
 }
 
+static void secp256k1_scalar_cadd_bit(secp256k1_scalar *r, unsigned int bit, int flag) {
+    uint64_t cy = 0;
+    uint64_t add_word;
+    unsigned int target;
+    int i;
+    volatile int vflag = flag;
+    SECP256K1_SCALAR_VERIFY(r);
+    VERIFY_CHECK(bit < 64 * BK_SC_WORDS);
+    VERIFY_CHECK(flag == 0 || flag == 1);
+    target = bit >> 6;
+    add_word = ((uint64_t)(vflag & 1)) << (bit & 63);
+    for (i = 0; i < BK_SC_WORDS; i++) {
+        uint64_t a = ((unsigned int)i == target) ? add_word : 0;
+        uint64_t s1 = r->d[i] + a;
+        uint64_t c1 = (s1 < r->d[i]);
+        uint64_t s2 = s1 + cy;
+        cy = c1 | (s2 < s1);
+        r->d[i] = s2;
+    }
+    VERIFY_CHECK(cy == 0);
+    SECP256K1_SCALAR_VERIFY(r);
+}
+
+static int secp256k1_scalar_shr_int(secp256k1_scalar *r, int n) {
+    int ret;
+    int i;
+    SECP256K1_SCALAR_VERIFY(r);
+    VERIFY_CHECK(n > 0);
+    VERIFY_CHECK(n < 16);
+    ret = (int)(r->d[0] & ((1U << n) - 1));
+    for (i = 0; i < BK_SC_WORDS - 1; i++) {
+        r->d[i] = (r->d[i] >> n) | (r->d[i + 1] << (64 - n));
+    }
+    r->d[BK_SC_WORDS - 1] >>= n;
+    SECP256K1_SCALAR_VERIFY(r);
+    return ret;
+}
+
 static void bk_sc_mul_wide(uint64_t *w, const uint64_t *a, int an, const uint64_t *b, int bn) {
     int i, j;
     for (i = 0; i < an + bn; i++) w[i] = 0;
@@ -284,6 +327,124 @@ static void secp256k1_scalar_negate(secp256k1_scalar *r, const secp256k1_scalar 
     for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = t[i] & nonzero;
     SECP256K1_SCALAR_VERIFY(r);
 }
+
+static void secp256k1_scalar_half(secp256k1_scalar *r, const secp256k1_scalar *a) {
+    uint64_t mask = -(a->d[0] & 1);
+    uint64_t cy = 0;
+    uint64_t t[BK_SC_WORDS];
+    int i;
+    SECP256K1_SCALAR_VERIFY(a);
+    for (i = 0; i < BK_SC_WORDS; i++) {
+        uint64_t add = bk_sc_n[i] & mask;
+        uint64_t s1 = a->d[i] + add;
+        uint64_t c1 = (s1 < a->d[i]);
+        uint64_t s2 = s1 + cy;
+        cy = c1 | (s2 < s1);
+        t[i] = s2;
+    }
+    for (i = 0; i < BK_SC_WORDS - 1; i++) {
+        r->d[i] = (t[i] >> 1) | (t[i + 1] << 63);
+    }
+    r->d[BK_SC_WORDS - 1] = (t[BK_SC_WORDS - 1] >> 1) | (cy << 63);
+    secp256k1_memclear_explicit(t, sizeof(t));
+    SECP256K1_SCALAR_VERIFY(r);
+}
+
+#if defined(SECP256K1_WIDEMUL_INT128)
+static void bk_scalar_to_signed62(secp256k1_modinv64_signed62 *r, const secp256k1_scalar *a) {
+    int i;
+    STATIC_ASSERT(62 * BK_MODINV64_LIMBS >= BK_SC_BITS);
+    for (i = 0; i < BK_MODINV64_LIMBS; i++) {
+        int s = 62 * i, j = s >> 6, sh = s & 63;
+        uint64_t v = 0;
+        if (j < BK_SC_WORDS) v = a->d[j] >> sh;
+        if (sh > 2 && j + 1 < BK_SC_WORDS) v |= a->d[j + 1] << (64 - sh);
+        r->v[i] = (int64_t)(v & (UINT64_MAX >> 2));
+    }
+}
+
+static void bk_scalar_from_signed62(secp256k1_scalar *r, const secp256k1_modinv64_signed62 *a) {
+    int i;
+    for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = 0;
+    for (i = 0; i < BK_MODINV64_LIMBS; i++) {
+        int s = 62 * i, j = s >> 6, sh = s & 63;
+        uint64_t v = (uint64_t)a->v[i];
+        if (j < BK_SC_WORDS) r->d[j] |= v << sh;
+        if (sh > 2 && j + 1 < BK_SC_WORDS) r->d[j + 1] |= v >> (64 - sh);
+    }
+}
+
+static const secp256k1_modinv64_modinfo bk_const_modinfo_scalar = {
+    {BK_MODINV64_N},
+    BK_MODINV64_N_INV62
+};
+
+static void secp256k1_scalar_inverse(secp256k1_scalar *r, const secp256k1_scalar *x) {
+    secp256k1_modinv64_signed62 s;
+    SECP256K1_SCALAR_VERIFY(x);
+    bk_scalar_to_signed62(&s, x);
+    secp256k1_modinv64(&s, &bk_const_modinfo_scalar);
+    bk_scalar_from_signed62(r, &s);
+    secp256k1_memclear_explicit(&s, sizeof(s));
+    SECP256K1_SCALAR_VERIFY(r);
+}
+
+static void secp256k1_scalar_inverse_var(secp256k1_scalar *r, const secp256k1_scalar *x) {
+    secp256k1_modinv64_signed62 s;
+    SECP256K1_SCALAR_VERIFY(x);
+    bk_scalar_to_signed62(&s, x);
+    secp256k1_modinv64_var(&s, &bk_const_modinfo_scalar);
+    bk_scalar_from_signed62(r, &s);
+    SECP256K1_SCALAR_VERIFY(r);
+}
+#elif defined(SECP256K1_WIDEMUL_INT64)
+static void bk_scalar_to_signed30(secp256k1_modinv32_signed30 *r, const secp256k1_scalar *a) {
+    int i;
+    STATIC_ASSERT(30 * BK_MODINV32_LIMBS >= BK_SC_BITS);
+    for (i = 0; i < BK_MODINV32_LIMBS; i++) {
+        int s = 30 * i, j = s >> 6, sh = s & 63;
+        uint64_t v = 0;
+        if (j < BK_SC_WORDS) v = a->d[j] >> sh;
+        if (sh > 34 && j + 1 < BK_SC_WORDS) v |= a->d[j + 1] << (64 - sh);
+        r->v[i] = (int32_t)(v & (UINT32_MAX >> 2));
+    }
+}
+
+static void bk_scalar_from_signed30(secp256k1_scalar *r, const secp256k1_modinv32_signed30 *a) {
+    int i;
+    for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = 0;
+    for (i = 0; i < BK_MODINV32_LIMBS; i++) {
+        int s = 30 * i, j = s >> 6, sh = s & 63;
+        uint64_t v = (uint64_t)(uint32_t)a->v[i];
+        if (j < BK_SC_WORDS) r->d[j] |= v << sh;
+        if (sh > 34 && j + 1 < BK_SC_WORDS) r->d[j + 1] |= v >> (64 - sh);
+    }
+}
+
+static const secp256k1_modinv32_modinfo bk_const_modinfo_scalar = {
+    {BK_MODINV32_N},
+    BK_MODINV32_N_INV30
+};
+
+static void secp256k1_scalar_inverse(secp256k1_scalar *r, const secp256k1_scalar *x) {
+    secp256k1_modinv32_signed30 s;
+    SECP256K1_SCALAR_VERIFY(x);
+    bk_scalar_to_signed30(&s, x);
+    secp256k1_modinv32(&s, &bk_const_modinfo_scalar);
+    bk_scalar_from_signed30(r, &s);
+    secp256k1_memclear_explicit(&s, sizeof(s));
+    SECP256K1_SCALAR_VERIFY(r);
+}
+
+static void secp256k1_scalar_inverse_var(secp256k1_scalar *r, const secp256k1_scalar *x) {
+    secp256k1_modinv32_signed30 s;
+    SECP256K1_SCALAR_VERIFY(x);
+    bk_scalar_to_signed30(&s, x);
+    secp256k1_modinv32_var(&s, &bk_const_modinfo_scalar);
+    bk_scalar_from_signed30(r, &s);
+    SECP256K1_SCALAR_VERIFY(r);
+}
+#endif
 
 SECP256K1_INLINE static int secp256k1_scalar_is_zero(const secp256k1_scalar *a) {
     uint64_t z = 0;
@@ -440,22 +601,27 @@ static void bk_scalar_split_lambda_signed(uint64_t r1[BK_EIS_W], uint64_t r2[BK_
     }
 }
 
-/* Convert a signed BK_EIS_W-word integer with |x| < 2^BK_SC_HALF_BITS to a scalar mod n. */
+/* Convert a signed BK_EIS_W-word integer with |x| < 2^BK_SC_HALF_BITS to a scalar mod n (constant time). */
 static void bk_si_half_to_scalar(secp256k1_scalar *r, const uint64_t x[BK_EIS_W]) {
+    int is_neg = (int)(x[BK_EIS_W - 1] >> 63);
+    uint64_t carry = 1;
+    secp256k1_scalar pos, neg;
     int i;
-    if ((int64_t)x[BK_EIS_W - 1] < 0) {
-        uint64_t carry = 1;
-        for (i = 0; i < BK_SC_HALF_WORDS; i++) {
-            uint64_t v = ~x[i] + carry;
-            carry = (v < carry) ? 1 : 0;
-            r->d[i] = v;
-        }
-        for (; i < BK_SC_WORDS; i++) r->d[i] = 0;
-        secp256k1_scalar_negate(r, r);
-    } else {
-        for (i = 0; i < BK_SC_HALF_WORDS; i++) r->d[i] = x[i];
-        for (; i < BK_SC_WORDS; i++) r->d[i] = 0;
+    for (i = 0; i < BK_SC_HALF_WORDS; i++) {
+        uint64_t v = ~x[i] + carry;
+        carry = (v < carry);
+        pos.d[i] = x[i];
+        neg.d[i] = v;
     }
+    for (; i < BK_SC_WORDS; i++) {
+        pos.d[i] = 0;
+        neg.d[i] = 0;
+    }
+    secp256k1_scalar_negate(&neg, &neg);
+    *r = pos;
+    secp256k1_scalar_cmov(r, &neg, is_neg);
+    secp256k1_scalar_clear(&pos);
+    secp256k1_scalar_clear(&neg);
     SECP256K1_SCALAR_VERIFY(r);
 }
 
@@ -475,7 +641,9 @@ static void secp256k1_scalar_split_lambda(secp256k1_scalar * SECP256K1_RESTRICT 
 }
 
 /* Split scalar k into 2 unsigned <= BK_SC_HALF_BITS-bit magnitudes + 2 signs:
- *   k == sa*ma + sb*mb*lambda (mod n). */
+ *   k == sa*ma + sb*mb*lambda (mod n).
+ * Variable time (branches on sign); for verification only. Secret-key paths
+ * must use secp256k1_scalar_split_lambda instead. */
 static void bk_scalar_split_lambda_mag(
     uint64_t ma[BK_SC_HALF_WORDS], int *sa,
     uint64_t mb[BK_SC_HALF_WORDS], int *sb,

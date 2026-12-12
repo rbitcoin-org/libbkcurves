@@ -185,6 +185,15 @@ SECP256K1_INLINE static int secp256k1_fe_cmp_var(const secp256k1_fe *a, const se
     return secp256k1_fe_impl_cmp_var(a, b);
 }
 
+static void secp256k1_fe_impl_set_bytes_mod(secp256k1_fe *r, const unsigned char *a);
+SECP256K1_INLINE static void secp256k1_fe_set_bytes_mod(secp256k1_fe *r, const unsigned char *a) {
+    secp256k1_fe_impl_set_bytes_mod(r, a);
+    r->magnitude = 1;
+    r->normalized = 0;
+
+    SECP256K1_FE_VERIFY(r);
+}
+
 static int secp256k1_fe_impl_set_bytes_limit(secp256k1_fe *r, const unsigned char *a);
 SECP256K1_INLINE static int secp256k1_fe_set_bytes_limit(secp256k1_fe *r, const unsigned char *a) {
     if (secp256k1_fe_impl_set_bytes_limit(r, a)) {
