@@ -683,6 +683,128 @@ def emit_mul_kara3_compact(lay, K, c, fold):
     return "\n".join(o)
 
 
+def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False):
+    """Carry-free 2-way split 3-way Karatsuba (64 muls) for bk511 (N=9) when
+    a[0..7] <= M+256, a[8] <= 2*TOPM (fresh mul/sqr/norm output) and
+    b[0..7] <= 15*M+256, b[8] <= 15*TOPM+256 (covers mag <= 7 plus sub(m=6)).
+    Defers M2_2..4 to drain (no p14..p16) and writes r->n[3..7] immediately."""
+    N, R = lay["N"], lay["R"]
+    assert N == 9
+    TOP = K - R * (N - 1)
+    SHIFT = R * N - K
+    M = 2**R - 1
+    TOPM = 2**TOP - 1
+    la = [M + 256] * (N - 1) + [2 * TOPM]
+    lb = [15 * M + 256] * (N - 1) + [15 * TOPM + 256]
+    assert 2 * lb[0] < 2**64
+    assert 3 * (2 * la[0]) * (2 * lb[0]) < 2**128
+    max_p = [0] * (2 * N - 1)
+    for i in range(N):
+        for j in range(N):
+            max_p[i + j] += la[i] * lb[j]
+    assert all(v < 2**128 for v in max_p)
+    max_h = [0] * N
+    max_h[0] = min(max_p[N], M)
+    for k in range(1, N - 1):
+        max_h[k] = min(max_p[N + k], M) + (max_p[N + k - 1] >> R)
+    max_h[N - 1] = max_p[2 * N - 2] >> R
+    assert all(v < 2**64 for v in max_h)
+    max_q = [max_p[k] + max_h[k] * fold for k in range(N)]
+    assert all(v < 2**128 for v in max_q)
+    if serial_s:
+        q8_max = max_q[8] + (max_q[7] >> R)
+        assert q8_max < 2**128
+        u1_max = (q8_max >> R) >> R
+        c0_carry = (((M << SHIFT) | (2**SHIFT - 1)) * c + M) >> R
+        assert M + c0_carry + u1_max * fold < 2 * (2**R)
+    else:
+        max_s = [min(max_q[0], M)] + [min(max_q[k], M) + (max_q[k - 1] >> R) for k in range(1, N)]
+        assert all(v < 2**64 for v in max_s)
+        max_top = max_q[N - 1] >> R
+        assert max_top < 2**64
+        max_f = max_s[0] + max_top * fold + (max_s[N - 1] >> TOP) * c
+        assert max_f < 2**128
+        max_f1 = (max_f >> R) + M
+        assert (max_f1 >> R) + (max_s[1] >> R) <= 256
+        for k in range(2, N - 1):
+            assert (max_s[k] >> R) <= 256
+        assert TOPM + (max_s[N - 2] >> R) <= 2 * TOPM
+
+    o = []
+    w = o.append
+    w("    const uint64_t *an = a->n, *bn = b->n;")
+    w("    uint64_t sa0, sa1, sa2, sb0, sb1, sb2;")
+    w("    uint128_t p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, m22, m23, m24, q, f, v;")
+    w("    uint64_t h0, h1, h2, h3, h4, h5, h6, h7, h8;")
+    if serial_s:
+        w("    uint64_t s0, s1, s2_lo, s8, top;")
+    else:
+        w("    uint64_t s0, s1, s2_lo, s, prev_hi, sc, s8, top;")
+    w("    sa0 = an[6]; sa1 = an[7]; sb0 = bn[6]; sb1 = bn[7];")
+    w("    v = (uint128_t)sa0 * sb0; p12 = v; p6 = (uint128_t)0 - v; p9 = (uint128_t)0 - v;")
+    w("    v = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0; p13 = v; p7 = (uint128_t)0 - v; p10 = (uint128_t)0 - v;")
+    w("    sa0 = an[3]+an[6]; sa1 = an[4]+an[7]; sa2 = an[5]+an[8]; sb0 = bn[3]+bn[6]; sb1 = bn[4]+bn[7]; sb2 = bn[5]+bn[8];")
+    w("    p9 += (uint128_t)sa0 * sb0;")
+    w("    p10 += (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0;")
+    w("    p11 = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;")
+    w("    p12 += (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;")
+    w("    p13 += (uint128_t)sa2 * sb2;")
+    w("    sa0 = an[3]; sa1 = an[4]; sa2 = an[5]; sb0 = bn[3]; sb1 = bn[4]; sb2 = bn[5];")
+    w("    v = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;")
+    w("    m22 = (uint128_t)an[6] * bn[8] + (uint128_t)an[7] * bn[7] + (uint128_t)an[8] * bn[6];")
+    w("    p5 = (uint128_t)0 - v; p8 = v - m22; q = p11 - v - m22; h2 = (uint64_t)q & 0x%xULL; h3 = (uint64_t)(q >> %d);" % (M, R))
+    w("    v = (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;")
+    w("    m23 = (uint128_t)an[7] * bn[8] + (uint128_t)an[8] * bn[7];")
+    w("    p6 -= v; p9 += v - m23; q = p12 - v - m23; h3 += (uint64_t)q & 0x%xULL; h4 = (uint64_t)(q >> %d);" % (M, R))
+    w("    v = (uint128_t)sa2 * sb2;")
+    w("    m24 = (uint128_t)an[8] * bn[8];")
+    w("    p7 -= v; p10 += v - m24; q = p13 - v - m24; h4 += (uint64_t)q & 0x%xULL; h5 = (uint64_t)(q >> %d);" % (M, R))
+    w("    h5 += (uint64_t)m22 & 0x%xULL; h6 = (uint64_t)(m22 >> %d);" % (M, R))
+    w("    h6 += (uint64_t)m23 & 0x%xULL; h7 = (uint64_t)(m23 >> %d);" % (M, R))
+    w("    h7 += (uint64_t)m24 & 0x%xULL; h8 = (uint64_t)(m24 >> %d);" % (M, R))
+    w("    v = (uint128_t)sa0 * sb0; p3 = (uint128_t)0 - v; p6 += v; p9 -= v;")
+    w("    v = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0; p4 = (uint128_t)0 - v; p7 += v; p10 -= v;")
+    w("    sa0 = an[0]+an[6]; sa1 = an[1]+an[7]; sa2 = an[2]+an[8]; sb0 = bn[0]+bn[6]; sb1 = bn[1]+bn[7]; sb2 = bn[2]+bn[8];")
+    w("    p6 += (uint128_t)sa0 * sb0;")
+    w("    p7 += (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0;")
+    w("    p8 += (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;")
+    w("    p9 += (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;")
+    w("    p10 += (uint128_t)sa2 * sb2;")
+    w("    sa0 = an[0]; sa1 = an[1]; sa2 = an[2]; sb0 = bn[0]; sb1 = bn[1]; sb2 = bn[2];")
+    w("    v = (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1; p3 += v; p6 -= v; q = p9 - v; h0 = (uint64_t)q & 0x%xULL; h1 = (uint64_t)(q >> %d);" % (M, R))
+    w("    v = (uint128_t)sa2 * sb2; p4 += v; p7 -= v; q = p10 - v; h1 += (uint64_t)q & 0x%xULL; h2 += (uint64_t)(q >> %d);" % (M, R))
+    if serial_s:
+        w("    v = (uint128_t)sa0 * sb0; p3 -= v; p6 -= v; q = v + (uint128_t)h0 * 0x%xULL; s0 = (uint64_t)q & 0x%xULL; q >>= %d;" % (fold, M, R))
+        w("    v = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0; p4 -= v; p7 -= v; q += v + (uint128_t)h1 * 0x%xULL; s1 = (uint64_t)q & 0x%xULL; q >>= %d;" % (fold, M, R))
+        w("    v = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0; p5 -= v; p8 -= v; q += v + (uint128_t)h2 * 0x%xULL; s2_lo = (uint64_t)q & 0x%xULL; q >>= %d;" % (fold, M, R))
+        w("    sa0 = an[0]+an[3]; sa1 = an[1]+an[4]; sa2 = an[2]+an[5]; sb0 = bn[0]+bn[3]; sb1 = bn[1]+bn[4]; sb2 = bn[2]+bn[5];")
+        w("    q += p3 + (uint128_t)sa0 * sb0 + (uint128_t)h3 * 0x%xULL; r->n[3] = (uint64_t)q & 0x%xULL; q >>= %d;" % (fold, M, R))
+        w("    q += p4 + (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0 + (uint128_t)h4 * 0x%xULL; r->n[4] = (uint64_t)q & 0x%xULL; q >>= %d;" % (fold, M, R))
+        w("    q += p5 + (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0 + (uint128_t)h5 * 0x%xULL; r->n[5] = (uint64_t)q & 0x%xULL; q >>= %d;" % (fold, M, R))
+        w("    q += p6 + (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1 + (uint128_t)h6 * 0x%xULL; r->n[6] = (uint64_t)q & 0x%xULL; q >>= %d;" % (fold, M, R))
+        w("    q += p7 + (uint128_t)sa2 * sb2 + (uint128_t)h7 * 0x%xULL; r->n[7] = (uint64_t)q & 0x%xULL; q >>= %d;" % (fold, M, R))
+        w("    q += p8 + (uint128_t)h8 * 0x%xULL; s8 = (uint64_t)q & 0x%xULL; q >>= %d;" % (fold, M, R))
+        w("    top = s8 >> %d; r->n[8] = s8 & 0x%xULL; h0 = (uint64_t)q & 0x%xULL; h1 = (uint64_t)(q >> %d);" % (TOP, TOPM, M, R))
+        w("    f = (uint128_t)s0 + (uint128_t)((h0 << %d) | top) * 0x%xULL; r->n[0] = (uint64_t)f & 0x%xULL; f >>= %d;" % (SHIFT, c, M, R))
+        w("    f += s1 + h1 * 0x%xULL; r->n[1] = (uint64_t)f & 0x%xULL; r->n[2] = s2_lo + (uint64_t)(f >> %d);" % (fold, M, R))
+    else:
+        w("    v = (uint128_t)sa0 * sb0; p3 -= v; p6 -= v; q = v + (uint128_t)h0 * 0x%xULL; s0 = (uint64_t)q & 0x%xULL; sc = (uint64_t)(q >> %d);" % (fold, M, R))
+        w("    v = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0; p4 -= v; p7 -= v; q = v + (uint128_t)h1 * 0x%xULL; s1 = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d);" % (fold, M, R))
+        w("    v = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0; p5 -= v; p8 -= v; q = v + (uint128_t)h2 * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); s2_lo = s & 0x%xULL; prev_hi = s >> %d;" % (fold, M, R, M, R))
+        w("    sa0 = an[0]+an[3]; sa1 = an[1]+an[4]; sa2 = an[2]+an[5]; sb0 = bn[0]+bn[3]; sb1 = bn[1]+bn[4]; sb2 = bn[2]+bn[5];")
+        w("    q = p3 + (uint128_t)sa0 * sb0 + (uint128_t)h3 * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); r->n[3] = (s & 0x%xULL) + prev_hi; prev_hi = s >> %d;" % (fold, M, R, M, R))
+        w("    q = p4 + (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0 + (uint128_t)h4 * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); r->n[4] = (s & 0x%xULL) + prev_hi; prev_hi = s >> %d;" % (fold, M, R, M, R))
+        w("    q = p5 + (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0 + (uint128_t)h5 * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); r->n[5] = (s & 0x%xULL) + prev_hi; prev_hi = s >> %d;" % (fold, M, R, M, R))
+        w("    q = p6 + (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1 + (uint128_t)h6 * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); r->n[6] = (s & 0x%xULL) + prev_hi; prev_hi = s >> %d;" % (fold, M, R, M, R))
+        w("    q = p7 + (uint128_t)sa2 * sb2 + (uint128_t)h7 * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); r->n[7] = (s & 0x%xULL) + prev_hi; prev_hi = s >> %d;" % (fold, M, R, M, R))
+        w("    q = p8 + (uint128_t)h8 * 0x%xULL; s8 = sc + ((uint64_t)q & 0x%xULL); top = (uint64_t)(q >> %d);" % (fold, M, R))
+        w("    f = (uint128_t)s0 + (uint128_t)top * 0x%xULL + (uint128_t)(s8 >> %d) * 0x%xULL; s8 &= 0x%xULL;" % (fold, TOP, c, TOPM))
+        w("    r->n[8] = s8 + prev_hi;")
+        w("    r->n[0] = (uint64_t)f & 0x%xULL; f = (f >> %d) + (s1 & 0x%xULL); r->n[1] = (uint64_t)f & 0x%xULL;" % (M, R, M, M))
+        w("    r->n[2] = s2_lo + (s1 >> %d) + (uint64_t)(f >> %d);" % (R, R))
+    return "\n".join(o)
+
+
 def emit_sqr_low_9(lay, K, c, fold, flat=False):
     """Standalone carry-free low-spill squaring for bk511 (N=9) when every limb
     satisfies a[0..7] <= 3*M, a[8] <= 4*TOPM (covers all mag=1 values plus
@@ -1053,11 +1175,24 @@ def emit_field_mul_header(name, lay, lay32, p):
             "#endif",
         ])
         sqr_inner_body = "    bk_fe_sqr_body(r, a);"
-        sqr_low_block = [
+        mul_low_block = [
+            "#if defined(SECP256K1_INT128_NATIVE) && !(defined(__aarch64__) && defined(__clang__) && !defined(__APPLE__))",
+            "#define BK_FE_HAS_MUL_LOW 1",
+            "static void bk_fe_mul_low_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
+            "#if defined(__aarch64__)",
+            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False),
+            "#else",
+            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=True),
+            "#endif",
+            "}",
+            "#endif",
+            "",
+        ]
+        sqr_low_block = mul_low_block + [
             "#if defined(SECP256K1_INT128_NATIVE) && defined(__aarch64__)",
             "#define BK_FE_HAS_SQR_LOW 1",
             "static void bk_fe_sqr_low_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
-            "#if defined(__clang__)",
+            "#if defined(__clang__) && !defined(__APPLE__)",
             emit_sqr_low_9(lay, K, c, fold, flat=True),
             "#else",
             emit_sqr_low_9(lay, K, c, fold, flat=False),
@@ -1073,7 +1208,7 @@ def emit_field_mul_header(name, lay, lay32, p):
     if lay["N"] in (7, 9):
         sqr_n_body = "\n".join([
             "#if defined(SECP256K1_INT128_NATIVE) && !defined(__x86_64__) && !defined(_M_X64)",
-            "#if defined(__clang__)",
+            "#if defined(__clang__) && !defined(__APPLE__)",
             emit_sqr_n_lowspill(lay, K, c, fold, use_d=False, flat=True),
             "#else",
             emit_sqr_n_lowspill(lay, K, c, fold, use_d=False, flat=False),

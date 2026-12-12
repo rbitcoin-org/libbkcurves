@@ -433,54 +433,54 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
         secp256k1_fe x5;
         secp256k1_fe_sqr(&a2, a);                 /* a^2 */
         secp256k1_fe_mul(&odd[1], &a2, a);        /* x2 = a^3 */
-        secp256k1_fe_mul(&odd[2], &odd[1], &a2);  /* a^5 */
+        bk_fe_mul_low(&odd[2], &odd[1], &a2);     /* a^5 */
         secp256k1_fe_sqr(&t, &odd[1]);
         secp256k1_fe_mul(&odd[3], &t, a);         /* x3 = a^7 */
         t = odd[3]; bk_fe_sqr_n_inner(&t, 2);
 #ifdef VERIFY
         t.magnitude = 1; t.normalized = 0;
 #endif
-        secp256k1_fe_mul(&x5, &t, &odd[1]);       /* x5 = a^(2^5 - 1) */
+        bk_fe_mul_low(&x5, &t, &odd[1]);          /* x5 = a^(2^5 - 1) */
         t = x5; bk_fe_sqr_n_inner(&t, 5);
 #ifdef VERIFY
         t.magnitude = 1; t.normalized = 0;
 #endif
-        secp256k1_fe_mul(&x, &t, &x5);            /* x10 */
+        bk_fe_mul_low(&x, &t, &x5);               /* x10 */
         t = x; bk_fe_sqr_n_inner(&t, 5);
 #ifdef VERIFY
         t.magnitude = 1; t.normalized = 0;
 #endif
-        secp256k1_fe_mul(&x, &t, &x5);            /* x15 */
+        bk_fe_mul_low(&x, &t, &x5);               /* x15 */
         t = x; bk_fe_sqr_n_inner(&t, 15);
 #ifdef VERIFY
         t.magnitude = 1; t.normalized = 0;
 #endif
-        secp256k1_fe_mul(&x, &x, &t);             /* x30 */
+        bk_fe_mul_low(&x, &x, &t);                /* x30 */
         t = x; bk_fe_sqr_n_inner(&t, 30);
 #ifdef VERIFY
         t.magnitude = 1; t.normalized = 0;
 #endif
-        secp256k1_fe_mul(&x, &x, &t);             /* x60 */
+        bk_fe_mul_low(&x, &x, &t);                /* x60 */
         t = x; bk_fe_sqr_n_inner(&t, 60);
 #ifdef VERIFY
         t.magnitude = 1; t.normalized = 0;
 #endif
-        secp256k1_fe_mul(&x, &x, &t);             /* x120 */
+        bk_fe_mul_low(&x, &x, &t);                /* x120 */
         t = x; bk_fe_sqr_n_inner(&t, 120);
 #ifdef VERIFY
         t.magnitude = 1; t.normalized = 0;
 #endif
-        secp256k1_fe_mul(&x, &x, &t);             /* x240 */
+        bk_fe_mul_low(&x, &x, &t);                /* x240 */
         t = x; bk_fe_sqr_n_inner(&t, 240);
 #ifdef VERIFY
         t.magnitude = 1; t.normalized = 0;
 #endif
-        secp256k1_fe_mul(&x, &x, &t);             /* x480 */
+        bk_fe_mul_low(&x, &x, &t);                /* x480 */
         bk_fe_sqr_n_inner(&x, 5);
 #ifdef VERIFY
         x.magnitude = 1; x.normalized = 0;
 #endif
-        secp256k1_fe_mul(&x, &x, &x5);            /* x485 */
+        bk_fe_mul_low(&x, &x, &x5);               /* x485 */
     } else {
         int j = 1, b, top;
         x = *a;
@@ -542,7 +542,11 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
             x.magnitude = 1;
             x.normalized = 0;
 #endif
-            secp256k1_fe_mul(&x, &x, &odd[w >> 1]);
+            if (w == 1) {
+                secp256k1_fe_mul(&x, &x, &odd[0]);
+            } else {
+                bk_fe_mul_low(&x, &x, &odd[w >> 1]);
+            }
             i -= wlen;
         }
     }

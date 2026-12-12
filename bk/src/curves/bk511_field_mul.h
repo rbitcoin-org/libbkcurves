@@ -1290,10 +1290,122 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
     bk_fe_sqr_body(r, a);
 }
 
+#if defined(SECP256K1_INT128_NATIVE) && !(defined(__aarch64__) && defined(__clang__) && !defined(__APPLE__))
+#define BK_FE_HAS_MUL_LOW 1
+static void bk_fe_mul_low_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
+#if defined(__aarch64__)
+    const uint64_t *an = a->n, *bn = b->n;
+    uint64_t sa0, sa1, sa2, sb0, sb1, sb2;
+    uint128_t p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, m22, m23, m24, q, f, v;
+    uint64_t h0, h1, h2, h3, h4, h5, h6, h7, h8;
+    uint64_t s0, s1, s2_lo, s, prev_hi, sc, s8, top;
+    sa0 = an[6]; sa1 = an[7]; sb0 = bn[6]; sb1 = bn[7];
+    v = (uint128_t)sa0 * sb0; p12 = v; p6 = (uint128_t)0 - v; p9 = (uint128_t)0 - v;
+    v = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0; p13 = v; p7 = (uint128_t)0 - v; p10 = (uint128_t)0 - v;
+    sa0 = an[3]+an[6]; sa1 = an[4]+an[7]; sa2 = an[5]+an[8]; sb0 = bn[3]+bn[6]; sb1 = bn[4]+bn[7]; sb2 = bn[5]+bn[8];
+    p9 += (uint128_t)sa0 * sb0;
+    p10 += (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0;
+    p11 = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;
+    p12 += (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;
+    p13 += (uint128_t)sa2 * sb2;
+    sa0 = an[3]; sa1 = an[4]; sa2 = an[5]; sb0 = bn[3]; sb1 = bn[4]; sb2 = bn[5];
+    v = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;
+    m22 = (uint128_t)an[6] * bn[8] + (uint128_t)an[7] * bn[7] + (uint128_t)an[8] * bn[6];
+    p5 = (uint128_t)0 - v; p8 = v - m22; q = p11 - v - m22; h2 = (uint64_t)q & 0x1ffffffffffffffULL; h3 = (uint64_t)(q >> 57);
+    v = (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;
+    m23 = (uint128_t)an[7] * bn[8] + (uint128_t)an[8] * bn[7];
+    p6 -= v; p9 += v - m23; q = p12 - v - m23; h3 += (uint64_t)q & 0x1ffffffffffffffULL; h4 = (uint64_t)(q >> 57);
+    v = (uint128_t)sa2 * sb2;
+    m24 = (uint128_t)an[8] * bn[8];
+    p7 -= v; p10 += v - m24; q = p13 - v - m24; h4 += (uint64_t)q & 0x1ffffffffffffffULL; h5 = (uint64_t)(q >> 57);
+    h5 += (uint64_t)m22 & 0x1ffffffffffffffULL; h6 = (uint64_t)(m22 >> 57);
+    h6 += (uint64_t)m23 & 0x1ffffffffffffffULL; h7 = (uint64_t)(m23 >> 57);
+    h7 += (uint64_t)m24 & 0x1ffffffffffffffULL; h8 = (uint64_t)(m24 >> 57);
+    v = (uint128_t)sa0 * sb0; p3 = (uint128_t)0 - v; p6 += v; p9 -= v;
+    v = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0; p4 = (uint128_t)0 - v; p7 += v; p10 -= v;
+    sa0 = an[0]+an[6]; sa1 = an[1]+an[7]; sa2 = an[2]+an[8]; sb0 = bn[0]+bn[6]; sb1 = bn[1]+bn[7]; sb2 = bn[2]+bn[8];
+    p6 += (uint128_t)sa0 * sb0;
+    p7 += (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0;
+    p8 += (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;
+    p9 += (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;
+    p10 += (uint128_t)sa2 * sb2;
+    sa0 = an[0]; sa1 = an[1]; sa2 = an[2]; sb0 = bn[0]; sb1 = bn[1]; sb2 = bn[2];
+    v = (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1; p3 += v; p6 -= v; q = p9 - v; h0 = (uint64_t)q & 0x1ffffffffffffffULL; h1 = (uint64_t)(q >> 57);
+    v = (uint128_t)sa2 * sb2; p4 += v; p7 -= v; q = p10 - v; h1 += (uint64_t)q & 0x1ffffffffffffffULL; h2 += (uint64_t)(q >> 57);
+    v = (uint128_t)sa0 * sb0; p3 -= v; p6 -= v; q = v + (uint128_t)h0 * 0xfd8a594ULL; s0 = (uint64_t)q & 0x1ffffffffffffffULL; sc = (uint64_t)(q >> 57);
+    v = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0; p4 -= v; p7 -= v; q = v + (uint128_t)h1 * 0xfd8a594ULL; s1 = sc + ((uint64_t)q & 0x1ffffffffffffffULL); sc = (uint64_t)(q >> 57);
+    v = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0; p5 -= v; p8 -= v; q = v + (uint128_t)h2 * 0xfd8a594ULL; s = sc + ((uint64_t)q & 0x1ffffffffffffffULL); sc = (uint64_t)(q >> 57); s2_lo = s & 0x1ffffffffffffffULL; prev_hi = s >> 57;
+    sa0 = an[0]+an[3]; sa1 = an[1]+an[4]; sa2 = an[2]+an[5]; sb0 = bn[0]+bn[3]; sb1 = bn[1]+bn[4]; sb2 = bn[2]+bn[5];
+    q = p3 + (uint128_t)sa0 * sb0 + (uint128_t)h3 * 0xfd8a594ULL; s = sc + ((uint64_t)q & 0x1ffffffffffffffULL); sc = (uint64_t)(q >> 57); r->n[3] = (s & 0x1ffffffffffffffULL) + prev_hi; prev_hi = s >> 57;
+    q = p4 + (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0 + (uint128_t)h4 * 0xfd8a594ULL; s = sc + ((uint64_t)q & 0x1ffffffffffffffULL); sc = (uint64_t)(q >> 57); r->n[4] = (s & 0x1ffffffffffffffULL) + prev_hi; prev_hi = s >> 57;
+    q = p5 + (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0 + (uint128_t)h5 * 0xfd8a594ULL; s = sc + ((uint64_t)q & 0x1ffffffffffffffULL); sc = (uint64_t)(q >> 57); r->n[5] = (s & 0x1ffffffffffffffULL) + prev_hi; prev_hi = s >> 57;
+    q = p6 + (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1 + (uint128_t)h6 * 0xfd8a594ULL; s = sc + ((uint64_t)q & 0x1ffffffffffffffULL); sc = (uint64_t)(q >> 57); r->n[6] = (s & 0x1ffffffffffffffULL) + prev_hi; prev_hi = s >> 57;
+    q = p7 + (uint128_t)sa2 * sb2 + (uint128_t)h7 * 0xfd8a594ULL; s = sc + ((uint64_t)q & 0x1ffffffffffffffULL); sc = (uint64_t)(q >> 57); r->n[7] = (s & 0x1ffffffffffffffULL) + prev_hi; prev_hi = s >> 57;
+    q = p8 + (uint128_t)h8 * 0xfd8a594ULL; s8 = sc + ((uint64_t)q & 0x1ffffffffffffffULL); top = (uint64_t)(q >> 57);
+    f = (uint128_t)s0 + (uint128_t)top * 0xfd8a594ULL + (uint128_t)(s8 >> 55) * 0x3f62965ULL; s8 &= 0x7fffffffffffffULL;
+    r->n[8] = s8 + prev_hi;
+    r->n[0] = (uint64_t)f & 0x1ffffffffffffffULL; f = (f >> 57) + (s1 & 0x1ffffffffffffffULL); r->n[1] = (uint64_t)f & 0x1ffffffffffffffULL;
+    r->n[2] = s2_lo + (s1 >> 57) + (uint64_t)(f >> 57);
+#else
+    const uint64_t *an = a->n, *bn = b->n;
+    uint64_t sa0, sa1, sa2, sb0, sb1, sb2;
+    uint128_t p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, m22, m23, m24, q, f, v;
+    uint64_t h0, h1, h2, h3, h4, h5, h6, h7, h8;
+    uint64_t s0, s1, s2_lo, s8, top;
+    sa0 = an[6]; sa1 = an[7]; sb0 = bn[6]; sb1 = bn[7];
+    v = (uint128_t)sa0 * sb0; p12 = v; p6 = (uint128_t)0 - v; p9 = (uint128_t)0 - v;
+    v = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0; p13 = v; p7 = (uint128_t)0 - v; p10 = (uint128_t)0 - v;
+    sa0 = an[3]+an[6]; sa1 = an[4]+an[7]; sa2 = an[5]+an[8]; sb0 = bn[3]+bn[6]; sb1 = bn[4]+bn[7]; sb2 = bn[5]+bn[8];
+    p9 += (uint128_t)sa0 * sb0;
+    p10 += (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0;
+    p11 = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;
+    p12 += (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;
+    p13 += (uint128_t)sa2 * sb2;
+    sa0 = an[3]; sa1 = an[4]; sa2 = an[5]; sb0 = bn[3]; sb1 = bn[4]; sb2 = bn[5];
+    v = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;
+    m22 = (uint128_t)an[6] * bn[8] + (uint128_t)an[7] * bn[7] + (uint128_t)an[8] * bn[6];
+    p5 = (uint128_t)0 - v; p8 = v - m22; q = p11 - v - m22; h2 = (uint64_t)q & 0x1ffffffffffffffULL; h3 = (uint64_t)(q >> 57);
+    v = (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;
+    m23 = (uint128_t)an[7] * bn[8] + (uint128_t)an[8] * bn[7];
+    p6 -= v; p9 += v - m23; q = p12 - v - m23; h3 += (uint64_t)q & 0x1ffffffffffffffULL; h4 = (uint64_t)(q >> 57);
+    v = (uint128_t)sa2 * sb2;
+    m24 = (uint128_t)an[8] * bn[8];
+    p7 -= v; p10 += v - m24; q = p13 - v - m24; h4 += (uint64_t)q & 0x1ffffffffffffffULL; h5 = (uint64_t)(q >> 57);
+    h5 += (uint64_t)m22 & 0x1ffffffffffffffULL; h6 = (uint64_t)(m22 >> 57);
+    h6 += (uint64_t)m23 & 0x1ffffffffffffffULL; h7 = (uint64_t)(m23 >> 57);
+    h7 += (uint64_t)m24 & 0x1ffffffffffffffULL; h8 = (uint64_t)(m24 >> 57);
+    v = (uint128_t)sa0 * sb0; p3 = (uint128_t)0 - v; p6 += v; p9 -= v;
+    v = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0; p4 = (uint128_t)0 - v; p7 += v; p10 -= v;
+    sa0 = an[0]+an[6]; sa1 = an[1]+an[7]; sa2 = an[2]+an[8]; sb0 = bn[0]+bn[6]; sb1 = bn[1]+bn[7]; sb2 = bn[2]+bn[8];
+    p6 += (uint128_t)sa0 * sb0;
+    p7 += (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0;
+    p8 += (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0;
+    p9 += (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1;
+    p10 += (uint128_t)sa2 * sb2;
+    sa0 = an[0]; sa1 = an[1]; sa2 = an[2]; sb0 = bn[0]; sb1 = bn[1]; sb2 = bn[2];
+    v = (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1; p3 += v; p6 -= v; q = p9 - v; h0 = (uint64_t)q & 0x1ffffffffffffffULL; h1 = (uint64_t)(q >> 57);
+    v = (uint128_t)sa2 * sb2; p4 += v; p7 -= v; q = p10 - v; h1 += (uint64_t)q & 0x1ffffffffffffffULL; h2 += (uint64_t)(q >> 57);
+    v = (uint128_t)sa0 * sb0; p3 -= v; p6 -= v; q = v + (uint128_t)h0 * 0xfd8a594ULL; s0 = (uint64_t)q & 0x1ffffffffffffffULL; q >>= 57;
+    v = (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0; p4 -= v; p7 -= v; q += v + (uint128_t)h1 * 0xfd8a594ULL; s1 = (uint64_t)q & 0x1ffffffffffffffULL; q >>= 57;
+    v = (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0; p5 -= v; p8 -= v; q += v + (uint128_t)h2 * 0xfd8a594ULL; s2_lo = (uint64_t)q & 0x1ffffffffffffffULL; q >>= 57;
+    sa0 = an[0]+an[3]; sa1 = an[1]+an[4]; sa2 = an[2]+an[5]; sb0 = bn[0]+bn[3]; sb1 = bn[1]+bn[4]; sb2 = bn[2]+bn[5];
+    q += p3 + (uint128_t)sa0 * sb0 + (uint128_t)h3 * 0xfd8a594ULL; r->n[3] = (uint64_t)q & 0x1ffffffffffffffULL; q >>= 57;
+    q += p4 + (uint128_t)sa0 * sb1 + (uint128_t)sa1 * sb0 + (uint128_t)h4 * 0xfd8a594ULL; r->n[4] = (uint64_t)q & 0x1ffffffffffffffULL; q >>= 57;
+    q += p5 + (uint128_t)sa0 * sb2 + (uint128_t)sa1 * sb1 + (uint128_t)sa2 * sb0 + (uint128_t)h5 * 0xfd8a594ULL; r->n[5] = (uint64_t)q & 0x1ffffffffffffffULL; q >>= 57;
+    q += p6 + (uint128_t)sa1 * sb2 + (uint128_t)sa2 * sb1 + (uint128_t)h6 * 0xfd8a594ULL; r->n[6] = (uint64_t)q & 0x1ffffffffffffffULL; q >>= 57;
+    q += p7 + (uint128_t)sa2 * sb2 + (uint128_t)h7 * 0xfd8a594ULL; r->n[7] = (uint64_t)q & 0x1ffffffffffffffULL; q >>= 57;
+    q += p8 + (uint128_t)h8 * 0xfd8a594ULL; s8 = (uint64_t)q & 0x1ffffffffffffffULL; q >>= 57;
+    top = s8 >> 55; r->n[8] = s8 & 0x7fffffffffffffULL; h0 = (uint64_t)q & 0x1ffffffffffffffULL; h1 = (uint64_t)(q >> 57);
+    f = (uint128_t)s0 + (uint128_t)((h0 << 2) | top) * 0x3f62965ULL; r->n[0] = (uint64_t)f & 0x1ffffffffffffffULL; f >>= 57;
+    f += s1 + h1 * 0xfd8a594ULL; r->n[1] = (uint64_t)f & 0x1ffffffffffffffULL; r->n[2] = s2_lo + (uint64_t)(f >> 57);
+#endif
+}
+#endif
+
 #if defined(SECP256K1_INT128_NATIVE) && defined(__aarch64__)
 #define BK_FE_HAS_SQR_LOW 1
 static void bk_fe_sqr_low_inner(secp256k1_fe *r, const secp256k1_fe *a) {
-#if defined(__clang__)
+#if defined(__clang__) && !defined(__APPLE__)
     uint64_t a0 = a->n[0], a1 = a->n[1], a2 = a->n[2], a3 = a->n[3], a4 = a->n[4], a5 = a->n[5], a6 = a->n[6], a7 = a->n[7], a8 = a->n[8];
     uint64_t h0, h1, h2, h3, h4, h5, h6, h7, h8;
     uint64_t s0, s1, s2, s3, s4, s5, s6, s7, s8, top;
@@ -1361,7 +1473,7 @@ static void bk_fe_sqr_low_inner(secp256k1_fe *r, const secp256k1_fe *a) {
 
 static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {
 #if defined(SECP256K1_INT128_NATIVE) && !defined(__x86_64__) && !defined(_M_X64)
-#if defined(__clang__)
+#if defined(__clang__) && !defined(__APPLE__)
     uint64_t a0, a1, a2, a3, a4, a5, a6, a7, a8;
     int iter;
     if (n <= 0) return;

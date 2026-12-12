@@ -744,7 +744,7 @@ static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {
 
 static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {
 #if defined(SECP256K1_INT128_NATIVE) && !defined(__x86_64__) && !defined(_M_X64)
-#if defined(__clang__)
+#if defined(__clang__) && !defined(__APPLE__)
     uint64_t a0, a1, a2, a3, a4, a5, a6;
     int iter;
     if (n <= 0) return;

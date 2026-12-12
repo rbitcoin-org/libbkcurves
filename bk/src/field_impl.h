@@ -418,6 +418,36 @@ SECP256K1_INLINE static void secp256k1_fe_mul_3_half(secp256k1_fe *r) {
 #endif
 }
 
+/* Fast multiplication when a has limbs <= M+256 (top <= 2*TOPM; e.g. fresh
+ * mul/sqr/norm output) and b has limbs <= 15*M+256 (top <= 15*TOPM+256;
+ * covers mag <= 7 plus sub(..., m=6)). r must not alias b. */
+SECP256K1_INLINE static void bk_fe_mul_low(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {
+#ifdef BK_FE_HAS_MUL_LOW
+#ifdef VERIFY
+    {
+        int i;
+        VERIFY_CHECK(r != b);
+        SECP256K1_FE_VERIFY(a);
+        SECP256K1_FE_VERIFY(b);
+        for (i = 0; i < BK_FE_N - 1; i++) {
+            VERIFY_CHECK(a->n[i] <= BK_FE_M + 256);
+            VERIFY_CHECK(b->n[i] <= 15 * BK_FE_M + 256);
+        }
+        VERIFY_CHECK(a->n[BK_FE_N - 1] <= 2 * BK_FE_TOPM);
+        VERIFY_CHECK(b->n[BK_FE_N - 1] <= 15 * BK_FE_TOPM + 256);
+    }
+#endif
+    bk_fe_mul_low_inner(r, a, b);
+#ifdef VERIFY
+    r->magnitude = 1;
+    r->normalized = 0;
+    SECP256K1_FE_VERIFY(r);
+#endif
+#else
+    secp256k1_fe_mul(r, a, b);
+#endif
+}
+
 /* Fast squaring for low-magnitude inputs (limbs <= 3*M, top <= 4*TOPM; covers
  * all mag <= 1 inputs plus fe_mul_3_half of a mag <= 1 input). */
 SECP256K1_INLINE static void bk_fe_sqr_low(secp256k1_fe *r, const secp256k1_fe *a) {

@@ -365,4 +365,8 @@ static void secp256k1_fe_verify(const secp256k1_fe *a);
 static void secp256k1_fe_verify_magnitude(const secp256k1_fe *a, int m);
 #define SECP256K1_FE_VERIFY_MAGNITUDE(a, m) secp256k1_fe_verify_magnitude(a, m)
 
+/** Fast multiplication when a has limbs <= M+256 (top <= 2*TOPM) and b has
+ *  limbs <= 15*M+256 (top <= 15*TOPM+256). r must not alias b. */
+static void bk_fe_mul_low(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b);
+
 #endif /* SECP256K1_FIELD_H */

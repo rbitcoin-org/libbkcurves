@@ -652,12 +652,12 @@ static void bk_zaddc(
     secp256k1_fe_sub(&f, ay, by, 1);        /* F = Y1 - Y2 (3) */
     g = *ay; secp256k1_fe_add(&g, by);      /* G = Y1 + Y2 (2) */
     secp256k1_fe_sqr(&c, &h);               /* C = H^2 (1) */
-    secp256k1_fe_mul(&w1, ax, &c);          /* W1 = X1*C (1) */
-    secp256k1_fe_mul(&w2, bx, &c);          /* W2 = X2*C (1) */
+    bk_fe_mul_low(&w1, &c, ax);             /* W1 = X1*C (1) */
+    bk_fe_mul_low(&w2, &c, bx);             /* W2 = X2*C (1) */
     secp256k1_fe_sqr(&d, &f);               /* D = F^2 (1) */
     secp256k1_fe_sqr(&e, &g);               /* E = G^2 (1) */
     secp256k1_fe_sub(&h3, &w1, &w2, 1);     /* H^3 = W1 - W2 (3) */
-    secp256k1_fe_mul(&a2, by, &h3);         /* A2 = Y2*H^3 (1) */
+    bk_fe_mul_low(&a2, by, &h3);            /* A2 = Y2*H^3 (1) */
     wsum = w1; secp256k1_fe_add(&wsum, &w2);/* W1 + W2 (2) */
 
     secp256k1_fe_sub(&x3, &d, &wsum, 2);    /* X(A+B) (4) */
@@ -691,9 +691,9 @@ static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1
     secp256k1_fe_sqr(&s, &a->y);
     secp256k1_fe_sqr(&l, &a->x);
     secp256k1_fe_mul_3_half(&l);
-    secp256k1_fe_mul(&p0x, &s, &a->x);
-    secp256k1_fe_sqr(&d2x, &l);
-    secp256k1_fe_sqr(&p0y, &s);
+    bk_fe_mul_low(&p0x, &s, &a->x);
+    bk_fe_sqr_low(&d2x, &l);
+    bk_fe_sqr_low(&p0y, &s);
     secp256k1_fe_sub2(&d2x, &d2x, &p0x, 1);
     secp256k1_fe_sub(&u, &p0x, &d2x, 4);
     secp256k1_fe_mul(&d2y, &u, &l);
@@ -705,11 +705,11 @@ static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1
     secp256k1_fe_sub(&h1, &p0x, &d2x, 1);
     secp256k1_fe_sub(&f, &p0y, &d2y, 1);
     secp256k1_fe_sqr(&c, &h1);
-    secp256k1_fe_mul(&w1, &p0x, &c);
-    secp256k1_fe_mul(&w2, &d2x, &c);
+    bk_fe_mul_low(&w1, &c, &p0x);
+    bk_fe_mul_low(&w2, &c, &d2x);
     secp256k1_fe_sub(&h3, &w1, &w2, 1);
-    secp256k1_fe_mul(&y2, &d2y, &h3);
-    secp256k1_fe_mul(&y1, &p0y, &h3);
+    bk_fe_mul_low(&y2, &d2y, &h3);
+    bk_fe_mul_low(&y1, &p0y, &h3);
     secp256k1_fe_sqr(&d, &f);
     wsum = w1; secp256k1_fe_add(&wsum, &w2);
     secp256k1_fe_sub(&x3, &d, &wsum, 2);
@@ -724,11 +724,11 @@ static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1
     secp256k1_fe_mul(r_base, &a->y, &h1);
 
     /* 3. Endomorphism x-coordinates at Z_1 (2M): wP, w2P, 2wP. */
-    secp256k1_fe_mul(&wPx, &w1, &secp256k1_const_beta);
+    bk_fe_mul_low(&wPx, &w1, &secp256k1_const_beta);
     u = w1; secp256k1_fe_add(&u, &wPx);
     secp256k1_fe_negate(&w2Px, &u, 2);
     secp256k1_fe_normalize_weak(&w2Px);
-    secp256k1_fe_mul(&twPx, &w2, &secp256k1_const_beta);
+    bk_fe_mul_low(&twPx, &w2, &secp256k1_const_beta);
 
     /* 4. 2x ZADDC (10M + 6S): {3P+wP, 3P-wP} and {3P+w2P, 3P-w2P}. */
     bk_zaddc(&pts[3], &pts[5], &h[0], &x3, &y3, &wPx, &y1);
@@ -740,11 +740,11 @@ static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1
         secp256k1_fe_sub(&h[2], &w1, &wPx, 1);
         f = y1; secp256k1_fe_mul_int(&f, 2);
         secp256k1_fe_sqr(&c, &h[2]);
-        secp256k1_fe_mul(&d2x, &w1, &c);
-        secp256k1_fe_mul(&d2y, &wPx, &c);
+        bk_fe_mul_low(&d2x, &c, &w1);
+        bk_fe_mul_low(&d2y, &c, &wPx);
         secp256k1_fe_sqr(&d, &f);
         secp256k1_fe_sub(&h3, &d2x, &d2y, 1);
-        secp256k1_fe_mul(&a1, &y1, &h3);
+        bk_fe_mul_low(&a1, &y1, &h3);
         wsum = d2x; secp256k1_fe_add(&wsum, &d2y);
         secp256k1_fe_sub(&px, &d, &wsum, 2);
         secp256k1_fe_sub(&u, &d2y, &px, 4);
@@ -759,11 +759,11 @@ static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1
         secp256k1_fe_sub(&h[3], &x3, &twPx, 1);
         f = y3; secp256k1_fe_add(&f, &y2);
         secp256k1_fe_sqr(&c, &h[3]);
-        secp256k1_fe_mul(&d2x, &x3, &c);
-        secp256k1_fe_mul(&d2y, &twPx, &c);
+        bk_fe_mul_low(&d2x, &c, &x3);
+        bk_fe_mul_low(&d2y, &c, &twPx);
         secp256k1_fe_sqr(&d, &f);
         secp256k1_fe_sub(&h3, &d2x, &d2y, 1);
-        secp256k1_fe_mul(&a2, &y2, &h3);
+        bk_fe_mul_low(&a2, &y2, &h3);
         wsum = d2x; secp256k1_fe_add(&wsum, &d2y);
         secp256k1_fe_sub(&px, &d, &wsum, 2);
         secp256k1_fe_sub(&u, &d2y, &px, 4);
@@ -774,13 +774,13 @@ static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1
 }
 
 static void bk_scale_pair(secp256k1_ge *p1, secp256k1_ge *p2, const secp256k1_fe *s) {
-    secp256k1_fe s2, s3;
+    secp256k1_fe s2, s3, tmp;
     bk_fe_sqr_low(&s2, s);
-    secp256k1_fe_mul(&s3, &s2, s);
-    secp256k1_fe_mul(&p1->x, &p1->x, &s2);
-    secp256k1_fe_mul(&p1->y, &p1->y, &s3);
-    secp256k1_fe_mul(&p2->x, &p2->x, &s2);
-    secp256k1_fe_mul(&p2->y, &p2->y, &s3);
+    bk_fe_mul_low(&s3, &s2, s);
+    bk_fe_mul_low(&tmp, &s2, &p1->x); p1->x = tmp;
+    bk_fe_mul_low(&tmp, &s3, &p1->y); p1->y = tmp;
+    bk_fe_mul_low(&tmp, &s2, &p2->x); p2->x = tmp;
+    bk_fe_mul_low(&tmp, &s3, &p2->y); p2->y = tmp;
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -983,51 +983,51 @@ static int bk_ecmult_verify_4d(
     /* Bring all 16 points to the single common Z = zR1 * allR * zP1 * allP. */
     secp256k1_fe_mul(&pR23, &hR[0], &hR[1]);
     secp256k1_fe_mul(&pR45, &hR[2], &hR[3]);
-    secp256k1_fe_mul(&allR, &pR23, &pR45);
-    secp256k1_fe_mul(&zRallR, &zR1, &allR);
+    bk_fe_mul_low(&allR, &pR23, &pR45);
+    bk_fe_mul_low(&zRallR, &zR1, &allR);
 
     secp256k1_fe_mul(&pP23, &hP[0], &hP[1]);
     secp256k1_fe_mul(&pP45, &hP[2], &hP[3]);
-    secp256k1_fe_mul(&allP, &pP23, &pP45);
-    secp256k1_fe_mul(&zPallP, &zP1, &allP);
+    bk_fe_mul_low(&allP, &pP23, &pP45);
+    bk_fe_mul_low(&zPallP, &zP1, &allP);
 
-    secp256k1_fe_mul(&Z, &zRallR, &zPallP);
+    bk_fe_mul_low(&Z, &zRallR, &zPallP);
 
-    secp256k1_fe_mul(&sc, &allR, &zPallP);
+    bk_fe_mul_low(&sc, &allR, &zPallP);
     bk_scale_pair(&pts[0], &pts[4], &sc);
 
-    secp256k1_fe_mul(&pR45_m, &pR45, &zPallP);
-    secp256k1_fe_mul(&sc, &hR[1], &pR45_m);
+    bk_fe_mul_low(&pR45_m, &pR45, &zPallP);
+    bk_fe_mul_low(&sc, &pR45_m, &hR[1]);
     bk_scale_pair(&pts[3], &pts[5], &sc);
-    secp256k1_fe_mul(&sc, &hR[0], &pR45_m);
+    bk_fe_mul_low(&sc, &pR45_m, &hR[0]);
     bk_scale_pair(&pts[2], &pts[6], &sc);
 
-    secp256k1_fe_mul(&pR23_m, &pR23, &zPallP);
-    secp256k1_fe_mul(&sc, &hR[3], &pR23_m);
+    bk_fe_mul_low(&pR23_m, &pR23, &zPallP);
+    bk_fe_mul_low(&sc, &pR23_m, &hR[3]);
     secp256k1_ge_set_ge_zinv(&pts[1], &pts[1], &sc);
-    secp256k1_fe_mul(&sc, &hR[2], &pR23_m);
+    bk_fe_mul_low(&sc, &pR23_m, &hR[2]);
     secp256k1_ge_set_ge_zinv(&pts[7], &pts[7], &sc);
 
-    secp256k1_fe_mul(&sc, &allP, &zRallR);
+    bk_fe_mul_low(&sc, &allP, &zRallR);
     bk_scale_pair(&pts[8], &pts[12], &sc);
 
-    secp256k1_fe_mul(&pP45_m, &pP45, &zRallR);
-    secp256k1_fe_mul(&sc, &hP[1], &pP45_m);
+    bk_fe_mul_low(&pP45_m, &pP45, &zRallR);
+    bk_fe_mul_low(&sc, &pP45_m, &hP[1]);
     bk_scale_pair(&pts[11], &pts[13], &sc);
-    secp256k1_fe_mul(&sc, &hP[0], &pP45_m);
+    bk_fe_mul_low(&sc, &pP45_m, &hP[0]);
     bk_scale_pair(&pts[10], &pts[14], &sc);
 
-    secp256k1_fe_mul(&pP23_m, &pP23, &zRallR);
-    secp256k1_fe_mul(&sc, &hP[3], &pP23_m);
+    bk_fe_mul_low(&pP23_m, &pP23, &zRallR);
+    bk_fe_mul_low(&sc, &pP23_m, &hP[3]);
     secp256k1_ge_set_ge_zinv(&pts[9], &pts[9], &sc);
-    secp256k1_fe_mul(&sc, &hP[2], &pP23_m);
+    bk_fe_mul_low(&sc, &pP23_m, &hP[2]);
     secp256k1_ge_set_ge_zinv(&pts[15], &pts[15], &sc);
 
     /* Fill x, beta*x, and beta^2*x = -(x + beta*x) (zero extra muls for beta^2!). */
     for (i = 0; i < 16; i++) {
         secp256k1_fe s;
         pre_x[0][i] = pts[i].x;
-        secp256k1_fe_mul(&pre_x[1][i], &pts[i].x, &secp256k1_const_beta);
+        bk_fe_mul_low(&pre_x[1][i], &pts[i].x, &secp256k1_const_beta);
         s = pre_x[0][i];
         secp256k1_fe_add(&s, &pre_x[1][i]);
         secp256k1_fe_negate(&pre_x[2][i], &s, 2);
@@ -1057,7 +1057,7 @@ static int bk_ecmult_verify_4d(
             }
             secp256k1_ge_from_storage(&tmpa, g_ops[g_pos].pt);
             if (g_ops[g_pos].beta) {
-                secp256k1_fe_mul(&tmpa.x, &tmpa.x, &secp256k1_const_beta);
+                bk_fe_mul_low(&tmpa.x, &tmpa.x, &secp256k1_const_beta);
             }
             bk_gej_add_zinv_xy_var(&r, &tmpa.x, &tmpa.y, (int)g_ops[g_pos].neg, &Z);
             g_pos++;
