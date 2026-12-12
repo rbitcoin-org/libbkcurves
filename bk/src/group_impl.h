@@ -294,14 +294,14 @@ static int secp256k1_ge_set_xo_var(secp256k1_ge *r, const secp256k1_fe *x, int o
     SECP256K1_FE_VERIFY(x);
 
     r->x = *x;
-    secp256k1_fe_sqr(&x2, x);
-    secp256k1_fe_mul(&x3, x, &x2);
+    bk_fe_sqr_low(&x2, x);
+    bk_fe_mul_low(&x3, &x2, x);
     r->infinity = 0;
     secp256k1_fe_add_int(&x3, SECP256K1_B);
     ret = secp256k1_fe_sqrt(&r->y, &x3);
     secp256k1_fe_normalize_var(&r->y);
     if (secp256k1_fe_is_odd(&r->y) != odd) {
-        secp256k1_fe_negate(&r->y, &r->y, 1);
+        bk_fe_neg_m1_tight(&r->y, &r->y);
     }
 
     SECP256K1_GE_VERIFY(r);
@@ -702,7 +702,7 @@ static BK_NOINLINE void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *
         i = r->y;
         secp256k1_fe_add(&i, &s2);
     } else {
-        secp256k1_fe_sub(&i, &r->y, &s2, 1);
+        bk_fe_sub_m1_tight(&i, &r->y, &s2);
     }
     if (EXPECT(secp256k1_fe_normalizes_to_zero_var(&h), 0)) {
         if (secp256k1_fe_normalizes_to_zero_var(&i)) {
@@ -757,7 +757,7 @@ static BK_NOINLINE void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1
         i = r->y;
         secp256k1_fe_add(&i, &s2);
     } else {
-        secp256k1_fe_sub(&i, &r->y, &s2, 1);
+        bk_fe_sub_m1_tight(&i, &r->y, &s2);
     }
     if (EXPECT(secp256k1_fe_normalizes_to_zero_var(&h), 0)) {
         if (secp256k1_fe_normalizes_to_zero_var(&i)) {

@@ -369,4 +369,7 @@ static void secp256k1_fe_verify_magnitude(const secp256k1_fe *a, int m);
  *  limbs <= 15*M+256 (top <= 15*TOPM+256). r must not alias b. */
 static void bk_fe_mul_low(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b);
 
+/** Fast squaring when a has limbs <= 3*M+256 (top <= 4*TOPM). */
+static void bk_fe_sqr_low(secp256k1_fe *r, const secp256k1_fe *a);
+
 #endif /* SECP256K1_FIELD_H */

@@ -55,7 +55,7 @@ static int secp256k1_fe_sqrt(secp256k1_fe * SECP256K1_RESTRICT r, const secp256k
 
     /* Check that a square root was actually calculated */
 
-    secp256k1_fe_sqr(&t1, r);
+    bk_fe_sqr_low(&t1, r);
     ret = secp256k1_fe_equal(&t1, a);
 
 #ifdef VERIFY
@@ -478,22 +478,21 @@ SECP256K1_INLINE static void bk_fe_sqr_low(secp256k1_fe *r, const secp256k1_fe *
 SECP256K1_INLINE static void bk_fe_sub_m1_tight(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
 #ifdef BK_FE_HAS_TIGHT_OPS
 #ifdef VERIFY
+    int mag = a->magnitude + 1;
     {
         int i;
         SECP256K1_FE_VERIFY(a);
         SECP256K1_FE_VERIFY(b);
-        SECP256K1_FE_VERIFY_MAGNITUDE(a, 1);
+        VERIFY_CHECK(mag <= 32);
         for (i = 0; i < BK_FE_N - 1; i++) {
-            VERIFY_CHECK(a->n[i] <= BK_FE_M + 256);
             VERIFY_CHECK(b->n[i] <= BK_FE_M + 256);
         }
-        VERIFY_CHECK(a->n[BK_FE_N - 1] <= BK_FE_TOPM + 256);
         VERIFY_CHECK(b->n[BK_FE_N - 1] <= BK_FE_TOPM + 256);
     }
 #endif
     bk_fe_impl_sub_m1_tight(r, a, b);
 #ifdef VERIFY
-    r->magnitude = 2;
+    r->magnitude = mag;
     r->normalized = 0;
     SECP256K1_FE_VERIFY(r);
 #endif

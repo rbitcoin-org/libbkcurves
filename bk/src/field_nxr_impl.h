@@ -497,7 +497,7 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
         secp256k1_fe_sqr(&a2, a);                 /* a^2 */
         secp256k1_fe_mul(&odd[1], &a2, a);        /* x2 = a^3 */
         bk_fe_mul_low(&odd[2], &odd[1], &a2);     /* a^5 */
-        secp256k1_fe_sqr(&t, &odd[1]);
+        bk_fe_sqr_low(&t, &odd[1]);
         secp256k1_fe_mul(&odd[3], &t, a);         /* x3 = a^7 */
         t = odd[3]; bk_fe_sqr_n_inner(&t, 2);
 #ifdef VERIFY
