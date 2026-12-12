@@ -223,6 +223,35 @@ static void test_field(void) {
         secp256k1_fe_get_bounds(&r, 8);
         secp256k1_fe_add_int(&r, 7);
         CHECK_T(fe_is(&r, td_fe_bounds[8]), "bounds(8) + 7", 8);
+        /* Regression test: fe_is_square_var accepts inputs up to magnitude 32
+         * (including unnormalized values with magnitude > 8, e.g. from
+         * ge_x_frac_on_curve_var when B = 14). Runs with and without VERIFY. */
+        {
+            secp256k1_fe hi, hi_norm;
+            int k;
+            secp256k1_fe_get_bounds(&hi, 32);
+            hi_norm = hi;
+            secp256k1_fe_normalize_var(&hi_norm);
+            CHECK_T(secp256k1_fe_is_square_var(&hi) == secp256k1_fe_is_square_var(&hi_norm),
+                    "is_square_var bounds(32)", 0);
+            for (k = 0; k < TD_FE_COUNT; k++) {
+                secp256k1_fe base, scaled, norm;
+                load(&base, td_fe_a[k]);
+                /* Construct magnitude 15 (= 1 + 14) and magnitude 32 inputs. */
+                scaled = base;
+                secp256k1_fe_mul_int(&scaled, 15);
+                norm = scaled;
+                secp256k1_fe_normalize_var(&norm);
+                CHECK_T(secp256k1_fe_is_square_var(&scaled) == secp256k1_fe_is_square_var(&norm),
+                        "is_square_var mag 15", k);
+                scaled = base;
+                secp256k1_fe_mul_int(&scaled, 32);
+                norm = scaled;
+                secp256k1_fe_normalize_var(&norm);
+                CHECK_T(secp256k1_fe_is_square_var(&scaled) == secp256k1_fe_is_square_var(&norm),
+                        "is_square_var mag 32", k);
+            }
+        }
     }
     {
         int i;

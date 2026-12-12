@@ -728,8 +728,9 @@ static void secp256k1_fe_impl_inv_var(secp256k1_fe *r, const secp256k1_fe *x) {
 }
 
 static int secp256k1_fe_impl_is_square_var(const secp256k1_fe *x) {
-    secp256k1_fe t;
-    bk_fe_pow_schedule(&t, x, BK_FE_POW_LEGENDRE_ONES, BK_FE_POW_LEGENDRE_LOWBITS, BK_FE_POW_LEGENDRE_LOW);
+    secp256k1_fe xn = *x, t;
+    secp256k1_fe_normalize_weak(&xn);
+    bk_fe_pow_schedule(&t, &xn, BK_FE_POW_LEGENDRE_ONES, BK_FE_POW_LEGENDRE_LOWBITS, BK_FE_POW_LEGENDRE_LOW);
     secp256k1_fe_impl_normalize_var(&t);
     /* Euler's criterion: 1 for non-zero squares, 0 for zero. */
     {
