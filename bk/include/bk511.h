@@ -23,7 +23,7 @@ typedef struct {
 
 /** Build the precomputed tables. Call once before any other function; later
  *  calls do nothing. Not thread-safe: finish it before other threads verify.
- *  Returns 1. */
+ *  Always returns 1. */
 int bk511_init(void);
 
 /** Decode a 64-byte public key (x with the y parity in the top bit).

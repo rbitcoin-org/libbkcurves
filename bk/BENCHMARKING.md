@@ -7,12 +7,17 @@ set the sigop weights in the BIP drafts.
 
 ## What you need
 
-- A 64-bit machine: x86-64 or ARM64, on Linux, macOS or BSD.
-- A C compiler with `__int128`: gcc or clang. MSVC is not supported.
-- `make` and `git`. Python is not needed.
+- A C89 compiler: gcc, clang, or MSVC.
+  - On 64-bit gcc/clang, `libbkcurves` uses `__int128` (`7×55` / `9×57` limbs).
+  - On 64-bit MSVC (`x64`), it uses upstream's `SECP256K1_INT128_STRUCT` (`_umul128`).
+  - On 32-bit targets (or when forced with `-DUSE_FORCE_WIDEMUL_INT64`), it falls
+    back to the portable 32-bit path (`15×26` / `20×26` limbs and `modinv32`).
+- GNU `make` (`gmake` on the BSDs) and `git` on Unix-like systems. Python is not needed.
 
-So far it has only been tested with gcc 15 on x86-64 Linux. If it does not
-build on your machine, the error output is a useful result too: send it.
+It is tested on Linux x86-64, Linux ARM64 (gcc and clang), Apple Silicon macOS,
+Linux 32-bit fallback (`INT64`), and Windows MSVC (x64 `INT128_STRUCT` and
+32-bit `INT64` fallback) by the `bk bench` GitHub Actions workflow. If it does
+not build on your machine, the error output is a useful result too: send it.
 
 ## Run it
 
@@ -51,9 +56,9 @@ Each run overwrites the results file. Rename the file between runs.
 
 ```
                         key parse     verify parse+verify    ratio   weight
-secp256k1 (BIP 340)          3.64      23.37        26.91     1.00       50
-bk383                        7.96      61.01        69.36     2.58      129
-bk511                       13.80     116.09       129.92     4.83      241
+secp256k1 (BIP 340)          3.53      22.67        26.36     1.00       50
+bk383                        7.19      49.17        56.73     2.15      108
+bk511                       12.68      87.04       100.43     3.81      191
 ```
 
 - **key parse**: decoding a public key, which includes a square root.
@@ -64,7 +69,11 @@ bk511                       13.80     116.09       129.92     4.83      241
 - **weight**: 50 × ratio. It is the sigops budget the key would charge,
   against 50 for BIP 340.
 
-The table above was measured on an Intel Core Ultra 7 258V with gcc 15.3 at -O2.
+Both `bk383` (7×55 limbs) and `bk511` (9×57 limbs) are strictly portable C
+(no assembly). On x86-64, upstream libsecp256k1 is built with its own x86-64
+assembly (`USE_ASM_X86_64`), as its configure script does by default. Building
+with `CFLAGS="-O2 -DUSE_FORCE_WIDEMUL_INT64"` benchmarks the 32-bit fallback
+(15×26 / 20×26 limbs) against 32-bit libsecp256k1 (10×26 limbs).
 
 `fe_bench` times single field operations. It first runs the generic code at
 secp256k1's size, so you can see that the generic code matches upstream there.

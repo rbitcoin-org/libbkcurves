@@ -16,12 +16,17 @@ export CC CFLAGS
 host=$(uname -n 2>/dev/null | cut -d. -f1)
 out="bench-results-${host:-host}.txt"
 
-cpu=unknown
-if [ -r /proc/cpuinfo ]; then
-    cpu=$(grep -m1 -E 'model name|Model|Hardware' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')
-elif command -v sysctl >/dev/null 2>&1; then
-    cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo unknown)
+cpu=""
+if command -v sysctl >/dev/null 2>&1; then
+    cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
 fi
+if [ -z "$cpu" ] && command -v lscpu >/dev/null 2>&1; then
+    cpu=$(lscpu | grep -m1 -E '^Model name' | cut -d: -f2- | sed 's/^ *//')
+fi
+if [ -z "$cpu" ] && [ -r /proc/cpuinfo ]; then
+    cpu=$(grep -m1 -E 'model name|Model|Hardware' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')
+fi
+cpu=${cpu:-unknown}
 
 # Pin to one core on Linux when taskset is there; it steadies the numbers.
 pin=""
@@ -53,3 +58,4 @@ make check >/dev/null
 cat "$out"
 echo
 echo "Saved to bk/$out. Please send that file back."
+if [ -n "$BENCH_OUT_NAME" ]; then cp "$out" "$BENCH_OUT_NAME"; fi
