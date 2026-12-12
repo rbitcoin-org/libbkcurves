@@ -7,315 +7,336 @@
 #ifndef SECP256K1_SCALAR_IMPL_H
 #define SECP256K1_SCALAR_IMPL_H
 
-#ifdef VERIFY
-#include <string.h>
-#endif
-
 #include "scalar.h"
 #include "util.h"
+#include "int128.h"
+#include "int128_impl.h"
 
-#if defined(EXHAUSTIVE_TEST_ORDER)
-#include "scalar_low_impl.h"
-#elif defined(SECP256K1_WIDEMUL_INT128)
-#include "scalar_4x64_impl.h"
-#elif defined(SECP256K1_WIDEMUL_INT64)
-#include "scalar_8x32_impl.h"
-#else
-#error "Please select wide multiplication implementation"
-#endif
+/* Generic scalars modulo n = 2^BITS - NC, as BK_SC_WORDS 64-bit words.
+ * This replaces upstream's scalar_4x64 / scalar_8x32 / scalar_low. NC is
+ * about 2^193 (bk383) or 2^255 (bk511), so reduction folds the bits above
+ * BITS with NC in a fixed number of rounds (secp256k1_scalar_reduce_wide). */
 
-static const secp256k1_scalar secp256k1_scalar_one = SECP256K1_SCALAR_CONST(0, 0, 0, 0, 0, 0, 0, 1);
-static const secp256k1_scalar secp256k1_scalar_zero = SECP256K1_SCALAR_CONST(0, 0, 0, 0, 0, 0, 0, 0);
+#define BK_SC_BYTES BK_FE_BYTES
+#define BK_SC_TOPBITS (BK_SC_BITS - 64 * (BK_SC_WORDS - 1))
+
+static const uint64_t bk_sc_n[BK_SC_WORDS] = BK_SC_N;
+static const uint64_t bk_sc_nc[BK_SC_NC_WORDS] = BK_SC_NC;
+
+static const secp256k1_scalar secp256k1_scalar_one = {{1}};
+static const secp256k1_scalar secp256k1_scalar_zero = {{0}};
+
+/* r = a + ~b + cin over BK_SC_WORDS words (a - b when cin = 1). Returns the
+ * carry out, which is 1 exactly when a >= b (for cin = 1). */
+static uint64_t bk_sc_sub(uint64_t *r, const uint64_t *a, const uint64_t *b) {
+    secp256k1_uint128 t;
+    int i;
+    secp256k1_u128_from_u64(&t, 1);
+    for (i = 0; i < BK_SC_WORDS; i++) {
+        secp256k1_u128_accum_u64(&t, a[i]);
+        secp256k1_u128_accum_u64(&t, ~b[i]);
+        r[i] = secp256k1_u128_to_u64(&t);
+        secp256k1_u128_rshift(&t, 64);
+    }
+    return secp256k1_u128_to_u64(&t);
+}
+
+/* Constant time: if a >= n, a -= n. Returns 1 if it subtracted. */
+static int bk_sc_reduce_once(uint64_t *a) {
+    uint64_t t[BK_SC_WORDS], mask;
+    int i;
+    mask = -bk_sc_sub(t, a, bk_sc_n);
+    for (i = 0; i < BK_SC_WORDS; i++) a[i] = (t[i] & mask) | (a[i] & ~mask);
+    return (int)(mask & 1);
+}
 
 SECP256K1_INLINE static void secp256k1_scalar_clear(secp256k1_scalar *r) {
     secp256k1_memclear_explicit(r, sizeof(secp256k1_scalar));
 }
 
-static int secp256k1_scalar_set_b32_seckey(secp256k1_scalar *r, const unsigned char *bin) {
-    int overflow;
-    secp256k1_scalar_set_b32(r, bin, &overflow);
+static void secp256k1_scalar_verify(const secp256k1_scalar *r) {
+#ifdef VERIFY
+    uint64_t t[BK_SC_WORDS];
+    VERIFY_CHECK(bk_sc_sub(t, r->d, bk_sc_n) == 0); /* r < n */
+#endif
+    (void)r;
+}
 
+SECP256K1_INLINE static uint32_t secp256k1_scalar_get_bits_limb32(const secp256k1_scalar *a, unsigned int offset, unsigned int count) {
+    SECP256K1_SCALAR_VERIFY(a);
+    VERIFY_CHECK(count > 0 && count <= 32);
+    VERIFY_CHECK((offset + count - 1) >> 6 == offset >> 6);
+    return (a->d[offset >> 6] >> (offset & 0x3F)) & (0xFFFFFFFF >> (32 - count));
+}
+
+SECP256K1_INLINE static uint32_t secp256k1_scalar_get_bits_var(const secp256k1_scalar *a, unsigned int offset, unsigned int count) {
+    SECP256K1_SCALAR_VERIFY(a);
+    VERIFY_CHECK(count > 0 && count <= 32);
+    VERIFY_CHECK(offset + count <= 64 * BK_SC_WORDS);
+    if ((offset + count - 1) >> 6 == offset >> 6) {
+        return secp256k1_scalar_get_bits_limb32(a, offset, count);
+    } else {
+        VERIFY_CHECK((offset >> 6) + 1 < BK_SC_WORDS);
+        return ((a->d[offset >> 6] >> (offset & 0x3F)) | (a->d[(offset >> 6) + 1] << (64 - (offset & 0x3F)))) & (0xFFFFFFFF >> (32 - count));
+    }
+}
+
+/* Reduce a 2*WORDS-word value below 2^(2*BITS) modulo n, in constant time.
+ * Each round replaces hi*2^BITS + lo by lo + hi*NC. NC is below
+ * 2^(BITS/2 + 2) for both curves, so three rounds leave a value below 2n
+ * (gen_curve.py does not need to check this: tests.c covers the maximum
+ * product (n-1)^2), and one conditional subtraction finishes. */
+static void secp256k1_scalar_reduce_wide(secp256k1_scalar *r, const uint64_t *w) {
+    uint64_t v[2 * BK_SC_WORDS], hi[2 * BK_SC_WORDS];
+    int round, i, j;
+    for (i = 0; i < 2 * BK_SC_WORDS; i++) v[i] = w[i];
+    for (round = 0; round < 3; round++) {
+        /* hi = v >> BITS, v = v mod 2^BITS */
+        for (i = 0; i < 2 * BK_SC_WORDS; i++) {
+            int s = BK_SC_BITS + 64 * i, k = s >> 6, sh = s & 63;
+            uint64_t x = 0;
+            if (k < 2 * BK_SC_WORDS) x = v[k] >> sh;
+            if (sh != 0 && k + 1 < 2 * BK_SC_WORDS) x |= v[k + 1] << (64 - sh);
+            hi[i] = x;
+        }
+        for (i = BK_SC_WORDS; i < 2 * BK_SC_WORDS; i++) v[i] = 0;
+        v[BK_SC_WORDS - 1] &= (UINT64_MAX >> (64 - BK_SC_TOPBITS));
+        /* v += hi * NC */
+        for (j = 0; j < BK_SC_NC_WORDS; j++) {
+            secp256k1_uint128 c;
+            secp256k1_u128_from_u64(&c, 0);
+            for (i = 0; i + j < 2 * BK_SC_WORDS; i++) {
+                secp256k1_u128_accum_u64(&c, v[i + j]);
+                secp256k1_u128_accum_mul(&c, hi[i], bk_sc_nc[j]);
+                v[i + j] = secp256k1_u128_to_u64(&c);
+                secp256k1_u128_rshift(&c, 64);
+            }
+            VERIFY_CHECK(secp256k1_u128_to_u64(&c) == 0);
+        }
+    }
+    for (i = BK_SC_WORDS; i < 2 * BK_SC_WORDS; i++) VERIFY_CHECK(v[i] == 0);
+    bk_sc_reduce_once(v);
+    for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = v[i];
+    SECP256K1_SCALAR_VERIFY(r);
+}
+
+static void secp256k1_scalar_set_bytes(secp256k1_scalar *r, const unsigned char *bin, int *overflow) {
+    uint64_t w[2 * BK_SC_WORDS], t[BK_SC_WORDS];
+    int i, over;
+    for (i = 0; i < 2 * BK_SC_WORDS; i++) w[i] = 0;
+    for (i = 0; i < BK_SC_BYTES; i++) {
+        int bit = 8 * (BK_SC_BYTES - 1 - i);
+        w[bit >> 6] |= (uint64_t)bin[i] << (bit & 63);
+    }
+    over = (int)bk_sc_sub(t, w, bk_sc_n); /* value >= n */
+    secp256k1_scalar_reduce_wide(r, w);
+    if (overflow) *overflow = over;
+}
+
+static int secp256k1_scalar_set_bytes_seckey(secp256k1_scalar *r, const unsigned char *bin) {
+    int overflow;
+    secp256k1_scalar_set_bytes(r, bin, &overflow);
     SECP256K1_SCALAR_VERIFY(r);
     return (!overflow) & (!secp256k1_scalar_is_zero(r));
 }
 
-static void secp256k1_scalar_verify(const secp256k1_scalar *r) {
-    VERIFY_CHECK(secp256k1_scalar_check_overflow(r) == 0);
-
-    (void)r;
+SECP256K1_INLINE static void secp256k1_scalar_set_int(secp256k1_scalar *r, unsigned int v) {
+    int i;
+    r->d[0] = v;
+    for (i = 1; i < BK_SC_WORDS; i++) r->d[i] = 0;
 }
 
-#if defined(EXHAUSTIVE_TEST_ORDER)
-/* Begin of section generated by sage/gen_exhaustive_groups.sage. */
-#  if EXHAUSTIVE_TEST_ORDER == 7
-#    define EXHAUSTIVE_TEST_LAMBDA 2
-#  elif EXHAUSTIVE_TEST_ORDER == 13
-#    define EXHAUSTIVE_TEST_LAMBDA 9
-#  elif EXHAUSTIVE_TEST_ORDER == 199
-#    define EXHAUSTIVE_TEST_LAMBDA 92
-#  else
-#    error No known lambda for the specified exhaustive test group order.
-#  endif
-/* End of section generated by sage/gen_exhaustive_groups.sage. */
+static void secp256k1_scalar_get_bytes(unsigned char *bin, const secp256k1_scalar *a) {
+    int i;
+    SECP256K1_SCALAR_VERIFY(a);
+    for (i = 0; i < BK_SC_BYTES; i++) {
+        int bit = 8 * (BK_SC_BYTES - 1 - i);
+        bin[i] = (unsigned char)(a->d[bit >> 6] >> (bit & 63));
+    }
+}
 
-/**
- * Find r1 and r2 given k, such that r1 + r2 * lambda == k mod n; unlike in the
- * full case we don't bother making r1 and r2 be small, we just want them to be
- * nontrivial to get full test coverage for the exhaustive tests. We therefore
- * (arbitrarily) set r2 = k + 5 (mod n) and r1 = k - r2 * lambda (mod n).
- */
-static void secp256k1_scalar_split_lambda(secp256k1_scalar * SECP256K1_RESTRICT r1, secp256k1_scalar * SECP256K1_RESTRICT r2, const secp256k1_scalar * SECP256K1_RESTRICT k) {
+static int secp256k1_scalar_add(secp256k1_scalar *r, const secp256k1_scalar *a, const secp256k1_scalar *b) {
+    secp256k1_uint128 c;
+    uint64_t t[BK_SC_WORDS];
+    int i, over;
+    SECP256K1_SCALAR_VERIFY(a);
+    SECP256K1_SCALAR_VERIFY(b);
+    /* a + b < 2n < 2^(64*WORDS), as BITS < 64*WORDS for both curves. */
+    secp256k1_u128_from_u64(&c, 0);
+    for (i = 0; i < BK_SC_WORDS; i++) {
+        secp256k1_u128_accum_u64(&c, a->d[i]);
+        secp256k1_u128_accum_u64(&c, b->d[i]);
+        t[i] = secp256k1_u128_to_u64(&c);
+        secp256k1_u128_rshift(&c, 64);
+    }
+    VERIFY_CHECK(secp256k1_u128_to_u64(&c) == 0);
+    over = bk_sc_reduce_once(t);
+    for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = t[i];
+    SECP256K1_SCALAR_VERIFY(r);
+    return over;
+}
+
+static void bk_sc_mul_wide(uint64_t *w, const uint64_t *a, int an, const uint64_t *b, int bn) {
+    int i, j;
+    for (i = 0; i < an + bn; i++) w[i] = 0;
+    for (i = 0; i < an; i++) {
+        secp256k1_uint128 c;
+        secp256k1_u128_from_u64(&c, 0);
+        for (j = 0; j < bn; j++) {
+            secp256k1_u128_accum_u64(&c, w[i + j]);
+            secp256k1_u128_accum_mul(&c, a[i], b[j]);
+            w[i + j] = secp256k1_u128_to_u64(&c);
+            secp256k1_u128_rshift(&c, 64);
+        }
+        w[i + bn] = secp256k1_u128_to_u64(&c);
+    }
+}
+
+static void secp256k1_scalar_mul(secp256k1_scalar *r, const secp256k1_scalar *a, const secp256k1_scalar *b) {
+    uint64_t w[2 * BK_SC_WORDS];
+    SECP256K1_SCALAR_VERIFY(a);
+    SECP256K1_SCALAR_VERIFY(b);
+    bk_sc_mul_wide(w, a->d, BK_SC_WORDS, b->d, BK_SC_WORDS);
+    secp256k1_scalar_reduce_wide(r, w);
+}
+
+static void secp256k1_scalar_negate(secp256k1_scalar *r, const secp256k1_scalar *a) {
+    uint64_t t[BK_SC_WORDS], nonzero = 0;
+    int i;
+    SECP256K1_SCALAR_VERIFY(a);
+    for (i = 0; i < BK_SC_WORDS; i++) nonzero |= a->d[i];
+    nonzero = -(uint64_t)(nonzero != 0);
+    bk_sc_sub(t, bk_sc_n, a->d);
+    for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = t[i] & nonzero;
+    SECP256K1_SCALAR_VERIFY(r);
+}
+
+SECP256K1_INLINE static int secp256k1_scalar_is_zero(const secp256k1_scalar *a) {
+    uint64_t z = 0;
+    int i;
+    SECP256K1_SCALAR_VERIFY(a);
+    for (i = 0; i < BK_SC_WORDS; i++) z |= a->d[i];
+    return z == 0;
+}
+
+SECP256K1_INLINE static int secp256k1_scalar_is_one(const secp256k1_scalar *a) {
+    uint64_t z = a->d[0] ^ 1;
+    int i;
+    SECP256K1_SCALAR_VERIFY(a);
+    for (i = 1; i < BK_SC_WORDS; i++) z |= a->d[i];
+    return z == 0;
+}
+
+SECP256K1_INLINE static int secp256k1_scalar_is_even(const secp256k1_scalar *a) {
+    SECP256K1_SCALAR_VERIFY(a);
+    return !(a->d[0] & 1);
+}
+
+static int secp256k1_scalar_is_high(const secp256k1_scalar *a) {
+    /* a > (n-1)/2  <=>  2a >= n (n is odd). 2a < 2^(64*WORDS). */
+    uint64_t t[BK_SC_WORDS], u[BK_SC_WORDS];
+    int i;
+    SECP256K1_SCALAR_VERIFY(a);
+    for (i = BK_SC_WORDS - 1; i > 0; i--) t[i] = (a->d[i] << 1) | (a->d[i - 1] >> 63);
+    t[0] = a->d[0] << 1;
+    return (int)bk_sc_sub(u, t, bk_sc_n);
+}
+
+static int secp256k1_scalar_cond_negate(secp256k1_scalar *r, int flag) {
+    secp256k1_scalar neg;
+    SECP256K1_SCALAR_VERIFY(r);
+    secp256k1_scalar_negate(&neg, r);
+    secp256k1_scalar_cmov(r, &neg, flag);
+    return 2 * (flag == 0) - 1;
+}
+
+SECP256K1_INLINE static int secp256k1_scalar_eq(const secp256k1_scalar *a, const secp256k1_scalar *b) {
+    uint64_t z = 0;
+    int i;
+    SECP256K1_SCALAR_VERIFY(a);
+    SECP256K1_SCALAR_VERIFY(b);
+    for (i = 0; i < BK_SC_WORDS; i++) z |= a->d[i] ^ b->d[i];
+    return z == 0;
+}
+
+static void secp256k1_scalar_split_half(secp256k1_scalar *r1, secp256k1_scalar *r2, const secp256k1_scalar *k) {
+    int i;
     SECP256K1_SCALAR_VERIFY(k);
-    VERIFY_CHECK(r1 != k);
-    VERIFY_CHECK(r2 != k);
-    VERIFY_CHECK(r1 != r2);
-
-    *r2 = (*k + 5) % EXHAUSTIVE_TEST_ORDER;
-    *r1 = (*k + (EXHAUSTIVE_TEST_ORDER - *r2) * EXHAUSTIVE_TEST_LAMBDA) % EXHAUSTIVE_TEST_ORDER;
-
+    for (i = 0; i < BK_SC_WORDS; i++) {
+        int s = BK_SC_SPLIT_G + 64 * i, j = s >> 6, sh = s & 63;
+        uint64_t x = 0;
+        if (j < BK_SC_WORDS) x = k->d[j] >> sh;
+        if (sh != 0 && j + 1 < BK_SC_WORDS) x |= k->d[j + 1] << (64 - sh);
+        r2->d[i] = x;
+    }
+    for (i = 0; i < BK_SC_WORDS; i++) {
+        int lo = 64 * i;
+        if (lo + 64 <= BK_SC_SPLIT_G) r1->d[i] = k->d[i];
+        else if (lo < BK_SC_SPLIT_G) r1->d[i] = k->d[i] & (UINT64_MAX >> (64 - (BK_SC_SPLIT_G - lo)));
+        else r1->d[i] = 0;
+    }
     SECP256K1_SCALAR_VERIFY(r1);
     SECP256K1_SCALAR_VERIFY(r2);
 }
-#else
-/**
- * The Secp256k1 curve has an endomorphism, where lambda * (x, y) = (beta * x, y), where
- * lambda is: */
-static const secp256k1_scalar secp256k1_const_lambda = SECP256K1_SCALAR_CONST(
-    0x5363AD4CUL, 0xC05C30E0UL, 0xA5261C02UL, 0x8812645AUL,
-    0x122E22EAUL, 0x20816678UL, 0xDF02967CUL, 0x1B23BD72UL
-);
 
-#ifdef VERIFY
-static void secp256k1_scalar_split_lambda_verify(const secp256k1_scalar *r1, const secp256k1_scalar *r2, const secp256k1_scalar *k);
-#endif
+SECP256K1_INLINE static void secp256k1_scalar_cmov(secp256k1_scalar *r, const secp256k1_scalar *a, int flag) {
+    uint64_t mask0, mask1;
+    volatile int vflag = flag;
+    int i;
+    SECP256K1_SCALAR_VERIFY(a);
+    SECP256K1_CHECKMEM_CHECK_VERIFY(r->d, sizeof(r->d));
+    mask0 = vflag + ~((uint64_t)0);
+    mask1 = ~mask0;
+    for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = (r->d[i] & mask0) | (a->d[i] & mask1);
+    SECP256K1_SCALAR_VERIFY(r);
+}
+
+/* r = round(k * g / 2^shift), for the GLV constants g (BK_SC_GWORDS words). */
+static void bk_scalar_mul_shift(secp256k1_scalar *r, const secp256k1_scalar *k, const uint64_t *g, unsigned int shift) {
+    uint64_t w[BK_SC_WORDS + BK_SC_GWORDS];
+    int i;
+    secp256k1_uint128 c;
+    bk_sc_mul_wide(w, k->d, BK_SC_WORDS, g, BK_SC_GWORDS);
+    secp256k1_u128_from_u64(&c, (w[(shift - 1) >> 6] >> ((shift - 1) & 63)) & 1);
+    for (i = 0; i < BK_SC_WORDS; i++) {
+        int s = (int)shift + 64 * i, j = s >> 6, sh = s & 63;
+        uint64_t x = 0;
+        if (j < BK_SC_WORDS + BK_SC_GWORDS) x = w[j] >> sh;
+        if (sh != 0 && j + 1 < BK_SC_WORDS + BK_SC_GWORDS) x |= w[j + 1] << (64 - sh);
+        secp256k1_u128_accum_u64(&c, x);
+        r->d[i] = secp256k1_u128_to_u64(&c);
+        secp256k1_u128_rshift(&c, 64);
+    }
+    SECP256K1_SCALAR_VERIFY(r);
+}
 
 /*
- * Both lambda and beta are primitive cube roots of unity.  That is lambda^3 == 1 mod n and
- * beta^3 == 1 mod p, where n is the curve order and p is the field order.
- *
- * Furthermore, because (X^3 - 1) = (X - 1)(X^2 + X + 1), the primitive cube roots of unity are
- * roots of X^2 + X + 1.  Therefore lambda^2 + lambda == -1 mod n and beta^2 + beta == -1 mod p.
- * (The other primitive cube roots of unity are lambda^2 and beta^2 respectively.)
- *
- * Let l = -1/2 + i*sqrt(3)/2, the complex root of X^2 + X + 1. We can define a ring
- * homomorphism phi : Z[l] -> Z_n where phi(a + b*l) == a + b*lambda mod n. The kernel of phi
- * is a lattice over Z[l] (considering Z[l] as a Z-module). This lattice is generated by a
- * reduced basis {a1 + b1*l, a2 + b2*l} where
- *
- * - a1 =      {0x30,0x86,0xd2,0x21,0xa7,0xd4,0x6b,0xcd,0xe8,0x6c,0x90,0xe4,0x92,0x84,0xeb,0x15}
- * - b1 =     -{0xe4,0x43,0x7e,0xd6,0x01,0x0e,0x88,0x28,0x6f,0x54,0x7f,0xa9,0x0a,0xbf,0xe4,0xc3}
- * - a2 = {0x01,0x14,0xca,0x50,0xf7,0xa8,0xe2,0xf3,0xf6,0x57,0xc1,0x10,0x8d,0x9d,0x44,0xcf,0xd8}
- * - b2 =      {0x30,0x86,0xd2,0x21,0xa7,0xd4,0x6b,0xcd,0xe8,0x6c,0x90,0xe4,0x92,0x84,0xeb,0x15}
- *
- * "Guide to Elliptic Curve Cryptography" (Hankerson, Menezes, Vanstone) gives an algorithm
- * (algorithm 3.74) to find k1 and k2 given k, such that k1 + k2 * lambda == k mod n, and k1
- * and k2 are small in absolute value.
- *
- * The algorithm computes c1 = round(b2 * k / n) and c2 = round((-b1) * k / n), and gives
- * k1 = k - (c1*a1 + c2*a2) and k2 = -(c1*b1 + c2*b2). Instead, we use modular arithmetic, and
- * compute r2 = k2 mod n, and r1 = k1 mod n = (k - r2 * lambda) mod n, avoiding the need for
- * the constants a1 and a2.
- *
- * g1, g2 are precomputed constants used to replace division with a rounded multiplication
- * when decomposing the scalar for an endomorphism-based point multiplication.
- *
- * The possibility of using precomputed estimates is mentioned in "Guide to Elliptic Curve
- * Cryptography" (Hankerson, Menezes, Vanstone) in section 3.5.
- *
- * The derivation is described in the paper "Efficient Software Implementation of Public-Key
- * Cryptography on Sensor Networks Using the MSP430X Microcontroller" (Gouvea, Oliveira, Lopez),
- * Section 4.3 (here we use a somewhat higher-precision estimate):
- * d = a1*b2 - b1*a2
- * g1 = round(2^384 * b2/d)
- * g2 = round(2^384 * (-b1)/d)
- *
- * (Note that d is also equal to the curve order, n, here because [a1,b1] and [a2,b2]
- * can be found as outputs of the Extended Euclidean Algorithm on inputs n and lambda).
- *
- * The function below splits k into r1 and r2, such that
- * - r1 + lambda * r2 == k (mod n)
- * - either r1 < 2^128 or -r1 mod n < 2^128
- * - either r2 < 2^128 or -r2 mod n < 2^128
- *
- * See proof below.
+ * The GLV split, as upstream's secp256k1_scalar_split_lambda:
+ *   c1 = round(k*g1 / 2^shift), c2 = round(k*g2 / 2^shift)
+ *   r2 = c1*(-b1) + c2*(-b2), r1 = k + r2*(-lambda).
+ * bk/tools/gen_curve.py (glv_checks) checks the basis, recomputes g1 and g2,
+ * and bounds |r1|, |r2| below 2^BK_SC_HALF_BITS.
  */
 static void secp256k1_scalar_split_lambda(secp256k1_scalar * SECP256K1_RESTRICT r1, secp256k1_scalar * SECP256K1_RESTRICT r2, const secp256k1_scalar * SECP256K1_RESTRICT k) {
+    static const uint64_t g1[BK_SC_GWORDS] = BK_SC_G1;
+    static const uint64_t g2[BK_SC_GWORDS] = BK_SC_G2;
+    static const secp256k1_scalar minus_b1 = {BK_SC_MINUS_B1};
+    static const secp256k1_scalar minus_b2 = {BK_SC_MINUS_B2};
+    static const secp256k1_scalar minus_lambda = {BK_SC_MINUS_LAMBDA};
     secp256k1_scalar c1, c2;
-    static const secp256k1_scalar minus_b1 = SECP256K1_SCALAR_CONST(
-        0x00000000UL, 0x00000000UL, 0x00000000UL, 0x00000000UL,
-        0xE4437ED6UL, 0x010E8828UL, 0x6F547FA9UL, 0x0ABFE4C3UL
-    );
-    static const secp256k1_scalar minus_b2 = SECP256K1_SCALAR_CONST(
-        0xFFFFFFFFUL, 0xFFFFFFFFUL, 0xFFFFFFFFUL, 0xFFFFFFFEUL,
-        0x8A280AC5UL, 0x0774346DUL, 0xD765CDA8UL, 0x3DB1562CUL
-    );
-    static const secp256k1_scalar g1 = SECP256K1_SCALAR_CONST(
-        0x3086D221UL, 0xA7D46BCDUL, 0xE86C90E4UL, 0x9284EB15UL,
-        0x3DAA8A14UL, 0x71E8CA7FUL, 0xE893209AUL, 0x45DBB031UL
-    );
-    static const secp256k1_scalar g2 = SECP256K1_SCALAR_CONST(
-        0xE4437ED6UL, 0x010E8828UL, 0x6F547FA9UL, 0x0ABFE4C4UL,
-        0x221208ACUL, 0x9DF506C6UL, 0x1571B4AEUL, 0x8AC47F71UL
-    );
     SECP256K1_SCALAR_VERIFY(k);
     VERIFY_CHECK(r1 != k);
     VERIFY_CHECK(r2 != k);
     VERIFY_CHECK(r1 != r2);
-
-    /* these _var calls are constant time since the shift amount is constant */
-    secp256k1_scalar_mul_shift_var(&c1, k, &g1, 384);
-    secp256k1_scalar_mul_shift_var(&c2, k, &g2, 384);
+    bk_scalar_mul_shift(&c1, k, g1, BK_SC_GLV_SHIFT);
+    bk_scalar_mul_shift(&c2, k, g2, BK_SC_GLV_SHIFT);
     secp256k1_scalar_mul(&c1, &c1, &minus_b1);
     secp256k1_scalar_mul(&c2, &c2, &minus_b2);
     secp256k1_scalar_add(r2, &c1, &c2);
-    secp256k1_scalar_mul(r1, r2, &secp256k1_const_lambda);
-    secp256k1_scalar_negate(r1, r1);
+    secp256k1_scalar_mul(r1, r2, &minus_lambda);
     secp256k1_scalar_add(r1, r1, k);
-
     SECP256K1_SCALAR_VERIFY(r1);
     SECP256K1_SCALAR_VERIFY(r2);
-#ifdef VERIFY
-    secp256k1_scalar_split_lambda_verify(r1, r2, k);
-#endif
 }
-
-#ifdef VERIFY
-/*
- * Proof for secp256k1_scalar_split_lambda's bounds.
- *
- * Let
- *  - epsilon1 = 2^256 * |g1/2^384 - b2/d|
- *  - epsilon2 = 2^256 * |g2/2^384 - (-b1)/d|
- *  - c1 = round(k*g1/2^384)
- *  - c2 = round(k*g2/2^384)
- *
- * Lemma 1: |c1 - k*b2/d| < 2^-1 + epsilon1
- *
- *    |c1 - k*b2/d|
- *  =
- *    |c1 - k*g1/2^384 + k*g1/2^384 - k*b2/d|
- * <=   {triangle inequality}
- *    |c1 - k*g1/2^384| + |k*g1/2^384 - k*b2/d|
- *  =
- *    |c1 - k*g1/2^384| + k*|g1/2^384 - b2/d|
- * <    {rounding in c1 and 0 <= k < 2^256}
- *    2^-1 + 2^256 * |g1/2^384 - b2/d|
- *  =   {definition of epsilon1}
- *    2^-1 + epsilon1
- *
- * Lemma 2: |c2 - k*(-b1)/d| < 2^-1 + epsilon2
- *
- *    |c2 - k*(-b1)/d|
- *  =
- *    |c2 - k*g2/2^384 + k*g2/2^384 - k*(-b1)/d|
- * <=   {triangle inequality}
- *    |c2 - k*g2/2^384| + |k*g2/2^384 - k*(-b1)/d|
- *  =
- *    |c2 - k*g2/2^384| + k*|g2/2^384 - (-b1)/d|
- * <    {rounding in c2 and 0 <= k < 2^256}
- *    2^-1 + 2^256 * |g2/2^384 - (-b1)/d|
- *  =   {definition of epsilon2}
- *    2^-1 + epsilon2
- *
- * Let
- *  - k1 = k - c1*a1 - c2*a2
- *  - k2 = - c1*b1 - c2*b2
- *
- * Lemma 3: |k1| < (a1 + a2 + 1)/2 < 2^128
- *
- *    |k1|
- *  =   {definition of k1}
- *    |k - c1*a1 - c2*a2|
- *  =   {(a1*b2 - b1*a2)/n = 1}
- *    |k*(a1*b2 - b1*a2)/n - c1*a1 - c2*a2|
- *  =
- *    |a1*(k*b2/n - c1) + a2*(k*(-b1)/n - c2)|
- * <=   {triangle inequality}
- *    a1*|k*b2/n - c1| + a2*|k*(-b1)/n - c2|
- * <    {Lemma 1 and Lemma 2}
- *    a1*(2^-1 + epsilon1) + a2*(2^-1 + epsilon2)
- * <    {rounding up to an integer}
- *    (a1 + a2 + 1)/2
- * <    {rounding up to a power of 2}
- *    2^128
- *
- * Lemma 4: |k2| < (-b1 + b2)/2 + 1 < 2^128
- *
- *    |k2|
- *  =   {definition of k2}
- *    |- c1*a1 - c2*a2|
- *  =   {(b1*b2 - b1*b2)/n = 0}
- *    |k*(b1*b2 - b1*b2)/n - c1*b1 - c2*b2|
- *  =
- *    |b1*(k*b2/n - c1) + b2*(k*(-b1)/n - c2)|
- * <=   {triangle inequality}
- *    (-b1)*|k*b2/n - c1| + b2*|k*(-b1)/n - c2|
- * <    {Lemma 1 and Lemma 2}
- *    (-b1)*(2^-1 + epsilon1) + b2*(2^-1 + epsilon2)
- * <    {rounding up to an integer}
- *    (-b1 + b2)/2 + 1
- * <    {rounding up to a power of 2}
- *    2^128
- *
- * Let
- *  - r2 = k2 mod n
- *  - r1 = k - r2*lambda mod n.
- *
- * Notice that r1 is defined such that r1 + r2 * lambda == k (mod n).
- *
- * Lemma 5: r1 == k1 mod n.
- *
- *    r1
- * ==   {definition of r1 and r2}
- *    k - k2*lambda
- * ==   {definition of k2}
- *    k - (- c1*b1 - c2*b2)*lambda
- * ==
- *    k + c1*b1*lambda + c2*b2*lambda
- * ==  {a1 + b1*lambda == 0 mod n and a2 + b2*lambda == 0 mod n}
- *    k - c1*a1 - c2*a2
- * ==  {definition of k1}
- *    k1
- *
- * From Lemma 3, Lemma 4, Lemma 5 and the definition of r2, we can conclude that
- *
- *  - either r1 < 2^128 or -r1 mod n < 2^128
- *  - either r2 < 2^128 or -r2 mod n < 2^128.
- *
- * Q.E.D.
- */
-static void secp256k1_scalar_split_lambda_verify(const secp256k1_scalar *r1, const secp256k1_scalar *r2, const secp256k1_scalar *k) {
-    secp256k1_scalar s;
-    unsigned char buf1[32];
-    unsigned char buf2[32];
-
-    /* (a1 + a2 + 1)/2 is 0xa2a8918ca85bafe22016d0b917e4dd77 */
-    static const unsigned char k1_bound[32] = {
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0xa2, 0xa8, 0x91, 0x8c, 0xa8, 0x5b, 0xaf, 0xe2, 0x20, 0x16, 0xd0, 0xb9, 0x17, 0xe4, 0xdd, 0x77
-    };
-
-    /* (-b1 + b2)/2 + 1 is 0x8a65287bd47179fb2be08846cea267ed */
-    static const unsigned char k2_bound[32] = {
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x8a, 0x65, 0x28, 0x7b, 0xd4, 0x71, 0x79, 0xfb, 0x2b, 0xe0, 0x88, 0x46, 0xce, 0xa2, 0x67, 0xed
-    };
-
-    secp256k1_scalar_mul(&s, &secp256k1_const_lambda, r2);
-    secp256k1_scalar_add(&s, &s, r1);
-    VERIFY_CHECK(secp256k1_scalar_eq(&s, k));
-
-    secp256k1_scalar_negate(&s, r1);
-    secp256k1_scalar_get_b32(buf1, r1);
-    secp256k1_scalar_get_b32(buf2, &s);
-    VERIFY_CHECK(secp256k1_memcmp_var(buf1, k1_bound, 32) < 0 || secp256k1_memcmp_var(buf2, k1_bound, 32) < 0);
-
-    secp256k1_scalar_negate(&s, r2);
-    secp256k1_scalar_get_b32(buf1, r2);
-    secp256k1_scalar_get_b32(buf2, &s);
-    VERIFY_CHECK(secp256k1_memcmp_var(buf1, k2_bound, 32) < 0 || secp256k1_memcmp_var(buf2, k2_bound, 32) < 0);
-}
-#endif /* VERIFY */
-#endif /* !defined(EXHAUSTIVE_TEST_ORDER) */
 
 #endif /* SECP256K1_SCALAR_IMPL_H */
