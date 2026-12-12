@@ -425,11 +425,28 @@ static SECP256K1_INLINE void secp256k1_gej_double(secp256k1_gej *r, const secp25
     bk_fe_mul_low(&t, &s, &a->x);          /* T = X1*S (1) */
     bk_fe_sqr_low(&r->x, &l);              /* X3 = L^2 (1) */
     bk_fe_sqr_low(&s, &s);                 /* S' = S^2 (1) */
-    secp256k1_fe_sub2(&r->x, &r->x, &t, 1); /* X3 = L^2 - 2*T (4) */
-    secp256k1_fe_sub(&t, &t, &r->x, 4);    /* T' = T - X3 (6) */
-    secp256k1_fe_mul(&r->y, &t, &l);       /* Y3 = L*(T - X3) (1) */
-    secp256k1_fe_sub(&r->y, &r->y, &s, 1); /* Y3 = L*(T - X3) - S^2 (3) */
+    bk_fe_double_x_t(&r->x, &t);           /* X3 = L^2 - 2*T (3), T' = 3*T - L^2 (3) */
+    bk_fe_mul_low(&r->y, &l, &t);          /* Y3 = L*(T - X3) (1) */
+    bk_fe_sub_m1_tight(&r->y, &r->y, &s);  /* Y3 = L*(T - X3) - S^2 (2) */
 
+    SECP256K1_GEJ_VERIFY(r);
+}
+
+/* Doubling when a->y is guaranteed <= 3*M+256 (maintained by 4D verify loop). */
+static SECP256K1_INLINE void bk_gej_double_low(secp256k1_gej *r, const secp256k1_gej *a) {
+    secp256k1_fe l, s, t;
+    SECP256K1_GEJ_VERIFY(a);
+    r->infinity = a->infinity;
+    bk_fe_mul_low(&r->z, &a->z, &a->y);
+    bk_fe_sqr_low(&s, &a->y);
+    secp256k1_fe_sqr(&l, &a->x);
+    secp256k1_fe_mul_3_half(&l);
+    bk_fe_mul_low(&t, &s, &a->x);
+    bk_fe_sqr_low(&r->x, &l);
+    bk_fe_sqr_low(&s, &s);
+    bk_fe_double_x_t(&r->x, &t);
+    bk_fe_mul_low(&r->y, &l, &t);
+    bk_fe_sub_m1_tight(&r->y, &r->y, &s);
     SECP256K1_GEJ_VERIFY(r);
 }
 
@@ -660,7 +677,7 @@ static void secp256k1_gej_add_zinv_var(secp256k1_gej *r, const secp256k1_gej *a,
 
 /* Specialized in-place mixed addition r += (bx, neg_y ? -by : by) for 4D verify.
  * Avoids copying b into a temporary secp256k1_ge and handles neg_y via fe_add. */
-static void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const secp256k1_fe *by, int neg_y) {
+static BK_NOINLINE void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const secp256k1_fe *by, int neg_y) {
     secp256k1_fe z12, u2, s2, h, i, h2, h3, t;
     SECP256K1_GEJ_VERIFY(r);
     SECP256K1_FE_VERIFY(bx);
@@ -670,7 +687,7 @@ static void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const se
         r->infinity = 0;
         r->x = *bx;
         r->y = *by;
-        if (neg_y) secp256k1_fe_negate(&r->y, &r->y, 1);
+        if (neg_y) bk_fe_neg_m1_tight(&r->y, &r->y);
         secp256k1_fe_set_int(&r->z, 1);
         SECP256K1_GEJ_VERIFY(r);
         return;
@@ -702,18 +719,15 @@ static void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const se
     bk_fe_mul_low(&t, &h2, &r->x);
 
     secp256k1_fe_sqr(&r->x, &i);
-    secp256k1_fe_sub2(&r->x, &r->x, &t, 1);
-    secp256k1_fe_sub(&r->x, &r->x, &h3, 1);
-
-    secp256k1_fe_sub(&t, &r->x, &t, 1);
+    bk_fe_add_x_t(&r->x, &t, &h3);
     bk_fe_mul_low(&h3, &h3, &r->y);
     secp256k1_fe_mul(&r->y, &t, &i);
-    secp256k1_fe_sub(&r->y, &r->y, &h3, 1);
+    bk_fe_sub_m1_tight(&r->y, &r->y, &h3);
     SECP256K1_GEJ_VERIFY(r);
 }
 
 /* Specialized in-place zinv addition r += (bx, neg_y ? -by : by, 1/bzinv) for 4D verify. */
-static void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const secp256k1_fe *by, int neg_y, const secp256k1_fe *bzinv) {
+static BK_NOINLINE void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const secp256k1_fe *by, int neg_y, const secp256k1_fe *bzinv) {
     secp256k1_fe az, z12, u2, s2, h, i, h2, h3, t;
     SECP256K1_GEJ_VERIFY(r);
     SECP256K1_FE_VERIFY(bx);
@@ -727,7 +741,7 @@ static void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, con
         secp256k1_fe_mul(&bzinv3, &bzinv2, bzinv);
         secp256k1_fe_mul(&r->x, bx, &bzinv2);
         secp256k1_fe_mul(&r->y, by, &bzinv3);
-        if (neg_y) secp256k1_fe_negate(&r->y, &r->y, 1);
+        if (neg_y) bk_fe_neg_m1_tight(&r->y, &r->y);
         secp256k1_fe_set_int(&r->z, 1);
         SECP256K1_GEJ_VERIFY(r);
         return;
@@ -760,13 +774,10 @@ static void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, con
     bk_fe_mul_low(&t, &h2, &r->x);
 
     secp256k1_fe_sqr(&r->x, &i);
-    secp256k1_fe_sub2(&r->x, &r->x, &t, 1);
-    secp256k1_fe_sub(&r->x, &r->x, &h3, 1);
-
-    secp256k1_fe_sub(&t, &r->x, &t, 1);
+    bk_fe_add_x_t(&r->x, &t, &h3);
     bk_fe_mul_low(&h3, &h3, &r->y);
     secp256k1_fe_mul(&r->y, &t, &i);
-    secp256k1_fe_sub(&r->y, &r->y, &h3, 1);
+    bk_fe_sub_m1_tight(&r->y, &r->y, &h3);
     SECP256K1_GEJ_VERIFY(r);
 }
 

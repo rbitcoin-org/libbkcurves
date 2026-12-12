@@ -682,7 +682,7 @@ static void bk_zaddc(
  *   pts[1]=P-wP                        at Z_1 * h[2]
  *   pts[7]=3P-2wP                      at Z_1 * h[3]
  * Writes r_base = a->y * h1 (so Z_1 = Z_a * r_base). Cost: 27M + 16S. */
-static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1_fe *r_base, const secp256k1_ge *a) {
+static BK_NOINLINE void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1_fe *r_base, const secp256k1_ge *a) {
     secp256k1_fe s, l, p0x, p0y, d2x, d2y, u;
     secp256k1_fe h1, f, c, w1, w2, h3, y1, y2, d, wsum, x3, y3;
     secp256k1_fe wPx, w2Px, twPx;
@@ -773,7 +773,7 @@ static void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4], secp256k1
     }
 }
 
-static void bk_scale_pair(secp256k1_ge *p1, secp256k1_ge *p2, const secp256k1_fe *s) {
+static BK_NOINLINE void bk_scale_pair(secp256k1_ge *p1, secp256k1_ge *p2, const secp256k1_fe *s) {
     secp256k1_fe s2, s3, tmp;
     bk_fe_sqr_low(&s2, s);
     bk_fe_mul_low(&s3, &s2, s);
@@ -1037,7 +1037,7 @@ static int bk_ecmult_verify_4d(
     secp256k1_gej_set_infinity(&r);
     for (i = bits - 1; i >= 0; i--) {
         if (!r.infinity) {
-            secp256k1_gej_double(&r, &r);
+            bk_gej_double_low(&r, &r);
         }
         if (r_pos >= 0 && (int)(r_ops[r_pos] >> 8) == i) {
             unsigned int code = r_ops[r_pos--] & 0xffU;

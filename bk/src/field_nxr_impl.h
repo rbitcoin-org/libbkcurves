@@ -346,6 +346,69 @@ SECP256K1_INLINE static void secp256k1_fe_impl_sub2(secp256k1_fe *r, const secp2
     r->n[BK_FE_N - 1] = a->n[BK_FE_N - 1] + (k * BK_FE_TOPM - 2 * b->n[BK_FE_N - 1]);
 }
 
+#define BK_FE_HAS_TIGHT_OPS 1
+
+/* r = a + 2*p - b for fresh mul/sqr b (limbs <= M+256, top <= TOPM+256). */
+SECP256K1_INLINE static void bk_fe_impl_sub_m1_tight(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
+    r->n[0] = a->n[0] + (2 * bk_fe_p[0] - b->n[0]);
+#define BK_OP(i) r->n[i] = a->n[i] + (2 * BK_FE_M - b->n[i])
+    BK_FE_MID(BK_OP);
+#undef BK_OP
+    r->n[BK_FE_N - 1] = a->n[BK_FE_N - 1] + (2 * BK_FE_TOPM - b->n[BK_FE_N - 1]);
+}
+
+/* r = 2*p - a for fresh mul/sqr a (limbs <= M+256, top <= TOPM+256). */
+SECP256K1_INLINE static void bk_fe_impl_neg_m1_tight(secp256k1_fe *r, const secp256k1_fe *a) {
+    r->n[0] = 2 * bk_fe_p[0] - a->n[0];
+#define BK_OP(i) r->n[i] = 2 * BK_FE_M - a->n[i]
+    BK_FE_MID(BK_OP);
+#undef BK_OP
+    r->n[BK_FE_N - 1] = 2 * BK_FE_TOPM - a->n[BK_FE_N - 1];
+}
+
+/* Fused doubling step for fresh l2=L^2 and t=X1*S (limbs <= M+256, top <= TOPM+256):
+ *   rx = l2 + 4*p - 2*t     (limbs <= 5*M+256, mag <= 3)
+ *   t  = 3*t + 2*p - l2     (limbs <= 5*M+512, mag <= 3; equals T - X3 mod p). */
+SECP256K1_INLINE static void bk_fe_impl_double_x_t(secp256k1_fe *rx, secp256k1_fe *t) {
+    uint64_t l2_i, t_i;
+    l2_i = rx->n[0]; t_i = t->n[0];
+    rx->n[0] = l2_i + (4 * bk_fe_p[0] - 2 * t_i);
+    t->n[0]  = 3 * t_i + (2 * bk_fe_p[0] - l2_i);
+#define BK_OP(i) do { \
+    l2_i = rx->n[i]; t_i = t->n[i]; \
+    rx->n[i] = l2_i + (4 * BK_FE_M - 2 * t_i); \
+    t->n[i]  = 3 * t_i + (2 * BK_FE_M - l2_i); \
+} while (0)
+    BK_FE_MID(BK_OP);
+#undef BK_OP
+    l2_i = rx->n[BK_FE_N - 1]; t_i = t->n[BK_FE_N - 1];
+    rx->n[BK_FE_N - 1] = l2_i + (4 * BK_FE_TOPM - 2 * t_i);
+    t->n[BK_FE_N - 1]  = 3 * t_i + (2 * BK_FE_TOPM - l2_i);
+}
+
+/* Fused addition step for fresh i2=I^2, t=U1*H^2, h3=H^3 (limbs <= M+256, top <= TOPM+256):
+ *   rx = i2 + 4*p - 2*t - h3   (limbs <= 5*M+256, mag <= 3)
+ *   t  = i2 + 6*p - 3*t - h3   (limbs <= 7*M+256, mag <= 4; equals X3 - T mod p). */
+SECP256K1_INLINE static void bk_fe_impl_add_x_t(secp256k1_fe *rx, secp256k1_fe *t, const secp256k1_fe *h3) {
+    uint64_t i2_i, t_i, h3_i, base;
+    i2_i = rx->n[0]; t_i = t->n[0]; h3_i = h3->n[0];
+    base = i2_i + (4 * bk_fe_p[0] - 2 * t_i - h3_i);
+    rx->n[0] = base;
+    t->n[0]  = base + (2 * bk_fe_p[0] - t_i);
+#define BK_OP(i) do { \
+    i2_i = rx->n[i]; t_i = t->n[i]; h3_i = h3->n[i]; \
+    base = i2_i + (4 * BK_FE_M - 2 * t_i - h3_i); \
+    rx->n[i] = base; \
+    t->n[i]  = base + (2 * BK_FE_M - t_i); \
+} while (0)
+    BK_FE_MID(BK_OP);
+#undef BK_OP
+    i2_i = rx->n[BK_FE_N - 1]; t_i = t->n[BK_FE_N - 1]; h3_i = h3->n[BK_FE_N - 1];
+    base = i2_i + (4 * BK_FE_TOPM - 2 * t_i - h3_i);
+    rx->n[BK_FE_N - 1] = base;
+    t->n[BK_FE_N - 1]  = base + (2 * BK_FE_TOPM - t_i);
+}
+
 SECP256K1_INLINE static void secp256k1_fe_impl_mul_int_unchecked(secp256k1_fe *r, int a) {
 #define BK_OP(i) r->n[i] *= (uint64_t)a
     BK_FE_ALL(BK_OP);

@@ -24,4 +24,12 @@
 #error "Define BK_CURVE as 383, 511 or 256"
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define BK_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define BK_NOINLINE __declspec(noinline)
+#else
+#define BK_NOINLINE
+#endif
+
 #endif /* BK_CURVE_H */

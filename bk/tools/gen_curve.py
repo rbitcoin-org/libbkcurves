@@ -683,60 +683,67 @@ def emit_mul_kara3_compact(lay, K, c, fold):
     return "\n".join(o)
 
 
-def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_split=0):
+def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_split=0, kill_m2=False):
     """Carry-free 2-way split 3-way Karatsuba (64 muls, or 46 muls with
-    use_3x3=True) for bk511 (N=9) when a[0..7] <= M+256, a[8] <= 2*TOPM
-    (fresh mul/sqr/norm output) and b[0..7] <= 15*M+256, b[8] <= 15*TOPM+256
-    (covers mag <= 7 plus sub(m=6)). Defers M2_2..4 to drain (no p14..p16) and
-    writes r->n[3..7] immediately. leaf_split=1 splits after M1; leaf_split=2
-    splits after M1 and M0; leaf_split=3 splits after D12, M1 and M0."""
+    use_3x3=True) for bk511 (N=9) covering two regimes:
+      (1) a[0..7] <= M+256, a[8] <= 2*TOPM; b[0..7] <= 15*M+256, b[8] <= 15*TOPM+256
+      (2) a[0..7] <= 5*M/2+256, a[8] <= 5*TOPM/2+256; b[0..7] <= 5*M+512, b[8] <= 5*TOPM+512
+    Defers M2_2..4 to drain (no p14..p16) and writes r->n[3..7] immediately.
+    leaf_split=1..3 inserts unreachable leaf BB splits to reduce LLVM 18 spills."""
     N, R = lay["N"], lay["R"]
     assert N == 9
     TOP = K - R * (N - 1)
     SHIFT = R * N - K
     M = 2**R - 1
     TOPM = 2**TOP - 1
-    la = [M + 256] * (N - 1) + [2 * TOPM]
-    lb = [15 * M + 256] * (N - 1) + [15 * TOPM + 256]
-    if use_3x3:
-        assert 4 * lb[0] < 2**64
-        assert (4 * la[0]) * (4 * lb[0]) < 2**128
-    else:
-        assert 2 * lb[0] < 2**64
-        assert 3 * (2 * la[0]) * (2 * lb[0]) < 2**128
-    max_p = [0] * (2 * N - 1)
-    for i in range(N):
-        for j in range(N):
-            max_p[i + j] += la[i] * lb[j]
-    assert all(v < 2**128 for v in max_p)
-    max_h = [0] * N
-    max_h[0] = min(max_p[N], M)
-    for k in range(1, N - 1):
-        max_h[k] = min(max_p[N + k], M) + (max_p[N + k - 1] >> R)
-    max_h[N - 1] = max_p[2 * N - 2] >> R
-    assert all(v < 2**64 for v in max_h)
-    assert max_h[N - 1] < 2**63
-    max_q = [max_p[k] + max_h[k] * fold for k in range(N)]
-    assert all(v < 2**128 for v in max_q)
-    if serial_s:
-        q8_max = max_q[8] + (max_q[7] >> R)
-        assert q8_max < 2**128
-        u1_max = (q8_max >> R) >> R
-        c0_carry = (((M << SHIFT) | (2**SHIFT - 1)) * c + M) >> R
-        assert M + c0_carry + u1_max * fold < 2 * (2**R)
-    else:
-        max_s = [min(max_q[0], M)] + [min(max_q[k], M) + (max_q[k - 1] >> R) for k in range(1, N)]
-        assert all(v < 2**64 for v in max_s)
-        max_top = max_q[N - 1] >> R
-        assert max_top < 2**64
-        assert (max_q[2] >> R) < 2**63
-        max_f = max_s[0] + max_top * fold + (max_s[N - 1] >> TOP) * c
-        assert max_f < 2**128
-        max_f1 = (max_f >> R) + M
-        assert (max_f1 >> R) + (max_s[1] >> R) <= 256
-        for k in range(2, N - 1):
-            assert (max_s[k] >> R) <= 256
-        assert TOPM + (max_s[N - 2] >> R) <= 2 * TOPM
+    regimes = [
+        ([M + 256] * (N - 1) + [2 * TOPM], [15 * M + 256] * (N - 1) + [15 * TOPM + 256]),
+        ([(5 * M) // 2 + 256] * (N - 1) + [(5 * TOPM) // 2 + 256], [5 * M + 512] * (N - 1) + [5 * TOPM + 512]),
+    ]
+    for la, lb in regimes:
+        if use_3x3:
+            assert 4 * lb[0] < 2**64
+            assert (4 * la[0]) * (4 * lb[0]) < 2**128
+        else:
+            assert 2 * lb[0] < 2**64
+            assert 3 * (2 * la[0]) * (2 * lb[0]) < 2**128
+        max_p = [0] * (2 * N - 1)
+        for i in range(N):
+            for j in range(N):
+                max_p[i + j] += la[i] * lb[j]
+        assert all(v < 2**128 for v in max_p)
+        # Verify p13 after D12 < 2^127 for leaf_split >= 3.
+        m21_max = la[6] * lb[7] + la[7] * lb[6]
+        d124_max = (la[5] + la[8]) * (lb[5] + lb[8])
+        assert m21_max + d124_max < 2**127
+        max_h = [0] * N
+        max_h[0] = min(max_p[N], M)
+        for k in range(1, N - 1):
+            max_h[k] = min(max_p[N + k], M) + (max_p[N + k - 1] >> R)
+        max_h[N - 1] = max_p[2 * N - 2] >> R
+        assert all(v < 2**64 for v in max_h)
+        assert max_h[N - 1] < 2**63
+        max_q = [max_p[k] + max_h[k] * fold for k in range(N)]
+        assert all(v < 2**128 for v in max_q)
+        if serial_s:
+            q8_max = max_q[8] + (max_q[7] >> R)
+            assert q8_max < 2**128
+            u1_max = (q8_max >> R) >> R
+            c0_carry = (((M << SHIFT) | (2**SHIFT - 1)) * c + M) >> R
+            assert M + c0_carry + u1_max * fold < 2 * (2**R)
+        else:
+            max_s = [min(max_q[0], M)] + [min(max_q[k], M) + (max_q[k - 1] >> R) for k in range(1, N)]
+            assert all(v < 2**64 for v in max_s)
+            max_top = max_q[N - 1] >> R
+            assert max_top < 2**64
+            assert (max_q[2] >> R) < 2**63
+            max_f = max_s[0] + max_top * fold + (max_s[N - 1] >> TOP) * c
+            assert max_f < 2**128
+            max_f1 = (max_f >> R) + M
+            assert (max_f1 >> R) + (max_s[1] >> R) <= 256
+            for k in range(2, N - 1):
+                assert (max_s[k] >> R) <= 256
+            assert TOPM + (max_s[N - 2] >> R) <= 2 * TOPM
 
     o = []
     w = o.append
@@ -762,7 +769,10 @@ def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_s
 
     w("    const uint64_t *an = a->n, *bn = b->n;")
     w("    uint64_t sa0, sa1, sa2, sb0, sb1, sb2;")
-    w("    uint128_t p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, q, f, v;")
+    if kill_m2:
+        w("    uint128_t p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, q, f, v;")
+    else:
+        w("    uint128_t p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, m22, m23, m24, q, f, v;")
     if use_3x3:
         w("    uint128_t d0, d1, d2;")
     w("    uint64_t h0, h1, h2, h3, h4, h5, h6, h7, h8;")
@@ -783,18 +793,32 @@ def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_s
         # Unreachable (p13 < 2^120 < 2^127); prevents LLVM 18 hoisting M1 into D12.
         w("    if (EXPECT(((uint64_t)(p13 >> 64) >> 63) != 0, 0)) { r->n[0] = (uint64_t)p13; return; }")
     e = bk("an[3]", "an[4]", "an[5]", "bn[3]", "bn[4]", "bn[5]")
-    w("    v = %s;" % e[2])
-    w("    q = (uint128_t)an[6] * bn[8] + (uint128_t)an[7] * bn[7] + (uint128_t)an[8] * bn[6];")
-    w("    h5 = (uint64_t)q & 0x%xULL; h6 = (uint64_t)(q >> %d);" % (M, R))
-    w("    p5 = (uint128_t)0 - v; p8 = v - q; q = p11 - v - q; h2 = (uint64_t)q & 0x%xULL; h3 = (uint64_t)(q >> %d);" % (M, R))
-    w("    v = %s;" % e[3])
-    w("    q = (uint128_t)an[7] * bn[8] + (uint128_t)an[8] * bn[7];")
-    w("    h6 += (uint64_t)q & 0x%xULL; h7 = (uint64_t)(q >> %d);" % (M, R))
-    w("    p6 -= v; p9 += v - q; q = p12 - v - q; h3 += (uint64_t)q & 0x%xULL; h4 = (uint64_t)(q >> %d);" % (M, R))
-    w("    v = %s;" % e[4])
-    w("    q = (uint128_t)an[8] * bn[8];")
-    w("    h7 += (uint64_t)q & 0x%xULL; h8 = (uint64_t)(q >> %d);" % (M, R))
-    w("    p7 -= v; p10 += v - q; q = p13 - v - q; h4 += (uint64_t)q & 0x%xULL; h5 += (uint64_t)(q >> %d);" % (M, R))
+    if kill_m2:
+        w("    v = %s;" % e[2])
+        w("    q = (uint128_t)an[6] * bn[8] + (uint128_t)an[7] * bn[7] + (uint128_t)an[8] * bn[6];")
+        w("    h5 = (uint64_t)q & 0x%xULL; h6 = (uint64_t)(q >> %d);" % (M, R))
+        w("    p5 = (uint128_t)0 - v; p8 = v - q; q = p11 - v - q; h2 = (uint64_t)q & 0x%xULL; h3 = (uint64_t)(q >> %d);" % (M, R))
+        w("    v = %s;" % e[3])
+        w("    q = (uint128_t)an[7] * bn[8] + (uint128_t)an[8] * bn[7];")
+        w("    h6 += (uint64_t)q & 0x%xULL; h7 = (uint64_t)(q >> %d);" % (M, R))
+        w("    p6 -= v; p9 += v - q; q = p12 - v - q; h3 += (uint64_t)q & 0x%xULL; h4 = (uint64_t)(q >> %d);" % (M, R))
+        w("    v = %s;" % e[4])
+        w("    q = (uint128_t)an[8] * bn[8];")
+        w("    h7 += (uint64_t)q & 0x%xULL; h8 = (uint64_t)(q >> %d);" % (M, R))
+        w("    p7 -= v; p10 += v - q; q = p13 - v - q; h4 += (uint64_t)q & 0x%xULL; h5 += (uint64_t)(q >> %d);" % (M, R))
+    else:
+        w("    v = %s;" % e[2])
+        w("    m22 = (uint128_t)an[6] * bn[8] + (uint128_t)an[7] * bn[7] + (uint128_t)an[8] * bn[6];")
+        w("    p5 = (uint128_t)0 - v; p8 = v - m22; q = p11 - v - m22; h2 = (uint64_t)q & 0x%xULL; h3 = (uint64_t)(q >> %d);" % (M, R))
+        w("    v = %s;" % e[3])
+        w("    m23 = (uint128_t)an[7] * bn[8] + (uint128_t)an[8] * bn[7];")
+        w("    p6 -= v; p9 += v - m23; q = p12 - v - m23; h3 += (uint64_t)q & 0x%xULL; h4 = (uint64_t)(q >> %d);" % (M, R))
+        w("    v = %s;" % e[4])
+        w("    m24 = (uint128_t)an[8] * bn[8];")
+        w("    p7 -= v; p10 += v - m24; q = p13 - v - m24; h4 += (uint64_t)q & 0x%xULL; h5 = (uint64_t)(q >> %d);" % (M, R))
+        w("    h5 += (uint64_t)m22 & 0x%xULL; h6 = (uint64_t)(m22 >> %d);" % (M, R))
+        w("    h6 += (uint64_t)m23 & 0x%xULL; h7 = (uint64_t)(m23 >> %d);" % (M, R))
+        w("    h7 += (uint64_t)m24 & 0x%xULL; h8 = (uint64_t)(m24 >> %d);" % (M, R))
     w("    v = %s; p3 = (uint128_t)0 - v; p6 += v; p9 -= v;" % e[0])
     w("    v = %s; p4 = (uint128_t)0 - v; p7 += v; p10 -= v;" % e[1])
     if leaf_split >= 1:
@@ -837,17 +861,17 @@ def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_s
     return "\n".join(o)
 
 
-def emit_sqr_low_9(lay, K, c, fold, flat=False, leaf_split=False):
+def emit_sqr_low_9(lay, K, c, fold, flat=False, leaf_split=False, early_store=False):
     """Standalone carry-free low-spill squaring for bk511 (N=9) when every limb
-    satisfies a[0..7] <= 3*M, a[8] <= 4*TOPM (covers all mag=1 values plus
-    fe_mul_3_half of a mag=1 value). Uses no d0..d7 temporaries so peak live
-    registers stay under ARM64's 29 GPRs."""
+    satisfies a[0..7] <= 3*M+256, a[8] <= 4*TOPM (covers all mag=1 values,
+    fe_mul_3_half of a mag=1 value, and tight-subtracted r->y). Uses no d0..d7
+    temporaries so peak live registers stay under ARM64's 29 GPRs."""
     N, R = lay["N"], lay["R"]
     assert N == 9
     TOP = K - R * (N - 1)
     M = 2**R - 1
     TOPM = 2**TOP - 1
-    lim = [3 * M] * (N - 1) + [4 * TOPM]
+    lim = [3 * M + 256] * (N - 1) + [4 * TOPM]
     assert all(2 * x < 2**64 for x in lim)
     max_p = [0] * (2 * N - 1)
     for i in range(N):
@@ -895,7 +919,10 @@ def emit_sqr_low_9(lay, K, c, fold, flat=False, leaf_split=False):
     w = o.append
     w("    uint64_t " + ", ".join("a%d = a->n[%d]" % (i, i) for i in range(N)) + ";")
     w("    uint64_t " + ", ".join("h%d" % i for i in range(N)) + ";")
-    w("    uint64_t " + ", ".join("s%d" % i for i in range(N)) + ", top;")
+    if early_store:
+        w("    uint64_t s0, s1, s2_lo, s, sc, prev_hi, s8, top;")
+    else:
+        w("    uint64_t " + ", ".join("s%d" % i for i in range(N)) + ", top;")
     w("    uint128_t q, f;")
     w("    q = %s; h0 = (uint64_t)q & 0x%xULL; h1 = (uint64_t)(q >> %d);" % (col_expr(N), M, R))
     for k in range(1, N - 2):
@@ -903,16 +930,28 @@ def emit_sqr_low_9(lay, K, c, fold, flat=False, leaf_split=False):
     w("    q = %s; h%d += (uint64_t)q & 0x%xULL; h%d = (uint64_t)(q >> %d);" % (col_expr(2 * N - 2), N - 2, M, N - 1, R))
     if leaf_split:
         w("    if (EXPECT((h%d >> 63) != 0, 0)) { r->n[0] = h%d; return; }" % (N - 1, N - 1))
-    w("    q = %s + (uint128_t)h0 * 0x%xULL; s0 = (uint64_t)q & 0x%xULL; s1 = (uint64_t)(q >> %d);" % (col_expr(0), fold, M, R))
-    for k in range(1, N - 1):
-        w("    q = %s + (uint128_t)h%d * 0x%xULL; s%d += (uint64_t)q & 0x%xULL; s%d = (uint64_t)(q >> %d);" % (col_expr(k), k, fold, k, M, k + 1, R))
-    w("    q = %s + (uint128_t)h%d * 0x%xULL; s%d += (uint64_t)q & 0x%xULL; top = (uint64_t)(q >> %d);" % (col_expr(N - 1), N - 1, fold, N - 1, M, R))
-    w("    f = (uint128_t)s0 + (uint128_t)top * 0x%xULL + (uint128_t)(s%d >> %d) * 0x%xULL; s%d &= 0x%xULL;" % (fold, N - 1, TOP, c, N - 1, TOPM))
-    w("    r->n[0] = (uint64_t)f & 0x%xULL; f = (f >> %d) + (s1 & 0x%xULL); r->n[1] = (uint64_t)f & 0x%xULL;" % (M, R, M, M))
-    w("    r->n[2] = (s2 & 0x%xULL) + (s1 >> %d) + (uint64_t)(f >> %d);" % (M, R, R))
-    for k in range(3, N - 1):
-        w("    r->n[%d] = (s%d & 0x%xULL) + (s%d >> %d);" % (k, k, M, k - 1, R))
-    w("    r->n[%d] = s%d + (s%d >> %d);" % (N - 1, N - 1, N - 2, R))
+    if early_store:
+        w("    q = %s + (uint128_t)h0 * 0x%xULL; s0 = (uint64_t)q & 0x%xULL; sc = (uint64_t)(q >> %d);" % (col_expr(0), fold, M, R))
+        w("    q = %s + (uint128_t)h1 * 0x%xULL; s1 = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d);" % (col_expr(1), fold, M, R))
+        w("    q = %s + (uint128_t)h2 * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); s2_lo = s & 0x%xULL; prev_hi = s >> %d;" % (col_expr(2), fold, M, R, M, R))
+        for k in range(3, N - 1):
+            w("    q = %s + (uint128_t)h%d * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); r->n[%d] = (s & 0x%xULL) + prev_hi; prev_hi = s >> %d;" % (col_expr(k), k, fold, M, R, k, M, R))
+        w("    q = %s + (uint128_t)h%d * 0x%xULL; s8 = sc + ((uint64_t)q & 0x%xULL); top = (uint64_t)(q >> %d);" % (col_expr(N - 1), N - 1, fold, M, R))
+        w("    f = (uint128_t)s0 + (uint128_t)top * 0x%xULL + (uint128_t)(s8 >> %d) * 0x%xULL; s8 &= 0x%xULL;" % (fold, TOP, c, TOPM))
+        w("    r->n[8] = s8 + prev_hi;")
+        w("    r->n[0] = (uint64_t)f & 0x%xULL; f = (f >> %d) + (s1 & 0x%xULL); r->n[1] = (uint64_t)f & 0x%xULL;" % (M, R, M, M))
+        w("    r->n[2] = s2_lo + (s1 >> %d) + (uint64_t)(f >> %d);" % (R, R))
+    else:
+        w("    q = %s + (uint128_t)h0 * 0x%xULL; s0 = (uint64_t)q & 0x%xULL; s1 = (uint64_t)(q >> %d);" % (col_expr(0), fold, M, R))
+        for k in range(1, N - 1):
+            w("    q = %s + (uint128_t)h%d * 0x%xULL; s%d += (uint64_t)q & 0x%xULL; s%d = (uint64_t)(q >> %d);" % (col_expr(k), k, fold, k, M, k + 1, R))
+        w("    q = %s + (uint128_t)h%d * 0x%xULL; s%d += (uint64_t)q & 0x%xULL; top = (uint64_t)(q >> %d);" % (col_expr(N - 1), N - 1, fold, N - 1, M, R))
+        w("    f = (uint128_t)s0 + (uint128_t)top * 0x%xULL + (uint128_t)(s%d >> %d) * 0x%xULL; s%d &= 0x%xULL;" % (fold, N - 1, TOP, c, N - 1, TOPM))
+        w("    r->n[0] = (uint64_t)f & 0x%xULL; f = (f >> %d) + (s1 & 0x%xULL); r->n[1] = (uint64_t)f & 0x%xULL;" % (M, R, M, M))
+        w("    r->n[2] = (s2 & 0x%xULL) + (s1 >> %d) + (uint64_t)(f >> %d);" % (M, R, R))
+        for k in range(3, N - 1):
+            w("    r->n[%d] = (s%d & 0x%xULL) + (s%d >> %d);" % (k, k, M, k - 1, R))
+        w("    r->n[%d] = s%d + (s%d >> %d);" % (N - 1, N - 1, N - 2, R))
     return "\n".join(o)
 
 
@@ -1292,7 +1331,7 @@ def emit_field_mul_header(name, lay, lay32, p):
             "#define BK_FE_HAS_MUL_LOW 1",
             "static void bk_fe_mul_low_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
             "#if defined(__aarch64__) && defined(__clang__) && !defined(__APPLE__)",
-            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, leaf_split=3),
+            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, leaf_split=3, kill_m2=True),
             "#elif defined(__aarch64__)",
             emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False),
             "#else",
@@ -1307,7 +1346,7 @@ def emit_field_mul_header(name, lay, lay32, p):
             "#define BK_FE_HAS_SQR_LOW 1",
             "static void bk_fe_sqr_low_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
             "#if defined(__clang__) && !defined(__APPLE__)",
-            emit_sqr_low_9(lay, K, c, fold, flat=True),
+            emit_sqr_low_9(lay, K, c, fold, flat=True, early_store=True),
             "#else",
             emit_sqr_low_9(lay, K, c, fold, flat=False),
             "#endif",

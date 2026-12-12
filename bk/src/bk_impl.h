@@ -158,14 +158,6 @@ int BK_FN(pubkey_parse)(BK_PUBKEY *pubkey, const unsigned char *input) {
     return 1;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-#define BK_NOINLINE __attribute__((noinline))
-#elif defined(_MSC_VER)
-#define BK_NOINLINE __declspec(noinline)
-#else
-#define BK_NOINLINE
-#endif
-
 /* Cold fallback for e == 0 or rare oversized HGCD quotient: standard 2D ecmult. */
 static BK_NOINLINE int bk_schnorr_verify_2d(
     const secp256k1_ge *rge, const secp256k1_ge *pk,
