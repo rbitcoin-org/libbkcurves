@@ -29,6 +29,37 @@ typedef struct {
     uint64_t n[BK_FE_WORDS];
 } secp256k1_fe_storage;
 
+#if BK_FE_WORDS == 4
+#define BK_FE_STORAGE_CONST(d7, d6, d5, d4, d3, d2, d1, d0) {{ \
+    (d0) | (((uint64_t)(d1)) << 32), \
+    (d2) | (((uint64_t)(d3)) << 32), \
+    (d4) | (((uint64_t)(d5)) << 32), \
+    (d6) | (((uint64_t)(d7)) << 32) \
+}}
+#elif BK_FE_WORDS == 6
+#define BK_FE_STORAGE_CONST(d11, d10, d9, d8, d7, d6, d5, d4, d3, d2, d1, d0) {{ \
+    (d0) | (((uint64_t)(d1)) << 32), \
+    (d2) | (((uint64_t)(d3)) << 32), \
+    (d4) | (((uint64_t)(d5)) << 32), \
+    (d6) | (((uint64_t)(d7)) << 32), \
+    (d8) | (((uint64_t)(d9)) << 32), \
+    (d10) | (((uint64_t)(d11)) << 32) \
+}}
+#elif BK_FE_WORDS == 8
+#define BK_FE_STORAGE_CONST(d15, d14, d13, d12, d11, d10, d9, d8, d7, d6, d5, d4, d3, d2, d1, d0) {{ \
+    (d0) | (((uint64_t)(d1)) << 32), \
+    (d2) | (((uint64_t)(d3)) << 32), \
+    (d4) | (((uint64_t)(d5)) << 32), \
+    (d6) | (((uint64_t)(d7)) << 32), \
+    (d8) | (((uint64_t)(d9)) << 32), \
+    (d10) | (((uint64_t)(d11)) << 32), \
+    (d12) | (((uint64_t)(d13)) << 32), \
+    (d14) | (((uint64_t)(d15)) << 32) \
+}}
+#else
+#error "Unsupported BK_FE_WORDS"
+#endif
+
 #define BK_FE_M ((((uint64_t)1) << BK_FE_R) - 1)
 #define BK_FE_TOPM ((((uint64_t)1) << BK_FE_TOP) - 1)
 

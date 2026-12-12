@@ -21,9 +21,8 @@ typedef struct {
     unsigned char data[144];
 } bk383_pubkey;
 
-/** Build the precomputed tables. Call once before any other function; later
- *  calls do nothing. Not thread-safe: finish it before other threads verify.
- *  Always returns 1. */
+/** No-op retained for compatibility: the precomputed tables are static.
+ *  Thread-safe. Always returns 1. */
 int bk383_init(void);
 
 /** Decode a 48-byte public key (x with the y parity in the top bit).

@@ -86,9 +86,9 @@ secp256k1's size, so you can see that the generic code matches upstream there.
 - **Messages:** all are 32 bytes.
 - **Timing:** each figure is the best of 7 rounds.
 - **Pinning:** on Linux, `taskset` pins the run to one core.
-- **Window size:** both libraries use a 15-bit window for the generator
-  table. The bk tables are built at startup, not precomputed. Building them
-  is not timed.
+- **Window size:** both libraries use static precomputed tables for a 15-bit
+  generator window (other sizes up to 15 can be selected via
+  `ECMULT_WINDOW_SIZE`; larger windows require `make precompute-ecmult`).
 
 ## Doing it by hand
 

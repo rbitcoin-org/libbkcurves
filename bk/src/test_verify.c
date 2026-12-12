@@ -87,6 +87,385 @@ static void test_group(void) {
     }
 }
 
+static void test_precomputed_ecmult(void) {
+    secp256k1_ge p, q, d2;
+    secp256k1_gej gj, acc;
+    size_t k, n_entries;
+    int i;
+
+    n_entries = ECMULT_TABLE_SIZE(WINDOW_G);
+
+    /* bk_pre_g[0] == G */
+    secp256k1_ge_from_storage(&p, &bk_pre_g[0]);
+    CHECK_T(secp256k1_ge_eq_var(&p, &secp256k1_ge_const_g), "bk_pre_g[0] == G", 0);
+
+    /* Walk every entry: bk_pre_g[k] == (2*k + 1) * G */
+    secp256k1_gej_set_ge(&gj, &secp256k1_ge_const_g);
+    secp256k1_gej_double_var(&acc, &gj, NULL);
+    secp256k1_ge_set_gej_var(&d2, &acc);
+    acc = gj;
+    for (k = 1; k < n_entries; k++) {
+        secp256k1_gej_add_ge_var(&acc, &acc, &d2, NULL);
+        secp256k1_ge_from_storage(&p, &bk_pre_g[k]);
+        CHECK_T(secp256k1_gej_eq_ge_var(&acc, &p), "bk_pre_g[k] == (2k+1)G", k);
+    }
+
+    /* bk_pre_g_split[0] == 2^BK_SC_SPLIT_G4 * G */
+    acc = gj;
+    for (i = 0; i < BK_SC_SPLIT_G4; i++) {
+        secp256k1_gej_double_var(&acc, &acc, NULL);
+    }
+    secp256k1_ge_from_storage(&q, &bk_pre_g_split[0]);
+    CHECK_T(secp256k1_gej_eq_ge_var(&acc, &q), "bk_pre_g_split[0] == 2^S*G", 0);
+
+    /* Walk every entry: bk_pre_g_split[k] == (2*k + 1) * 2^BK_SC_SPLIT_G4 * G */
+    secp256k1_gej_double_var(&gj, &acc, NULL);
+    secp256k1_ge_set_gej_var(&d2, &gj);
+    for (k = 1; k < n_entries; k++) {
+        secp256k1_gej_add_ge_var(&acc, &acc, &d2, NULL);
+        secp256k1_ge_from_storage(&p, &bk_pre_g_split[k]);
+        CHECK_T(secp256k1_gej_eq_ge_var(&acc, &p), "bk_pre_g_split[k]", k);
+    }
+}
+
+static void test_err_cb(const char *msg, void *data) {
+    int *count = (int *)data;
+    (void)msg;
+    (*count)++;
+}
+
+static void test_scratch(void) {
+    int err_count = 0;
+    secp256k1_callback cb;
+    secp256k1_scratch *s;
+    size_t cp1, cp2, max_alloc;
+    void *p1, *p2, *p3;
+    unsigned char *bytes;
+    size_t i;
+
+    cb.fn = test_err_cb;
+    cb.data = &err_count;
+
+    /* Ensure bk/src/scratch.h (curve-specific struct tag) was included, not upstream's. */
+    STATIC_ASSERT(sizeof(struct BK_SCRATCH_SPACE_STRUCT) == sizeof(secp256k1_scratch));
+
+    s = secp256k1_scratch_create(&cb, 4096);
+    CHECK_T(s != NULL, "scratch_create", 0);
+    max_alloc = secp256k1_scratch_max_allocation(&cb, s, 4);
+    CHECK_T(max_alloc > 0 && max_alloc <= 4096, "scratch_max_allocation", 0);
+
+    cp1 = secp256k1_scratch_checkpoint(&cb, s);
+    CHECK_T(cp1 == 0, "scratch initial checkpoint", 0);
+
+    p1 = secp256k1_scratch_alloc(&cb, s, 100);
+    CHECK_T(p1 != NULL, "scratch_alloc 100", 0);
+    bytes = (unsigned char *)p1;
+    for (i = 0; i < 100; i++) {
+        CHECK_T(bytes[i] == 0, "scratch_alloc zeroed", i);
+        bytes[i] = 0xa5;
+    }
+
+    cp2 = secp256k1_scratch_checkpoint(&cb, s);
+    CHECK_T(cp2 >= 100, "scratch second checkpoint", 0);
+
+    p2 = secp256k1_scratch_alloc(&cb, s, 4097);
+    CHECK_T(p2 == NULL, "scratch_alloc overflow returns NULL", 0);
+    p3 = secp256k1_scratch_alloc(&cb, s, SIZE_MAX);
+    CHECK_T(p3 == NULL, "scratch_alloc SIZE_MAX returns NULL", 0);
+
+    secp256k1_scratch_apply_checkpoint(&cb, s, cp2);
+    secp256k1_scratch_apply_checkpoint(&cb, s, cp1);
+    CHECK_T(err_count == 0, "scratch no unexpected errors", 0);
+
+    /* Invalid checkpoint invokes error callback. */
+    secp256k1_scratch_apply_checkpoint(&cb, s, 100);
+    CHECK_T(err_count == 1, "scratch invalid checkpoint error", 0);
+
+    /* Corrupt magic invokes error callback without freeing. */
+    s->magic[0] ^= 1;
+    CHECK_T(secp256k1_scratch_alloc(&cb, s, 16) == NULL, "scratch bad magic alloc", 0);
+    CHECK_T(err_count == 2, "scratch bad magic error", 0);
+    s->magic[0] ^= 1;
+
+    secp256k1_scratch_destroy(&cb, s);
+    CHECK_T(err_count == 2, "scratch destroy clean", 0);
+}
+
+static uint64_t test_rng_state = 0x9e3779b97f4a7c15ULL;
+
+static uint64_t test_rng_u64(void) {
+    uint64_t x = test_rng_state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    test_rng_state = x;
+    return x;
+}
+
+static void test_rng_scalar(secp256k1_scalar *r) {
+    unsigned char buf[BK_FE_BYTES];
+    int i;
+    for (i = 0; i < BK_FE_BYTES; i += 8) {
+        uint64_t v = test_rng_u64();
+        int j;
+        for (j = 0; j < 8 && i + j < BK_FE_BYTES; j++) {
+            buf[i + j] = (unsigned char)(v >> (8 * j));
+        }
+    }
+    secp256k1_scalar_set_bytes(r, buf, NULL);
+}
+
+static void test_wnaf_fixed(void) {
+    int w;
+    secp256k1_scalar cases[8];
+    int n_cases = 0;
+    int c;
+
+    secp256k1_scalar_set_int(&cases[n_cases++], 0);
+    secp256k1_scalar_set_int(&cases[n_cases++], 1);
+    secp256k1_scalar_set_int(&cases[n_cases++], 2);
+    /* 2^(WNAF_BITS - 1) */
+    secp256k1_scalar_set_int(&cases[n_cases], 0);
+    secp256k1_scalar_cadd_bit(&cases[n_cases], WNAF_BITS - 1, 1);
+    n_cases++;
+    /* 2^WNAF_BITS - 1 */
+    secp256k1_scalar_set_int(&cases[n_cases], 0);
+    secp256k1_scalar_cadd_bit(&cases[n_cases], WNAF_BITS, 1);
+    {
+        secp256k1_scalar neg1;
+        secp256k1_scalar_set_int(&neg1, 1);
+        secp256k1_scalar_negate(&neg1, &neg1);
+        secp256k1_scalar_add(&cases[n_cases], &cases[n_cases], &neg1);
+    }
+    n_cases++;
+    /* 2^WNAF_BITS - 2 */
+    secp256k1_scalar_set_int(&cases[n_cases], 0);
+    secp256k1_scalar_cadd_bit(&cases[n_cases], WNAF_BITS, 1);
+    {
+        secp256k1_scalar neg2;
+        secp256k1_scalar_set_int(&neg2, 2);
+        secp256k1_scalar_negate(&neg2, &neg2);
+        secp256k1_scalar_add(&cases[n_cases], &cases[n_cases], &neg2);
+    }
+    n_cases++;
+    /* Two random scalars masked below 2^WNAF_BITS. */
+    while (n_cases < 8) {
+        secp256k1_scalar s, s1, s2;
+        test_rng_scalar(&s);
+        secp256k1_scalar_split_lambda(&s1, &s2, &s);
+        if (secp256k1_scalar_is_high(&s1)) {
+            secp256k1_scalar_negate(&s1, &s1);
+        }
+        cases[n_cases++] = s1;
+    }
+
+    for (w = 2; w <= PIPPENGER_MAX_BUCKET_WINDOW + 1; w++) {
+        int n_wnaf = WNAF_SIZE(w);
+        int wnaf[WNAF_BITS];
+        for (c = 0; c < n_cases; c++) {
+            int skew = secp256k1_wnaf_fixed(wnaf, &cases[c], w);
+            secp256k1_scalar acc, pow2w, term;
+            int i;
+            CHECK_T(skew == 0 || skew == 1, "wnaf_fixed skew range", c * 32 + w);
+            secp256k1_scalar_set_int(&acc, 0);
+            secp256k1_scalar_set_int(&pow2w, 1U << w);
+            for (i = n_wnaf - 1; i >= 0; i--) {
+                int d = wnaf[i];
+                CHECK_T(d == 0 || ((d & 1) != 0 && d > -(1 << w) && d < (1 << w)), "wnaf_fixed digit range", i);
+                secp256k1_scalar_mul(&acc, &acc, &pow2w);
+                if (d > 0) {
+                    secp256k1_scalar_set_int(&term, (unsigned int)d);
+                    secp256k1_scalar_add(&acc, &acc, &term);
+                } else if (d < 0) {
+                    secp256k1_scalar_set_int(&term, (unsigned int)(-d));
+                    secp256k1_scalar_negate(&term, &term);
+                    secp256k1_scalar_add(&acc, &acc, &term);
+                }
+            }
+            if (skew) {
+                secp256k1_scalar_set_int(&term, 1);
+                secp256k1_scalar_negate(&term, &term);
+                secp256k1_scalar_add(&acc, &acc, &term);
+            }
+            CHECK_T(secp256k1_scalar_eq(&acc, &cases[c]), "wnaf_fixed reconstruction", c * 32 + w);
+        }
+    }
+}
+
+typedef struct {
+    const secp256k1_scalar *sc;
+    const secp256k1_ge *pt;
+    size_t fail_at;
+} test_multi_data;
+
+static int test_multi_cb(secp256k1_scalar *sc, secp256k1_ge *pt, size_t idx, void *data) {
+    const test_multi_data *d = (const test_multi_data *)data;
+    if (idx == d->fail_at) {
+        return 0;
+    }
+    *sc = d->sc[idx];
+    *pt = d->pt[idx];
+    return 1;
+}
+
+static void test_ecmult_multi(void) {
+    enum { MAX_N = 200 };
+    static const size_t sizes[] = {0, 1, 2, 5, 17, 50, 88, 95, 130, 200};
+    secp256k1_scalar sc[MAX_N];
+    secp256k1_scalar dlog[MAX_N];
+    secp256k1_ge pt[MAX_N];
+    secp256k1_scalar g_sc;
+    int err_count = 0;
+    secp256k1_callback cb;
+    secp256k1_scratch *scratch_large, *scratch_pipp_batch, *scratch_small, *scratch_tiny;
+    size_t pipp_batch_sz, pipp_max;
+    size_t i, s_idx;
+
+    cb.fn = test_err_cb;
+    cb.data = &err_count;
+
+    /* Prepare MAX_N test (scalar, point = dlog * G) pairs, including zeros & infinities. */
+    {
+        secp256k1_gej cur, gj;
+        secp256k1_scalar step;
+        secp256k1_gej_set_ge(&gj, &secp256k1_ge_const_g);
+        test_rng_scalar(&g_sc);
+        test_rng_scalar(&step);
+        secp256k1_gej_set_infinity(&cur);
+        for (i = 0; i < MAX_N; i++) {
+            test_rng_scalar(&sc[i]);
+            if (i % 13 == 3) {
+                /* Zero scalar */
+                secp256k1_scalar_set_int(&sc[i], 0);
+            } else if (i % 13 == 7) {
+                /* n - 1 */
+                secp256k1_scalar_set_int(&sc[i], 1);
+                secp256k1_scalar_negate(&sc[i], &sc[i]);
+            }
+            if (i % 17 == 5) {
+                /* Infinity point */
+                secp256k1_scalar_set_int(&dlog[i], 0);
+                secp256k1_ge_set_infinity(&pt[i]);
+            } else {
+                secp256k1_scalar_set_int(&dlog[i], (unsigned int)(i + 1));
+                secp256k1_scalar_mul(&dlog[i], &dlog[i], &step);
+                secp256k1_ecmult(&cur, &gj, &secp256k1_scalar_zero, &dlog[i]);
+                secp256k1_ge_set_gej_var(&pt[i], &cur);
+            }
+        }
+    }
+
+    /* Size scratch_pipp_batch so pippenger_max_points is in [THRESHOLD, 120],
+     * exercising multi-batch Pippenger on n = 200. */
+    pipp_batch_sz = secp256k1_pippenger_scratch_size(100, secp256k1_pippenger_bucket_window(100))
+                    + PIPPENGER_SCRATCH_OBJECTS * ALIGNMENT;
+    scratch_large = secp256k1_scratch_create(&cb, 4 * 1024 * 1024);
+    scratch_pipp_batch = secp256k1_scratch_create(&cb, pipp_batch_sz);
+    scratch_small = secp256k1_scratch_create(&cb, 64 * 1024);
+    scratch_tiny = secp256k1_scratch_create(&cb, 64);
+    CHECK_T(scratch_large != NULL && scratch_pipp_batch != NULL && scratch_small != NULL && scratch_tiny != NULL, "multi scratch create", 0);
+    pipp_max = secp256k1_pippenger_max_points(&cb, scratch_pipp_batch);
+    CHECK_T(pipp_max >= ECMULT_PIPPENGER_THRESHOLD && pipp_max < MAX_N, "multi pippenger batch cap", pipp_max);
+    CHECK_T(CEIL_DIV((size_t)MAX_N, CEIL_DIV((size_t)MAX_N, pipp_max)) >= ECMULT_PIPPENGER_THRESHOLD, "multi pippenger batch threshold", pipp_max);
+
+    for (s_idx = 0; s_idx < sizeof(sizes) / sizeof(sizes[0]); s_idx++) {
+        size_t n = sizes[s_idx];
+        int use_g;
+        for (use_g = 0; use_g <= 1; use_g++) {
+            const secp256k1_scalar *inp_g = use_g ? &g_sc : NULL;
+            secp256k1_scalar total;
+            secp256k1_gej expected, r_null, r_large, r_small, r_tiny, r_strauss, r_pipp;
+            test_multi_data md;
+
+            md.sc = sc;
+            md.pt = pt;
+            md.fail_at = SIZE_MAX;
+
+            /* Ground truth: total * G */
+            if (use_g) {
+                total = g_sc;
+            } else {
+                secp256k1_scalar_set_int(&total, 0);
+            }
+            for (i = 0; i < n; i++) {
+                secp256k1_scalar term;
+                secp256k1_scalar_mul(&term, &sc[i], &dlog[i]);
+                secp256k1_scalar_add(&total, &total, &term);
+            }
+            secp256k1_gej_set_infinity(&expected);
+            secp256k1_ecmult(&expected, &expected, &secp256k1_scalar_zero, &total);
+
+            CHECK_T(secp256k1_ecmult_multi_var(&cb, NULL, &r_null, inp_g, test_multi_cb, &md, n) == 1, "multi NULL scratch", n);
+            CHECK_T(secp256k1_gej_eq_var(&r_null, &expected), "multi NULL scratch eq", n);
+
+            CHECK_T(secp256k1_ecmult_multi_var(&cb, scratch_large, &r_large, inp_g, test_multi_cb, &md, n) == 1, "multi large scratch", n);
+            CHECK_T(secp256k1_gej_eq_var(&r_large, &expected), "multi large scratch eq", n);
+
+            if (n == MAX_N) {
+                secp256k1_gej r_pbatch;
+                CHECK_T(secp256k1_ecmult_multi_var(&cb, scratch_pipp_batch, &r_pbatch, inp_g, test_multi_cb, &md, n) == 1, "multi pippenger batched", n);
+                CHECK_T(secp256k1_gej_eq_var(&r_pbatch, &expected), "multi pippenger batched eq", n);
+            }
+
+            CHECK_T(secp256k1_ecmult_multi_var(&cb, scratch_small, &r_small, inp_g, test_multi_cb, &md, n) == 1, "multi small scratch", n);
+            CHECK_T(secp256k1_gej_eq_var(&r_small, &expected), "multi small scratch eq", n);
+
+            CHECK_T(secp256k1_ecmult_multi_var(&cb, scratch_tiny, &r_tiny, inp_g, test_multi_cb, &md, n) == 1, "multi tiny scratch", n);
+            CHECK_T(secp256k1_gej_eq_var(&r_tiny, &expected), "multi tiny scratch eq", n);
+
+            CHECK_T(secp256k1_ecmult_strauss_batch_single(&cb, scratch_large, &r_strauss, inp_g, test_multi_cb, &md, n) == 1, "strauss single", n);
+            CHECK_T(secp256k1_gej_eq_var(&r_strauss, &expected), "strauss single eq", n);
+
+            CHECK_T(secp256k1_ecmult_pippenger_batch_single(&cb, scratch_large, &r_pipp, inp_g, test_multi_cb, &md, n) == 1, "pippenger single", n);
+            CHECK_T(secp256k1_gej_eq_var(&r_pipp, &expected), "pippenger single eq", n);
+        }
+    }
+
+    /* Cancellation to infinity: P + (-1)*P == O across all algorithms. */
+    {
+        secp256k1_scalar c_sc[2];
+        secp256k1_ge c_pt[2];
+        secp256k1_gej r1, r2, r3;
+        test_multi_data md;
+        secp256k1_scalar_set_int(&c_sc[0], 1);
+        secp256k1_scalar_set_int(&c_sc[1], 1);
+        secp256k1_scalar_negate(&c_sc[1], &c_sc[1]);
+        c_pt[0] = pt[0];
+        c_pt[1] = pt[0];
+        md.sc = c_sc;
+        md.pt = c_pt;
+        md.fail_at = SIZE_MAX;
+        CHECK_T(secp256k1_ecmult_multi_var(&cb, NULL, &r1, NULL, test_multi_cb, &md, 2) == 1, "multi cancel simple", 0);
+        CHECK_T(secp256k1_gej_is_infinity(&r1), "multi cancel simple inf", 0);
+        CHECK_T(secp256k1_ecmult_strauss_batch_single(&cb, scratch_large, &r2, NULL, test_multi_cb, &md, 2) == 1, "multi cancel strauss", 0);
+        CHECK_T(secp256k1_gej_is_infinity(&r2), "multi cancel strauss inf", 0);
+        CHECK_T(secp256k1_ecmult_pippenger_batch_single(&cb, scratch_large, &r3, NULL, test_multi_cb, &md, 2) == 1, "multi cancel pippenger", 0);
+        CHECK_T(secp256k1_gej_is_infinity(&r3), "multi cancel pippenger inf", 0);
+    }
+
+    /* Callback failure returns 0 and restores scratch checkpoints cleanly. */
+    {
+        size_t fail_cases[] = {0, 10, 94};
+        size_t fc;
+        for (fc = 0; fc < sizeof(fail_cases) / sizeof(fail_cases[0]); fc++) {
+            secp256k1_gej r;
+            test_multi_data md;
+            md.sc = sc;
+            md.pt = pt;
+            md.fail_at = fail_cases[fc];
+            CHECK_T(secp256k1_ecmult_multi_var(&cb, NULL, &r, &g_sc, test_multi_cb, &md, 95) == 0, "multi cb fail simple", fc);
+            CHECK_T(secp256k1_ecmult_multi_var(&cb, scratch_large, &r, &g_sc, test_multi_cb, &md, 95) == 0, "multi cb fail pippenger", fc);
+            CHECK_T(secp256k1_ecmult_multi_var(&cb, scratch_small, &r, &g_sc, test_multi_cb, &md, 95) == 0, "multi cb fail strauss", fc);
+        }
+    }
+
+    secp256k1_scratch_destroy(&cb, scratch_tiny);
+    secp256k1_scratch_destroy(&cb, scratch_small);
+    secp256k1_scratch_destroy(&cb, scratch_pipp_batch);
+    secp256k1_scratch_destroy(&cb, scratch_large);
+    CHECK_T(err_count == 0, "multi no scratch errors", 0);
+}
+
 static void test_verify(void) {
     int i;
     for (i = 0; i < TD_BIP_COUNT; i++) {
@@ -114,6 +493,10 @@ int main(void) {
     BK_FN(init)();
     test_xmd();
     test_group();
+    test_precomputed_ecmult();
+    test_scratch();
+    test_wnaf_fixed();
+    test_ecmult_multi();
     test_verify();
     if (failures) {
         printf("%s: %d verify tests FAILED\n", BK_NAME, failures);

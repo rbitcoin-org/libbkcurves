@@ -4,9 +4,10 @@
  ***********************************************************************/
 
 /* The bk public API for one curve. Include after defining BK_CURVE (383 or
- * 511); bk383.c and bk511.c are the only translation units that do. Every
- * internal function is static, so the two libraries share no symbols and
- * nothing from libsecp256k1 is exported. */
+ * 511); bk383.c, bk511.c, and test_verify.c include it. Every internal
+ * function is static, and precomputed table objects (precomputed_ecmult_bk*.c)
+ * use curve-prefixed symbols with hidden visibility (SECP256K1_LOCAL_VAR) so
+ * bk383, bk511, and upstream libsecp256k1 can be linked together. */
 
 #ifndef BK_IMPL_H
 #define BK_IMPL_H
@@ -21,6 +22,8 @@
 #include "field_impl.h"
 #include "scalar_impl.h"
 #include "group_impl.h"
+#include "scratch.h"
+#include "scratch_impl.h"
 #include "ecmult_impl.h"
 
 #if BK_CURVE == 383
@@ -134,13 +137,7 @@ typedef struct {
     unsigned char enc[BK_L];
 } bk_pubkey_inner;
 
-static int bk_initialized = 0;
-
 int BK_FN(init)(void) {
-    if (!bk_initialized) {
-        bk_ecmult_build_tables();
-        bk_initialized = 1;
-    }
     return 1;
 }
 
@@ -185,7 +182,6 @@ int BK_FN(schnorr_verify)(const unsigned char *sig, const unsigned char *msg, si
     uint64_t v1[3], v2[3], u1[3], u2[3];
     int over;
 
-    VERIFY_CHECK(bk_initialized);
     secp256k1_scalar_set_bytes(&s, sig + BK_L, &over);
     if (over) {
         return 0;

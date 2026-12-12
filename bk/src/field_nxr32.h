@@ -28,6 +28,22 @@ typedef struct {
     uint32_t n[BK_FE_WORDS];
 } secp256k1_fe_storage;
 
+#if BK_FE_WORDS == 8
+#define BK_FE_STORAGE_CONST(d7, d6, d5, d4, d3, d2, d1, d0) {{ \
+    (d0), (d1), (d2), (d3), (d4), (d5), (d6), (d7) \
+}}
+#elif BK_FE_WORDS == 12
+#define BK_FE_STORAGE_CONST(d11, d10, d9, d8, d7, d6, d5, d4, d3, d2, d1, d0) {{ \
+    (d0), (d1), (d2), (d3), (d4), (d5), (d6), (d7), (d8), (d9), (d10), (d11) \
+}}
+#elif BK_FE_WORDS == 16
+#define BK_FE_STORAGE_CONST(d15, d14, d13, d12, d11, d10, d9, d8, d7, d6, d5, d4, d3, d2, d1, d0) {{ \
+    (d0), (d1), (d2), (d3), (d4), (d5), (d6), (d7), (d8), (d9), (d10), (d11), (d12), (d13), (d14), (d15) \
+}}
+#else
+#error "Unsupported BK_FE_WORDS"
+#endif
+
 #define BK_FE_M ((((uint32_t)1) << BK_FE_R) - 1)
 #define BK_FE_TOPM ((((uint32_t)1) << BK_FE_TOP) - 1)
 
