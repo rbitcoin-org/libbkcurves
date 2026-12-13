@@ -24,8 +24,6 @@
 #else
 #define WINDOW_A 5
 #endif
-/* Window for each point (R and P) in 4D Eisenstein-Antipa-GLV verification. */
-#define WINDOW_A4 5
 
 #define WNAF_BITS BK_SC_HALF_BITS
 #define WNAF_SIZE_BITS(bits, w) CEIL_DIV(bits, w)

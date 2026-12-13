@@ -192,8 +192,8 @@ static void secp256k1_fe_set_bytes_mod(secp256k1_fe *r, const unsigned char *a);
  */
 static int secp256k1_fe_set_bytes_limit(secp256k1_fe *r, const unsigned char *a);
 
-/** Convert a field element to 32-byte big endian byte array.
- * On input, a must be a valid normalized field element, and r a pointer to a 32-byte array.
+/** Convert a field element to a BK_FE_BYTES-byte big endian byte array.
+ * On input, a must be a valid normalized field element, and r a pointer to a BK_FE_BYTES-byte array.
  * On output, r = a (mod p).
  */
 static void secp256k1_fe_get_bytes(unsigned char *r, const secp256k1_fe *a);
