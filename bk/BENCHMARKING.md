@@ -70,8 +70,9 @@ bk511                       12.68      87.04       100.43     3.81      191
   against 50 for BIP 340.
 
 Both `bk383` (7×55 limbs) and `bk511` (9×57 limbs) are strictly portable C
-(no assembly). On x86-64, upstream libsecp256k1 is built with its own x86-64
-assembly (`USE_ASM_X86_64`), as its configure script does by default. Building
+(no assembly). On x86-64, upstream libsecp256k1 is built with `USE_ASM_X86_64`
+(which enables its x86-64 scalar assembly while field arithmetic stays in C
+`field_5x52_int128`), as its configure script does by default. Building
 with `CFLAGS="-O2 -DUSE_FORCE_WIDEMUL_INT64"` benchmarks the 32-bit fallback
 (15×26 / 20×26 limbs) against 32-bit libsecp256k1 (10×26 limbs).
 

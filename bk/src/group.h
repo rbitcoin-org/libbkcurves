@@ -6,6 +6,7 @@
 
 #ifndef SECP256K1_GROUP_H
 #define SECP256K1_GROUP_H
+#define BK_GROUP_H
 
 #include "field.h"
 

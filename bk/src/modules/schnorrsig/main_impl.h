@@ -187,6 +187,8 @@ static int bk_schnorrsig_sign_internal(
     secp256k1_scalar_add(&e, &e, &k);
     secp256k1_scalar_get_bytes(&sig[BK_L], &e);
 
+    /* Note: omits BIP 340's final post-sign Verify step, as upstream
+     * libsecp256k1 does; callers needing fault-attack protection can verify sig. */
     secp256k1_memczero(sig, 2 * BK_L, !ret);
     secp256k1_scalar_clear(&k);
     secp256k1_scalar_clear(&sk);
@@ -251,9 +253,12 @@ static BK_NOINLINE int bk_schnorr_verify_2d(
         return 0;
     }
     secp256k1_ge_set_gej_var(&rcheck, &rj);
-    secp256k1_fe_normalize_var(&rcheck.y);
-    return (secp256k1_fe_is_odd(&rcheck.y) == secp256k1_fe_is_odd(&rge->y)) &&
-           secp256k1_fe_equal(&rge->x, &rcheck.x);
+    /* rge->y from ge_set_xo_var may be unnormalized (magnitude 2 after tight
+     * negation), so compare full affine coordinates mod p rather than calling
+     * fe_is_odd(&rge->y). Argument order matters: ge_eq_var weakly normalizes
+     * its first arg (rcheck, mag 1) and calls fe_equal(tmp, b) allowing b
+     * (rge, mag <= 2) up to magnitude 30. */
+    return secp256k1_ge_eq_var(&rcheck, rge);
 }
 
 int BK_FN(schnorrsig_verify)(

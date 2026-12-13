@@ -22,6 +22,20 @@
 
 static const uint64_t bk_fe_p[BK_FE_N] = BK_FE_P_LIMBS;
 
+#if defined(SECP256K1_INT128_STRUCT)
+SECP256K1_INLINE static void bk_u128_add(secp256k1_uint128 *r, const secp256k1_uint128 *a) {
+    uint64_t lo = r->lo + a->lo;
+    r->hi += a->hi + (lo < r->lo);
+    r->lo = lo;
+}
+
+SECP256K1_INLINE static void bk_u128_sub(secp256k1_uint128 *r, const secp256k1_uint128 *a) {
+    uint64_t borrow = (r->lo < a->lo);
+    r->lo -= a->lo;
+    r->hi -= a->hi + borrow;
+}
+#endif
+
 #ifdef VERIFY
 static void secp256k1_fe_impl_verify(const secp256k1_fe *a) {
     const uint64_t *d = a->n;

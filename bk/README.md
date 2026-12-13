@@ -87,5 +87,5 @@ python3 tools/gen_curve.py      # src/curves/*.h
 python3 tools/gen_testdata.py   # src/testdata/{bk383,bk511,secp256k1}.h
 python3 tools/gen_sigdata.py    # src/testdata/*_sigs.h (slow: about 3 minutes)
 make precompute-ecmult          # src/precomputed_ecmult_bk{383,511}.c (windows up to 15; pass ECMULT_WINDOW_SIZE=N for N > 15)
-make precompute-ecmult-gen      # src/precomputed_ecmult_gen_bk{383,511}.c (comb tables)
+make precompute-ecmult-gen      # src/precomputed_ecmult_gen_bk{383,511}.c (default comb configs; pass CFLAGS="-DCOMB_BLOCKS=... -DCOMB_TEETH=..." to regenerate another size)
 ```

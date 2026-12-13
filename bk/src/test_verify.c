@@ -647,11 +647,50 @@ static void test_verify(void) {
         int got = verify_case(td_bip[i].pk, td_bip[i].sig, td_bip[i].siglen,
                               td_bip_msgs + td_bip[i].msgoff, td_bip[i].msglen);
         CHECK_T(got == td_bip[i].expect, "BIP test vector", i);
+        /* Differential check: 2D fallback must agree with 4D fast path on every
+         * syntactically valid BIP vector (including unnormalized negated R.y). */
+        if (td_bip[i].siglen == 2 * BK_L) {
+            secp256k1_ge pk_ge, r_ge;
+            secp256k1_scalar s_sc, e_sc;
+            int over = 0;
+            secp256k1_scalar_set_bytes(&s_sc, td_bip[i].sig + BK_L, &over);
+            if (!over &&
+                secp256k1_eckey_pubkey_parse(&pk_ge, td_bip[i].pk, BK_L) &&
+                secp256k1_eckey_pubkey_parse(&r_ge, td_bip[i].sig, BK_L)) {
+                unsigned char pk_enc[BK_L];
+                int got_2d;
+                secp256k1_eckey_pubkey_serialize_compressed(&pk_ge, pk_enc);
+                bk_schnorrsig_challenge(secp256k1_get_hash_context(BK_FN(context_static)), &e_sc,
+                                        td_bip[i].sig, pk_enc,
+                                        td_bip_msgs + td_bip[i].msgoff,
+                                        td_bip[i].msglen);
+                got_2d = bk_schnorr_verify_2d(&r_ge, &pk_ge, &e_sc, &s_sc);
+                CHECK_T(got_2d == got, "BIP vector 2D == 4D", i);
+            }
+        }
     }
     for (i = 0; i < TD_BENCH_COUNT; i++) {
         unsigned char sig[2 * BK_L], msg[32];
         const unsigned char *m = td_bench_msgs + td_bench[i].msgoff;
         CHECK_T(verify_case(td_bench[i].pk, td_bench[i].sig, 2 * BK_L, m, 32), "reference signature", i);
+        /* Cross-check 2D fallback against 4D on parsed R (both valid and flipped y-parity). */
+        {
+            secp256k1_ge pk_ge, r_ge, r_flip;
+            secp256k1_scalar s_sc, e_sc;
+            unsigned char pk_enc[BK_L], r_enc[BK_L];
+            int over = 0;
+            secp256k1_scalar_set_bytes(&s_sc, td_bench[i].sig + BK_L, &over);
+            CHECK_T(!over, "ref sig s in range", i);
+            CHECK_T(secp256k1_eckey_pubkey_parse(&pk_ge, td_bench[i].pk, BK_L) == 1, "ref sig pk parse", i);
+            CHECK_T(secp256k1_eckey_pubkey_parse(&r_ge, td_bench[i].sig, BK_L) == 1, "ref sig r parse", i);
+            secp256k1_eckey_pubkey_serialize_compressed(&pk_ge, pk_enc);
+            bk_schnorrsig_challenge(secp256k1_get_hash_context(BK_FN(context_static)), &e_sc, td_bench[i].sig, pk_enc, m, 32);
+            CHECK_T(bk_schnorr_verify_2d(&r_ge, &pk_ge, &e_sc, &s_sc) == 1, "ref sig 2D ok", i);
+            memcpy(r_enc, td_bench[i].sig, BK_L);
+            r_enc[0] ^= 0x80;
+            CHECK_T(secp256k1_eckey_pubkey_parse(&r_flip, r_enc, BK_L) == 1, "ref sig r_flip parse", i);
+            CHECK_T(bk_schnorr_verify_2d(&r_flip, &pk_ge, &e_sc, &s_sc) == 0, "ref sig 2D flipped y fails", i);
+        }
         memcpy(msg, m, 32);
         msg[i % 32] ^= (unsigned char)(1 << (i % 8));
         CHECK_T(!verify_case(td_bench[i].pk, td_bench[i].sig, 2 * BK_L, msg, 32), "altered message", i);
@@ -1939,20 +1978,47 @@ static void test_schnorrsig_api(void) {
     CHECK_T(test_sha256_count > 0, "custom sha256 verify used", 0);
     BK_FN(context_set_sha256_compression)(ctx, NULL);
 
-    /* Direct check of bk_schnorr_verify_2d cold fallback (including e == 0 edge case). */
+    /* Direct check of bk_schnorr_verify_2d cold fallback (including e == 0 edge case)
+     * using freshly parsed compressed R values WITHOUT normalizing r_ge.y afterward,
+     * explicitly covering both principal-root and negated-root y parities. */
     {
-        secp256k1_ge pk_ge, r_ge;
+        secp256k1_ge pk_ge, r_gen, r_parsed, r_flipped;
         secp256k1_scalar zero_e, s_val;
+        unsigned char r_enc[BK_L], r_flip_enc[BK_L];
+        int hit_principal = 0, hit_negated = 0;
+        int trial;
+
         secp256k1_pubkey_load(ctx, &pk_ge, &pk);
         secp256k1_scalar_set_int(&zero_e, 0);
-        secp256k1_scalar_set_int(&s_val, 5);
-        secp256k1_ecmult_gen_ge(&ctx->ecmult_gen_ctx, &r_ge, &s_val);
-        secp256k1_fe_normalize_var(&r_ge.x);
-        secp256k1_fe_normalize_var(&r_ge.y);
-        CHECK_T(bk_schnorr_verify_2d(&r_ge, &pk_ge, &zero_e, &s_val) == 1, "verify_2d e==0 ok", 0);
-        secp256k1_ge_neg(&r_ge, &r_ge);
-        secp256k1_fe_normalize_var(&r_ge.y);
-        CHECK_T(bk_schnorr_verify_2d(&r_ge, &pk_ge, &zero_e, &s_val) == 0, "verify_2d e==0 neg y fails", 0);
+        for (trial = 1; trial <= 16; trial++) {
+            secp256k1_fe x2, x3, root;
+            int odd;
+            secp256k1_scalar_set_int(&s_val, (unsigned int)trial);
+            secp256k1_ecmult_gen_ge(&ctx->ecmult_gen_ctx, &r_gen, &s_val);
+            secp256k1_eckey_pubkey_serialize_compressed(&r_gen, r_enc);
+            odd = (r_enc[0] >> 7) & 1;
+
+            /* Determine whether ge_set_xo_var takes the bk_fe_neg_m1_tight branch. */
+            secp256k1_fe_sqr(&x2, &r_gen.x);
+            secp256k1_fe_mul(&x3, &x2, &r_gen.x);
+            secp256k1_fe_add_int(&x3, SECP256K1_B);
+            CHECK_T(secp256k1_fe_sqrt(&root, &x3) == 1, "verify_2d sqrt", trial);
+            secp256k1_fe_normalize_var(&root);
+            if (secp256k1_fe_is_odd(&root) == odd) {
+                hit_principal++;
+            } else {
+                hit_negated++;
+            }
+
+            CHECK_T(secp256k1_eckey_pubkey_parse(&r_parsed, r_enc, BK_L) == 1, "verify_2d parse R", trial);
+            CHECK_T(bk_schnorr_verify_2d(&r_parsed, &pk_ge, &zero_e, &s_val) == 1, "verify_2d e==0 parsed ok", trial);
+
+            memcpy(r_flip_enc, r_enc, BK_L);
+            r_flip_enc[0] ^= 0x80;
+            CHECK_T(secp256k1_eckey_pubkey_parse(&r_flipped, r_flip_enc, BK_L) == 1, "verify_2d parse flipped R", trial);
+            CHECK_T(bk_schnorr_verify_2d(&r_flipped, &pk_ge, &zero_e, &s_val) == 0, "verify_2d e==0 flipped y fails", trial);
+        }
+        CHECK_T(hit_principal > 0 && hit_negated > 0, "verify_2d hit both root parities", 0);
     }
 
     /* Illegal-argument callback coverage for sign32, sign_custom, verify. */
@@ -4269,10 +4335,137 @@ static void test_silentpayments_api(void) {
 }
 #endif
 
+/* Convert 3-word signed two's-complement integer to secp256k1_scalar
+ * (secp256k1_scalar stores BK_SC_WORDS uint64_t limbs in both 64- and 32-bit builds). */
+static void test_si3_to_scalar(secp256k1_scalar *r, const uint64_t x[3]) {
+    int is_neg = (int)(x[2] >> 63);
+    uint64_t carry = 1;
+    int i;
+    memset(r, 0, sizeof(*r));
+    if (is_neg) {
+        for (i = 0; i < 3; i++) {
+            uint64_t v = ~x[i] + carry;
+            carry = (v < carry) ? 1 : 0;
+            r->d[i] = v;
+        }
+        secp256k1_scalar_negate(r, r);
+    } else {
+        for (i = 0; i < 3; i++) r->d[i] = x[i];
+    }
+}
+
+static void test_glv_hgcd_stress(void) {
+    static const uint64_t lam_w[BK_SC_WORDS] = BK_SC_LAMBDA;
+    const secp256k1_hash_ctx *hash_ctx = secp256k1_get_hash_context(BK_FN(context_static));
+    secp256k1_scalar lam;
+    unsigned char state[32];
+    int i, w, hgcd_ok = 0;
+
+    for (w = 0; w < BK_SC_WORDS; w++) lam.d[w] = lam_w[w];
+    memset(state, 0x5a, sizeof(state));
+
+    for (i = 0; i < 512; i++) {
+        secp256k1_sha256 sha;
+        unsigned char buf[BK_L];
+        secp256k1_scalar k, r1, r2, check_k;
+        uint64_t ma[BK_SC_HALF_WORDS], mb[BK_SC_HALF_WORDS];
+        int sa = 0, sb = 0;
+        uint64_t v1[3], v2[3], u1[3], u2[3];
+        secp256k1_scalar v_sc;
+        int half_top_bits = BK_SC_HALF_BITS - 64 * (BK_SC_HALF_WORDS - 1);
+
+        /* Deterministic pseudo-random scalar from SHA-256 stream. */
+        secp256k1_sha256_initialize(&sha);
+        secp256k1_sha256_write(hash_ctx, &sha, state, sizeof(state));
+        secp256k1_sha256_finalize(hash_ctx, &sha, state);
+        memcpy(buf, state, 32);
+#if BK_L > 32
+        secp256k1_sha256_initialize(&sha);
+        secp256k1_sha256_write(hash_ctx, &sha, state, sizeof(state));
+        secp256k1_sha256_finalize(hash_ctx, &sha, state);
+        memcpy(buf + 32, state, BK_L - 32);
+#endif
+        secp256k1_scalar_set_bytes(&k, buf, NULL);
+
+        /* 1. Check 2D GLV split: r1 + r2*lambda == k (mod n) and |ma|,|mb| < 2^BK_SC_HALF_BITS. */
+        secp256k1_scalar_split_lambda(&r1, &r2, &k);
+        secp256k1_scalar_mul(&check_k, &r2, &lam);
+        secp256k1_scalar_add(&check_k, &check_k, &r1);
+        CHECK_T(secp256k1_scalar_eq(&check_k, &k), "glv split_lambda eq", i);
+
+        bk_scalar_split_lambda_mag(ma, &sa, mb, &sb, &k);
+        CHECK_T(sa == 1 || sa == -1, "glv sa sign", i);
+        CHECK_T(sb == 1 || sb == -1, "glv sb sign", i);
+        if (half_top_bits < 64) {
+            CHECK_T((ma[BK_SC_HALF_WORDS - 1] >> half_top_bits) == 0, "glv ma width", i);
+            CHECK_T((mb[BK_SC_HALF_WORDS - 1] >> half_top_bits) == 0, "glv mb width", i);
+        }
+        /* Cross-check r1, r2 directly against signed magnitudes (sa*ma, sb*mb). */
+        {
+            secp256k1_scalar mag_a, mag_b;
+            memset(&mag_a, 0, sizeof(mag_a));
+            memset(&mag_b, 0, sizeof(mag_b));
+            for (w = 0; w < BK_SC_HALF_WORDS; w++) {
+                mag_a.d[w] = ma[w];
+                mag_b.d[w] = mb[w];
+            }
+            if (sa < 0) secp256k1_scalar_negate(&mag_a, &mag_a);
+            if (sb < 0) secp256k1_scalar_negate(&mag_b, &mag_b);
+            CHECK_T(secp256k1_scalar_eq(&r1, &mag_a), "glv r1 == sa*ma", i);
+            CHECK_T(secp256k1_scalar_eq(&r2, &mag_b), "glv r2 == sb*mb", i);
+        }
+
+        /* 2. Differential check: secp256k1_ecmult_wnaf_small == secp256k1_ecmult_wnaf
+         *    across w = 2..8 (and len = 0 boundary on i == 0). */
+        if (i < 64) {
+            int w_arg, j;
+            int wnaf_ref[BK_WNAF_LEN];
+            int8_t wnaf_sm[BK_WNAF_LEN];
+            for (w_arg = 2; w_arg <= 8; w_arg++) {
+                int len_ref = secp256k1_ecmult_wnaf(wnaf_ref, BK_WNAF_LEN, &r1, w_arg);
+                int len_sm = secp256k1_ecmult_wnaf_small(wnaf_sm, BK_WNAF_LEN, &r1, w_arg);
+                CHECK_T(len_sm == len_ref, "wnaf_small len eq", i * 10 + w_arg);
+                for (j = 0; j < BK_WNAF_LEN; j++) {
+                    CHECK_T((int)wnaf_sm[j] == wnaf_ref[j], "wnaf_small elem eq", i * 10 + w_arg);
+                }
+            }
+            if (i == 0) {
+                secp256k1_scalar zero_sc = secp256k1_scalar_zero;
+                CHECK_T(secp256k1_ecmult_wnaf_small(wnaf_sm, 0, &zero_sc, 5) == 0, "wnaf_small len 0", 0);
+            }
+        }
+
+        /* 3. Check 4D Eisenstein HGCD when k != 0. */
+        if (!secp256k1_scalar_is_zero(&k) && bk_scalar_eisenstein_hgcd(v1, v2, u1, u2, &v_sc, &k)) {
+            secp256k1_scalar s_v1, s_v2, s_u1, s_u2, lhs, rhs, v_check;
+            hgcd_ok++;
+            CHECK_T(!secp256k1_scalar_is_zero(&v_sc), "hgcd v != 0", i);
+            CHECK_T(bk_si_bitlen_le(v1, 3, BK_SC_SPLIT_G4 + 3), "hgcd v1 width", i);
+            CHECK_T(bk_si_bitlen_le(v2, 3, BK_SC_SPLIT_G4 + 3), "hgcd v2 width", i);
+            CHECK_T(bk_si_bitlen_le(u1, 3, BK_SC_SPLIT_G4 + 3), "hgcd u1 width", i);
+            CHECK_T(bk_si_bitlen_le(u2, 3, BK_SC_SPLIT_G4 + 3), "hgcd u2 width", i);
+
+            test_si3_to_scalar(&s_v1, v1);
+            test_si3_to_scalar(&s_v2, v2);
+            test_si3_to_scalar(&s_u1, u1);
+            test_si3_to_scalar(&s_u2, u2);
+            secp256k1_scalar_mul(&v_check, &s_v2, &lam);
+            secp256k1_scalar_add(&v_check, &v_check, &s_v1);
+            CHECK_T(secp256k1_scalar_eq(&v_check, &v_sc), "hgcd v_out == v1 + v2*lam", i);
+            secp256k1_scalar_mul(&lhs, &v_sc, &k);
+            secp256k1_scalar_mul(&rhs, &s_u2, &lam);
+            secp256k1_scalar_add(&rhs, &rhs, &s_u1);
+            CHECK_T(secp256k1_scalar_eq(&lhs, &rhs), "hgcd v*k == u1 + u2*lam", i);
+        }
+    }
+    CHECK_T(hgcd_ok > 500, "hgcd succeeded on almost all random scalars", hgcd_ok);
+}
+
 int main(void) {
     BK_FN(selftest)();
     test_xmd();
     test_group();
+    test_glv_hgcd_stress();
     test_precomputed_ecmult();
     test_scratch();
     test_wnaf_fixed();

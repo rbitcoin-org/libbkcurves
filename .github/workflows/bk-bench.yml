@@ -6,6 +6,9 @@ name: bk bench
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths: ['bk/**', '.github/workflows/bk-bench.yml']
   push:
     branches: [main]
     paths: ['bk/**', '.github/workflows/bk-bench.yml']
@@ -71,15 +74,20 @@ jobs:
           make B=build-ecdhrec BK_MODULES="-DENABLE_MODULE_ECDH -DENABLE_MODULE_RECOVERY" CFLAGS="-O2" check build-ecdhrec/bk383.o build-ecdhrec/bk511.o
           make B=build-sp BK_MODULES="-DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SILENTPAYMENTS" CFLAGS="-O2" check build-sp/bk383.o build-sp/bk511.o
           make B=build-pre CFLAGS="-O2" precompute-ecmult precompute-ecmult-gen
-          git diff --exit-code src/precomputed_ecmult_bk383.c src/precomputed_ecmult_bk511.c src/precomputed_ecmult_gen_bk383.c src/precomputed_ecmult_gen_bk511.c
-      - name: Check header co-inclusion (C89 & C++) and symbol hygiene
+          python3 tools/gen_curve.py
+          python3 tools/gen_testdata.py
+          python3 tools/check_headers.py
+          git diff --exit-code src/curves/ src/testdata/bk383.h src/testdata/bk511.h src/testdata/secp256k1.h src/precomputed_ecmult_bk383.c src/precomputed_ecmult_bk511.c src/precomputed_ecmult_gen_bk383.c src/precomputed_ecmult_gen_bk511.c
+          dirty=$(git status --porcelain src/)
+          test -z "$dirty" || { printf 'Unexpected dirty/untracked files under bk/src/:\n%s\n' "$dirty"; exit 1; }
+      - name: Check header co-inclusion (C89 & C++), archives, and symbol hygiene
         working-directory: bk
         run: |
-          make B=build-hdr CFLAGS="-O2" build-hdr/bk383.o build-hdr/bk511.o build-hdr/precomputed_ecmult_bk383.o build-hdr/precomputed_ecmult_bk511.o build-hdr/precomputed_ecmult_gen_bk383.o build-hdr/precomputed_ecmult_gen_bk511.o build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o
-          BAD383=$(nm -g --defined-only build-hdr/bk383.o build-hdr/precomputed_ecmult_bk383.o build-hdr/precomputed_ecmult_gen_bk383.o | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk383_' || true)
-          BAD511=$(nm -g --defined-only build-hdr/bk511.o build-hdr/precomputed_ecmult_bk511.o build-hdr/precomputed_ecmult_gen_bk511.o | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk511_' || true)
-          test -z "$BAD383" || { echo "Unexpected bk383 object symbols: $BAD383"; exit 1; }
-          test -z "$BAD511" || { echo "Unexpected bk511 object symbols: $BAD511"; exit 1; }
+          make B=build-hdr CFLAGS="-O2" build-hdr/libbk383.a build-hdr/libbk511.a build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o
+          BAD383=$(nm -g --defined-only build-hdr/libbk383.a | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk383_' || true)
+          BAD511=$(nm -g --defined-only build-hdr/libbk511.a | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk511_' || true)
+          test -z "$BAD383" || { echo "Unexpected libbk383.a symbols: $BAD383"; exit 1; }
+          test -z "$BAD511" || { echo "Unexpected libbk511.a symbols: $BAD511"; exit 1; }
           cat > build-hdr/coinclusion.c << 'EOF'
           #include "secp256k1.h"
           #include "secp256k1_preallocated.h"
@@ -112,9 +120,9 @@ jobs:
               return !(secp256k1_selftest(), bk383_selftest(), bk511_selftest(), 1);
           }
           EOF
-          gcc -std=c89 -pedantic -Wall -Wextra -Werror -I../include -Iinclude build-hdr/coinclusion.c build-hdr/bk383.o build-hdr/bk511.o build-hdr/precomputed_ecmult_bk383.o build-hdr/precomputed_ecmult_bk511.o build-hdr/precomputed_ecmult_gen_bk383.o build-hdr/precomputed_ecmult_gen_bk511.o build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o -o build-hdr/coinclusion_c89
+          gcc -std=c89 -pedantic -Wall -Wextra -Werror -I../include -Iinclude build-hdr/coinclusion.c build-hdr/libbk383.a build-hdr/libbk511.a build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o -o build-hdr/coinclusion_c89
           ./build-hdr/coinclusion_c89
-          g++ -Wall -Wextra -Werror -I../include -Iinclude -x c++ build-hdr/coinclusion.c -x none build-hdr/bk383.o build-hdr/bk511.o build-hdr/precomputed_ecmult_bk383.o build-hdr/precomputed_ecmult_bk511.o build-hdr/precomputed_ecmult_gen_bk383.o build-hdr/precomputed_ecmult_gen_bk511.o build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o -o build-hdr/coinclusion_cpp
+          g++ -Wall -Wextra -Werror -I../include -Iinclude -x c++ build-hdr/coinclusion.c -x none build-hdr/libbk383.a build-hdr/libbk511.a build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o -o build-hdr/coinclusion_cpp
           ./build-hdr/coinclusion_cpp
       - name: Constant-time tests under Valgrind (64-bit, int128_struct, and 32-bit INT64)
         working-directory: bk

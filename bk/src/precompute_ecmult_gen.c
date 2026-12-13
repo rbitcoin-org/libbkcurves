@@ -20,18 +20,14 @@
 #  define BK_TABLE_NAME "bk383_ecmult_gen_prec_table"
 #  define BK_OUTFILE "src/precomputed_ecmult_gen_bk383.c"
 static const int CONFIGS[][2] = {
-    {3, 5},
-    {16, 6},
-    {64, 6}
+    {16, 6}
 };
 #elif BK_CURVE == 511
 #  define BK_CURVE_STR "bk511"
 #  define BK_TABLE_NAME "bk511_ecmult_gen_prec_table"
 #  define BK_OUTFILE "src/precomputed_ecmult_gen_bk511.c"
 static const int CONFIGS[][2] = {
-    {4, 5},
-    {22, 6},
-    {86, 6}
+    {22, 6}
 };
 #else
 #  error "precompute_ecmult_gen.c needs BK_CURVE 383 or 511"

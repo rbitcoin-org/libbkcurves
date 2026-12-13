@@ -36,7 +36,10 @@
 
 /* Defaults give COMB_SPACING = 4 (3 doublings):
  * - bk383: (16, 6) -> 512 points (~48 KiB table)
- * - bk511: (22, 6) -> 704 points (~88 KiB table) */
+ * - bk511: (22, 6) -> 704 points (~88 KiB table)
+ * Only these default configs are committed in src/precomputed_ecmult_gen_bk*.c;
+ * overriding COMB_BLOCKS/COMB_TEETH requires running `make precompute-ecmult-gen`
+ * with matching CFLAGS. */
 #ifndef COMB_BLOCKS
 #  if BK_CURVE == 383
 #    define COMB_BLOCKS 16

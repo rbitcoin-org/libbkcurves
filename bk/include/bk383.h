@@ -412,8 +412,9 @@ BK383_API int bk383_ecdsa_signature_parse_compact(
  *  In:   input:    pointer to the signature to be parsed.
  *        inputlen: length of the array pointed to by input.
  *
- *  This function accepts any valid DER encoded signature, even if the encoded
- *  numbers are out of range (in which case verification is guaranteed to fail).
+ *  This function accepts any valid DER encoded signature (including ASN.1 DER
+ *  long-form sequence lengths >= 128), even if the encoded numbers are out of
+ *  range (in which case verification is guaranteed to fail).
  */
 BK383_API int bk383_ecdsa_signature_parse_der(
     const bk383_context *ctx,

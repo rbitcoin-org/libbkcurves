@@ -12,6 +12,7 @@
 # The same CC and CFLAGS build upstream libsecp256k1 (../src) for comparison.
 
 CC ?= cc
+AR ?= ar
 CFLAGS ?= -O2
 ECMULT_WINDOW_SIZE ?= 15
 B = build
@@ -61,6 +62,13 @@ $(B)/precomputed_ecmult_gen_bk511.o: src/precomputed_ecmult_gen_bk511.c $(BK_DEP
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) $(BKINC) -c src/precomputed_ecmult_gen_bk511.c -o $@
 BK383_PRE_OBJS = $(B)/precomputed_ecmult_bk383.o $(B)/precomputed_ecmult_gen_bk383.o
 BK511_PRE_OBJS = $(B)/precomputed_ecmult_bk511.o $(B)/precomputed_ecmult_gen_bk511.o
+
+$(B)/libbk383.a: $(B)/bk383.o $(BK383_PRE_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $(B)/bk383.o $(BK383_PRE_OBJS)
+$(B)/libbk511.a: $(B)/bk511.o $(BK511_PRE_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $(B)/bk511.o $(BK511_PRE_OBJS)
 
 $(B)/precompute_ecmult_383: src/precompute_ecmult.c $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=383 $(BKINC) src/precompute_ecmult.c -o $@
