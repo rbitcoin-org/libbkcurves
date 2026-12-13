@@ -1004,4 +1004,8 @@ static void bk_hash_wide(
 # include "modules/musig/main_impl.h"
 #endif
 
+#ifdef ENABLE_MODULE_ELLSWIFT
+# include "modules/ellswift/main_impl.h"
+#endif
+
 #endif /* BK_IMPL_H */
