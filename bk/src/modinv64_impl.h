@@ -88,7 +88,8 @@ static int secp256k1_modinv64_det_check_pow2(const secp256k1_modinv64_trans2x2 *
 static void secp256k1_modinv64_normalize_62(secp256k1_modinv64_signed62 *r, int64_t sign, const secp256k1_modinv64_modinfo *modinfo) {
     const int64_t M62 = (int64_t)(UINT64_MAX >> 2);
     int64_t t[BK_MODINV64_LIMBS];
-    volatile int64_t cond_add, cond_negate;
+    int64_t cond_negate;
+    volatile int64_t cond_add, vcond_negate;
     int i;
 
 #ifdef VERIFY
@@ -109,7 +110,9 @@ static void secp256k1_modinv64_normalize_62(secp256k1_modinv64_signed62 *r, int6
      * indeed the behavior of the right shift operator). */
     cond_add = t[BK_MODINV64_LIMBS - 1] >> 63;
     for (i = 0; i < BK_MODINV64_LIMBS; ++i) t[i] += modinfo->modulus.v[i] & cond_add;
-    cond_negate = sign >> 63;
+    vcond_negate = sign >> 63;
+    /* Unsequenced reads to volatile variables are UB, so copy to a non-volatile variable first. */
+    cond_negate = vcond_negate;
     for (i = 0; i < BK_MODINV64_LIMBS; ++i) t[i] = (t[i] ^ cond_negate) - cond_negate;
     /* Propagate the top bits, to bring limbs back to range (-2^62,2^62). */
     for (i = 0; i < BK_MODINV64_LIMBS - 1; ++i) { t[i + 1] += t[i] >> 62; t[i] &= M62; }

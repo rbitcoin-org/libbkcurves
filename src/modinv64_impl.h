@@ -88,7 +88,8 @@ static int secp256k1_modinv64_det_check_pow2(const secp256k1_modinv64_trans2x2 *
 static void secp256k1_modinv64_normalize_62(secp256k1_modinv64_signed62 *r, int64_t sign, const secp256k1_modinv64_modinfo *modinfo) {
     const int64_t M62 = (int64_t)(UINT64_MAX >> 2);
     int64_t r0 = r->v[0], r1 = r->v[1], r2 = r->v[2], r3 = r->v[3], r4 = r->v[4];
-    volatile int64_t cond_add, cond_negate;
+    int64_t cond_negate;
+    volatile int64_t cond_add, vcond_negate;
 
 #ifdef VERIFY
     /* Verify that all limbs are in range (-2^62,2^62). */
@@ -112,7 +113,9 @@ static void secp256k1_modinv64_normalize_62(secp256k1_modinv64_signed62 *r, int6
     r2 += modinfo->modulus.v[2] & cond_add;
     r3 += modinfo->modulus.v[3] & cond_add;
     r4 += modinfo->modulus.v[4] & cond_add;
-    cond_negate = sign >> 63;
+    vcond_negate = sign >> 63;
+    /* Unsequenced reads to volatile variables are UB, so copy to a non-volatile variable first. */
+    cond_negate = vcond_negate;
     r0 = (r0 ^ cond_negate) - cond_negate;
     r1 = (r1 ^ cond_negate) - cond_negate;
     r2 = (r2 ^ cond_negate) - cond_negate;
