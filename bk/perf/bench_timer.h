@@ -10,7 +10,8 @@
 #include <time.h>
 
 struct fe_bench_result {
-    double mul_ns, sqr_ns, inv_var_ns, sqrt_ns;
+    double mul_ns, sqr_ns, mul_low_ns, sqr_low_ns, inv_var_ns, sqrt_ns;
+    int has_mul_low, has_sqr_low;
     int sink;
 };
 

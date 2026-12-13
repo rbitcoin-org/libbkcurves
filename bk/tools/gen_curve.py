@@ -350,6 +350,103 @@ def emit_mul_kara3_9(lay, K, c, fold, pipelined=False):
     return "\n".join(o)
 
 
+def emit_mul_kara3_9_struct(lay, K, c, fold):
+    """Streaming 3-way Karatsuba (9 = 3 + 3 + 3) using secp256k1_uint128 for
+    SECP256K1_INT128_STRUCT (64-bit MSVC): 54 product muls + 11 fold muls = 65
+    muls (vs 90 schoolbook). Same proven non-negative bounds as emit_mul_kara3_9."""
+    N, R = lay["N"], lay["R"]
+    assert N == 9
+    TOP = K - R * (N - 1)
+    SHIFT = R * N - K
+    M = 2**R - 1
+    TOPM = 2**TOP - 1
+    lim = [2 * MUL_MAG * M] * (N - 1) + [2 * MUL_MAG * TOPM]
+    smax = 2 * lim[0]
+    assert smax < 2**64
+    assert 3 * smax * smax < 2**128
+    p8_max = sum(lim[i] * lim[8 - i] for i in range(9))
+    h8_max = (lim[8] * lim[8] + (9 * lim[0] * lim[0]) // (2**R - 1)) >> R
+    assert h8_max < 2**64
+    q8_max = p8_max + h8_max * fold + (p8_max >> R)
+    assert q8_max < 2**128
+    c_top = q8_max >> R
+    u1_max = c_top >> R
+    assert ((M << SHIFT) | (2**SHIFT - 1)) * c + M < 2**128
+    c0_carry = (((M << SHIFT) | (2**SHIFT - 1)) * c + M) >> R
+    assert M + c0_carry + u1_max * fold < 2 * (2**R)
+
+    o = []
+    w = o.append
+    w("    const uint64_t *an = a->n, *bn = b->n;")
+    w("    secp256k1_uint128 m0_0, m0_1, m0_2, m0_3, m0_4;")
+    w("    secp256k1_uint128 m1_0, m1_1, m1_2, m1_3, m1_4;")
+    w("    secp256k1_uint128 m2_0, m2_1, m2_2, m2_3, m2_4;")
+    w("    secp256k1_uint128 p3, p4, p5, p6, p7, p8, p9, p10, c, tmp;")
+    w("    uint64_t h0, h1, h2, h3, h4, h5, h6, h7, h8;")
+    w("    uint64_t sa0, sa1, sa2, sb0, sb1, sb2;")
+    w("    uint64_t t0, t1, t2, t3, t4, t5, t6, t7, t8, tx, u0, u1;")
+
+    def emit_3x3(dst_prefix, a0, a1, a2, b0, b1, b2):
+        w("    sa0 = %s; sa1 = %s; sa2 = %s; sb0 = %s; sb1 = %s; sb2 = %s;" % (a0, a1, a2, b0, b1, b2))
+        w("    secp256k1_u128_mul(&%s0, sa0, sb0);" % dst_prefix)
+        w("    secp256k1_u128_mul(&%s1, sa0, sb1); secp256k1_u128_accum_mul(&%s1, sa1, sb0);" % (dst_prefix, dst_prefix))
+        w("    secp256k1_u128_mul(&%s2, sa0, sb2); secp256k1_u128_accum_mul(&%s2, sa1, sb1); secp256k1_u128_accum_mul(&%s2, sa2, sb0);" % (dst_prefix, dst_prefix, dst_prefix))
+        w("    secp256k1_u128_mul(&%s3, sa1, sb2); secp256k1_u128_accum_mul(&%s3, sa2, sb1);" % (dst_prefix, dst_prefix))
+        w("    secp256k1_u128_mul(&%s4, sa2, sb2);" % dst_prefix)
+
+    emit_3x3("m0_", "an[0]", "an[1]", "an[2]", "bn[0]", "bn[1]", "bn[2]")
+    emit_3x3("m1_", "an[3]", "an[4]", "an[5]", "bn[3]", "bn[4]", "bn[5]")
+
+    w("    sa0 = an[0] + an[3]; sa1 = an[1] + an[4]; sa2 = an[2] + an[5];")
+    w("    sb0 = bn[0] + bn[3]; sb1 = bn[1] + bn[4]; sb2 = bn[2] + bn[5];")
+    w("    secp256k1_u128_mul(&p3, sa0, sb0); bk_u128_sub(&p3, &m0_0); bk_u128_sub(&p3, &m1_0); bk_u128_add(&p3, &m0_3);")
+    w("    secp256k1_u128_mul(&p4, sa0, sb1); secp256k1_u128_accum_mul(&p4, sa1, sb0); bk_u128_sub(&p4, &m0_1); bk_u128_sub(&p4, &m1_1); bk_u128_add(&p4, &m0_4);")
+    w("    secp256k1_u128_mul(&p5, sa0, sb2); secp256k1_u128_accum_mul(&p5, sa1, sb1); secp256k1_u128_accum_mul(&p5, sa2, sb0); bk_u128_sub(&p5, &m0_2); bk_u128_sub(&p5, &m1_2);")
+    w("    secp256k1_u128_mul(&p6, sa1, sb2); secp256k1_u128_accum_mul(&p6, sa2, sb1); bk_u128_sub(&p6, &m0_3); bk_u128_sub(&p6, &m1_3); bk_u128_add(&p6, &m1_0);")
+    w("    secp256k1_u128_mul(&p7, sa2, sb2); bk_u128_sub(&p7, &m0_4); bk_u128_sub(&p7, &m1_4); bk_u128_add(&p7, &m1_1);")
+
+    emit_3x3("m2_", "an[6]", "an[7]", "an[8]", "bn[6]", "bn[7]", "bn[8]")
+
+    w("    sa0 = an[0] + an[6]; sa1 = an[1] + an[7]; sa2 = an[2] + an[8];")
+    w("    sb0 = bn[0] + bn[6]; sb1 = bn[1] + bn[7]; sb2 = bn[2] + bn[8];")
+    w("    secp256k1_u128_mul(&tmp, sa0, sb0); bk_u128_sub(&tmp, &m0_0); bk_u128_sub(&tmp, &m2_0); bk_u128_add(&p6, &tmp);")
+    w("    secp256k1_u128_mul(&tmp, sa0, sb1); secp256k1_u128_accum_mul(&tmp, sa1, sb0); bk_u128_sub(&tmp, &m0_1); bk_u128_sub(&tmp, &m2_1); bk_u128_add(&p7, &tmp);")
+    w("    secp256k1_u128_mul(&p8, sa0, sb2); secp256k1_u128_accum_mul(&p8, sa1, sb1); secp256k1_u128_accum_mul(&p8, sa2, sb0); bk_u128_sub(&p8, &m0_2); bk_u128_sub(&p8, &m2_2); bk_u128_add(&p8, &m1_2);")
+    w("    secp256k1_u128_mul(&p9, sa1, sb2); secp256k1_u128_accum_mul(&p9, sa2, sb1); bk_u128_sub(&p9, &m0_3); bk_u128_sub(&p9, &m2_3); bk_u128_add(&p9, &m1_3);")
+    w("    secp256k1_u128_mul(&p10, sa2, sb2); bk_u128_sub(&p10, &m0_4); bk_u128_sub(&p10, &m2_4); bk_u128_add(&p10, &m1_4);")
+
+    w("    sa0 = an[3] + an[6]; sa1 = an[4] + an[7]; sa2 = an[5] + an[8];")
+    w("    sb0 = bn[3] + bn[6]; sb1 = bn[4] + bn[7]; sb2 = bn[5] + bn[8];")
+    w("    secp256k1_u128_mul(&c, sa0, sb0); bk_u128_sub(&c, &m1_0); bk_u128_sub(&c, &m2_0); bk_u128_add(&c, &p9);")
+    w("    h0 = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (M, R))
+    w("    secp256k1_u128_mul(&tmp, sa0, sb1); secp256k1_u128_accum_mul(&tmp, sa1, sb0); bk_u128_sub(&tmp, &m1_1); bk_u128_sub(&tmp, &m2_1); bk_u128_add(&tmp, &p10); bk_u128_add(&c, &tmp);")
+    w("    h1 = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (M, R))
+    w("    secp256k1_u128_mul(&tmp, sa0, sb2); secp256k1_u128_accum_mul(&tmp, sa1, sb1); secp256k1_u128_accum_mul(&tmp, sa2, sb0); bk_u128_sub(&tmp, &m1_2); bk_u128_sub(&tmp, &m2_2); bk_u128_add(&c, &tmp);")
+    w("    h2 = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (M, R))
+    w("    secp256k1_u128_mul(&tmp, sa1, sb2); secp256k1_u128_accum_mul(&tmp, sa2, sb1); bk_u128_sub(&tmp, &m1_3); bk_u128_sub(&tmp, &m2_3); bk_u128_add(&tmp, &m2_0); bk_u128_add(&c, &tmp);")
+    w("    h3 = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (M, R))
+    w("    secp256k1_u128_mul(&tmp, sa2, sb2); bk_u128_sub(&tmp, &m1_4); bk_u128_sub(&tmp, &m2_4); bk_u128_add(&tmp, &m2_1); bk_u128_add(&c, &tmp);")
+    w("    h4 = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (M, R))
+    w("    bk_u128_add(&c, &m2_2); h5 = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (M, R))
+    w("    bk_u128_add(&c, &m2_3); h6 = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (M, R))
+    w("    bk_u128_add(&c, &m2_4); h7 = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d); h8 = secp256k1_u128_to_u64(&c);" % (M, R))
+
+    low_cols = ["m0_0", "m0_1", "m0_2", "p3", "p4", "p5", "p6", "p7", "p8"]
+    w("    c = %s; secp256k1_u128_accum_mul(&c, h0, 0x%xULL); t0 = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (low_cols[0], fold, M, R))
+    for k in range(1, 9):
+        w("    bk_u128_add(&c, &%s); secp256k1_u128_accum_mul(&c, h%d, 0x%xULL); t%d = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (low_cols[k], k, fold, k, M, R))
+
+    w("    tx = t8 >> %d; t8 &= 0x%xULL;" % (TOP, TOPM))
+    w("    u0 = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d); u1 = secp256k1_u128_to_u64(&c);" % (M, R))
+    w("    secp256k1_u128_from_u64(&c, t0); secp256k1_u128_accum_mul(&c, (u0 << %d) | tx, 0x%xULL);" % (SHIFT, c))
+    w("    r->n[0] = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (M, R))
+    w("    secp256k1_u128_accum_u64(&c, t1); secp256k1_u128_accum_mul(&c, u1, 0x%xULL);" % fold)
+    w("    r->n[1] = secp256k1_u128_to_u64(&c) & 0x%xULL; secp256k1_u128_rshift(&c, %d);" % (M, R))
+    w("    r->n[2] = t2 + secp256k1_u128_to_u64(&c);")
+    w("    r->n[3] = t3; r->n[4] = t4; r->n[5] = t5; r->n[6] = t6; r->n[7] = t7; r->n[8] = t8;")
+    return "\n".join(o)
+
+
 def emit_mul_kara3x3_9(lay, K, c, fold):
     """2-level 3x3 Karatsuba for 9-limb fields (bk511): 6 outer 3x3 blocks,
     each computed with 6 muls (36 product muls + 10 fold muls = 46 muls total).
@@ -862,13 +959,12 @@ def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_s
     return "\n".join(o)
 
 
-def emit_sqr_low_9(lay, K, c, fold, flat=False, leaf_split=False, early_store=False):
-    """Standalone carry-free low-spill squaring for bk511 (N=9) when every limb
-    satisfies a[0..7] <= 3*M+256, a[8] <= 4*TOPM (covers all mag=1 values,
-    fe_mul_3_half of a mag=1 value, and tight-subtracted r->y). Uses no d0..d7
-    temporaries so peak live registers stay under ARM64's 29 GPRs."""
+def emit_sqr_low(lay, K, c, fold, flat=False, leaf_split=False, early_store=False):
+    """Standalone carry-free low-spill squaring for bk383 (N=7) or bk511 (N=9)
+    when every limb satisfies a[0..N-2] <= 3*M+256, a[N-1] <= 4*TOPM (covers
+    all mag=1 values, fe_mul_3_half of a mag=1 value, and tight-subtracted r->y)."""
     N, R = lay["N"], lay["R"]
-    assert N == 9
+    assert N in (7, 9)
     TOP = K - R * (N - 1)
     M = 2**R - 1
     TOPM = 2**TOP - 1
@@ -895,6 +991,8 @@ def emit_sqr_low_9(lay, K, c, fold, flat=False, leaf_split=False, early_store=Fa
     max_f = max_s[0] + max_top * fold + (max_s[N - 1] >> TOP) * c
     assert max_f < 2**128
     max_f1 = (max_f >> R) + M
+    # Output satisfies mag 1 (<= 2*M, 2*TOPM), which is also <= sqr_low's
+    # input bound (3*M+256, 4*TOPM), so chained sqr_low(x, x) is always valid.
     assert M + (max_f1 >> R) + (max_s[1] >> R) <= 2 * M
     for k in range(3, N - 1):
         assert M + (max_s[k - 1] >> R) <= 2 * M
@@ -921,7 +1019,7 @@ def emit_sqr_low_9(lay, K, c, fold, flat=False, leaf_split=False, early_store=Fa
     w("    uint64_t " + ", ".join("a%d = a->n[%d]" % (i, i) for i in range(N)) + ";")
     w("    uint64_t " + ", ".join("h%d" % i for i in range(N)) + ";")
     if early_store:
-        w("    uint64_t s0, s1, s2_lo, s, sc, prev_hi, s8, top;")
+        w("    uint64_t s0, s1, s2_lo, s, sc, prev_hi, s_top, top;")
     else:
         w("    uint64_t " + ", ".join("s%d" % i for i in range(N)) + ", top;")
     w("    uint128_t q, f;")
@@ -937,9 +1035,9 @@ def emit_sqr_low_9(lay, K, c, fold, flat=False, leaf_split=False, early_store=Fa
         w("    q = %s + (uint128_t)h2 * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); s2_lo = s & 0x%xULL; prev_hi = s >> %d;" % (col_expr(2), fold, M, R, M, R))
         for k in range(3, N - 1):
             w("    q = %s + (uint128_t)h%d * 0x%xULL; s = sc + ((uint64_t)q & 0x%xULL); sc = (uint64_t)(q >> %d); r->n[%d] = (s & 0x%xULL) + prev_hi; prev_hi = s >> %d;" % (col_expr(k), k, fold, M, R, k, M, R))
-        w("    q = %s + (uint128_t)h%d * 0x%xULL; s8 = sc + ((uint64_t)q & 0x%xULL); top = (uint64_t)(q >> %d);" % (col_expr(N - 1), N - 1, fold, M, R))
-        w("    f = (uint128_t)s0 + (uint128_t)top * 0x%xULL + (uint128_t)(s8 >> %d) * 0x%xULL; s8 &= 0x%xULL;" % (fold, TOP, c, TOPM))
-        w("    r->n[8] = s8 + prev_hi;")
+        w("    q = %s + (uint128_t)h%d * 0x%xULL; s_top = sc + ((uint64_t)q & 0x%xULL); top = (uint64_t)(q >> %d);" % (col_expr(N - 1), N - 1, fold, M, R))
+        w("    f = (uint128_t)s0 + (uint128_t)top * 0x%xULL + (uint128_t)(s_top >> %d) * 0x%xULL; s_top &= 0x%xULL;" % (fold, TOP, c, TOPM))
+        w("    r->n[%d] = s_top + prev_hi;" % (N - 1))
         w("    r->n[0] = (uint64_t)f & 0x%xULL; f = (f >> %d) + (s1 & 0x%xULL); r->n[1] = (uint64_t)f & 0x%xULL;" % (M, R, M, M))
         w("    r->n[2] = s2_lo + (s1 >> %d) + (uint64_t)(f >> %d);" % (R, R))
     else:
@@ -1624,8 +1722,10 @@ def emit_field_mul_header(name, lay, lay32, p):
             "#else",
             emit_mul_kara3_compact(lay, K, c, fold),
             "#endif",
+            "#elif defined(SECP256K1_INT128_STRUCT)",
+            emit_mul_kara3_9_struct(lay, K, c, fold),
             "#else",
-            emit_mulsqr(lay, K, c, fold, False),
+            "#error \"64-bit bk511 field mul requires SECP256K1_INT128_NATIVE or SECP256K1_INT128_STRUCT\"",
             "#endif",
         ])
         sqr_inner_body = "    bk_fe_sqr_body(r, a);"
@@ -1649,10 +1749,22 @@ def emit_field_mul_header(name, lay, lay32, p):
             "#define BK_FE_HAS_SQR_LOW 1",
             "static void bk_fe_sqr_low_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
             "#if defined(__clang__) && !defined(__APPLE__)",
-            emit_sqr_low_9(lay, K, c, fold, flat=True, early_store=True),
+            emit_sqr_low(lay, K, c, fold, flat=True, early_store=True),
             "#else",
-            emit_sqr_low_9(lay, K, c, fold, flat=False),
+            emit_sqr_low(lay, K, c, fold, flat=False),
             "#endif",
+            "}",
+            "#endif",
+            "",
+        ]
+    elif lay["N"] == 7:
+        mul_body = emit_mulsqr(lay, K, c, fold, False)
+        sqr_inner_body = "    bk_fe_sqr_body(r, a);"
+        sqr_low_block = [
+            "#if defined(SECP256K1_INT128_NATIVE) && defined(__aarch64__)",
+            "#define BK_FE_HAS_SQR_LOW 1",
+            "static void bk_fe_sqr_low_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
+            emit_sqr_low(lay, K, c, fold, flat=False),
             "}",
             "#endif",
             "",

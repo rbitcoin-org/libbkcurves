@@ -54,6 +54,34 @@ void CAT(bench_fe_, BENCH_TAG)(struct fe_bench_result *out, int iters) {
     }
     out->sqr_ns = best;
 
+#if !defined(BENCH_UPSTREAM) && defined(BK_FE_HAS_MUL_LOW)
+    out->has_mul_low = 1;
+    best = 1e30;
+    for (rep = 0; rep < 5; rep++) {
+        t0 = bench_now_ns();
+        for (i = 0; i < iters; i++) bk_fe_mul_low(&x, &x, &y);
+        best = bench_min(best, (double)(bench_now_ns() - t0) / iters);
+    }
+    out->mul_low_ns = best;
+#else
+    out->has_mul_low = 0;
+    out->mul_low_ns = 0.0;
+#endif
+
+#if !defined(BENCH_UPSTREAM) && defined(BK_FE_HAS_SQR_LOW)
+    out->has_sqr_low = 1;
+    best = 1e30;
+    for (rep = 0; rep < 5; rep++) {
+        t0 = bench_now_ns();
+        for (i = 0; i < iters; i++) bk_fe_sqr_low(&x, &x);
+        best = bench_min(best, (double)(bench_now_ns() - t0) / iters);
+    }
+    out->sqr_low_ns = best;
+#else
+    out->has_sqr_low = 0;
+    out->sqr_low_ns = 0.0;
+#endif
+
     best = 1e30;
     for (rep = 0; rep < 5; rep++) {
         t0 = bench_now_ns();

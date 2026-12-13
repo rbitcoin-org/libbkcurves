@@ -252,6 +252,97 @@ static void test_field(void) {
                         "is_square_var mag 32", k);
             }
         }
+#ifdef BK_FE_HAS_MUL_LOW
+        /* Direct limb-bound edge tests for bk_fe_mul_low (Regime 1, Regime 2,
+         * r == a aliasing, chained calls, and normal table inputs). */
+        {
+            secp256k1_fe a_hi, b_hi, an, bn, got, ref;
+            int k, j;
+            /* Regime 1 max: a[0..N-2] <= M+256, a[N-1] <= 2*TOPM;
+             * b[0..N-2] <= 15*M+256, b[N-1] <= 15*TOPM+256. */
+            for (j = 0; j < BK_FE_N - 1; j++) {
+                a_hi.n[j] = BK_FE_M + 256;
+                b_hi.n[j] = 15 * BK_FE_M + 256;
+            }
+            a_hi.n[BK_FE_N - 1] = 2 * BK_FE_TOPM;
+            b_hi.n[BK_FE_N - 1] = 15 * BK_FE_TOPM + 256;
+#ifdef VERIFY
+            a_hi.magnitude = 1; a_hi.normalized = 0;
+            b_hi.magnitude = 8; b_hi.normalized = 0;
+#endif
+            an = a_hi; bn = b_hi;
+            secp256k1_fe_normalize(&an); secp256k1_fe_normalize(&bn);
+            secp256k1_fe_mul(&ref, &an, &bn);
+            bk_fe_mul_low(&got, &a_hi, &b_hi);
+            CHECK_T(secp256k1_fe_equal(&ref, &got), "mul_low regime1 max", 0);
+            got = a_hi;
+            bk_fe_mul_low(&got, &got, &b_hi);
+            CHECK_T(secp256k1_fe_equal(&ref, &got), "mul_low regime1 alias", 0);
+
+            /* Regime 2 max: a[0..N-2] <= 5*M/2+256, a[N-1] <= 5*TOPM/2+256;
+             * b[0..N-2] <= 5*M+512, b[N-1] <= 5*TOPM+512. */
+            for (j = 0; j < BK_FE_N - 1; j++) {
+                a_hi.n[j] = (5 * BK_FE_M) / 2 + 256;
+                b_hi.n[j] = 5 * BK_FE_M + 512;
+            }
+            a_hi.n[BK_FE_N - 1] = (5 * BK_FE_TOPM) / 2 + 256;
+            b_hi.n[BK_FE_N - 1] = 5 * BK_FE_TOPM + 512;
+#ifdef VERIFY
+            a_hi.magnitude = 2; a_hi.normalized = 0;
+            b_hi.magnitude = 3; b_hi.normalized = 0;
+#endif
+            an = a_hi; bn = b_hi;
+            secp256k1_fe_normalize(&an); secp256k1_fe_normalize(&bn);
+            secp256k1_fe_mul(&ref, &an, &bn);
+            bk_fe_mul_low(&got, &a_hi, &b_hi);
+            CHECK_T(secp256k1_fe_equal(&ref, &got), "mul_low regime2 max", 0);
+            got = a_hi;
+            bk_fe_mul_low(&got, &got, &b_hi);
+            CHECK_T(secp256k1_fe_equal(&ref, &got), "mul_low regime2 alias", 0);
+            /* Chained mul_low (output feeds back as a, matching fe_bench). */
+            bk_fe_mul_low(&got, &got, &b_hi);
+            secp256k1_fe_mul(&ref, &ref, &bn);
+            CHECK_T(secp256k1_fe_equal(&ref, &got), "mul_low chained", 0);
+
+            for (k = 0; k < TD_FE_COUNT; k++) {
+                load(&an, td_fe_a[k]);
+                load(&bn, td_fe_b[k]);
+                bk_fe_mul_low(&got, &an, &bn);
+                CHECK_T(fe_is(&got, td_fe_mul[k]), "mul_low table", k);
+            }
+        }
+#endif
+#ifdef BK_FE_HAS_SQR_LOW
+        /* Direct limb-bound edge tests for bk_fe_sqr_low (a[0..N-2] <= 3*M+256,
+         * a[N-1] <= 4*TOPM), including r == a aliasing and chained calls. */
+        {
+            secp256k1_fe a_hi, an, got, ref;
+            int k, j;
+            for (j = 0; j < BK_FE_N - 1; j++) {
+                a_hi.n[j] = 3 * BK_FE_M + 256;
+            }
+            a_hi.n[BK_FE_N - 1] = 4 * BK_FE_TOPM;
+#ifdef VERIFY
+            a_hi.magnitude = 2; a_hi.normalized = 0;
+#endif
+            an = a_hi;
+            secp256k1_fe_normalize(&an);
+            secp256k1_fe_sqr(&ref, &an);
+            bk_fe_sqr_low(&got, &a_hi);
+            CHECK_T(secp256k1_fe_equal(&ref, &got), "sqr_low max", 0);
+            got = a_hi;
+            bk_fe_sqr_low(&got, &got);
+            CHECK_T(secp256k1_fe_equal(&ref, &got), "sqr_low max alias", 0);
+            bk_fe_sqr_low(&got, &got);
+            secp256k1_fe_sqr(&ref, &ref);
+            CHECK_T(secp256k1_fe_equal(&ref, &got), "sqr_low chained", 0);
+            for (k = 0; k < TD_FE_COUNT; k++) {
+                load(&an, td_fe_a[k]);
+                bk_fe_sqr_low(&got, &an);
+                CHECK_T(fe_is(&got, td_fe_sqr[k]), "sqr_low table", k);
+            }
+        }
+#endif
     }
     {
         int i;

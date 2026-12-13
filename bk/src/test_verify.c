@@ -4415,7 +4415,27 @@ static void test_glv_hgcd_stress(void) {
             CHECK_T(secp256k1_scalar_eq(&r2, &mag_b), "glv r2 == sb*mb", i);
         }
 
-        /* 2. Check 4D Eisenstein HGCD when k != 0. */
+        /* 2. Differential check: secp256k1_ecmult_wnaf_small == secp256k1_ecmult_wnaf
+         *    across w = 2..8 (and len = 0 boundary on i == 0). */
+        if (i < 64) {
+            int w_arg, j;
+            int wnaf_ref[BK_WNAF_LEN];
+            int8_t wnaf_sm[BK_WNAF_LEN];
+            for (w_arg = 2; w_arg <= 8; w_arg++) {
+                int len_ref = secp256k1_ecmult_wnaf(wnaf_ref, BK_WNAF_LEN, &r1, w_arg);
+                int len_sm = secp256k1_ecmult_wnaf_small(wnaf_sm, BK_WNAF_LEN, &r1, w_arg);
+                CHECK_T(len_sm == len_ref, "wnaf_small len eq", i * 10 + w_arg);
+                for (j = 0; j < BK_WNAF_LEN; j++) {
+                    CHECK_T((int)wnaf_sm[j] == wnaf_ref[j], "wnaf_small elem eq", i * 10 + w_arg);
+                }
+            }
+            if (i == 0) {
+                secp256k1_scalar zero_sc = secp256k1_scalar_zero;
+                CHECK_T(secp256k1_ecmult_wnaf_small(wnaf_sm, 0, &zero_sc, 5) == 0, "wnaf_small len 0", 0);
+            }
+        }
+
+        /* 3. Check 4D Eisenstein HGCD when k != 0. */
         if (!secp256k1_scalar_is_zero(&k) && bk_scalar_eisenstein_hgcd(v1, v2, u1, u2, &v_sc, &k)) {
             secp256k1_scalar s_v1, s_v2, s_u1, s_u2, lhs, rhs, v_check;
             hgcd_ok++;
