@@ -21,8 +21,8 @@ extern "C" {
  *  - Key list hashing uses tagged SHA-256 with "BK383/KeyAgg list".
  *  - Scalar hashes ("BK383/KeyAgg coefficient", "BK383/MuSig/nonce",
  *    "BK383/MuSig/noncecoef", "BK383/challenge") and the secret-key nonce
- *    mask ("BK383/MuSig/aux") use RFC 9380 expand_message_xmd with SHA-256,
- *    matching bip-bk-schnorr.
+ *    mask ("BK383/MuSig/aux") use paired BIP340 tagged SHA-256 hashes (first
+ *    48 bytes of tag "/0" || tag "/1"), matching bip-bk-schnorr.
  *
  *  It is recommended to read the documentation in this include file carefully.
  *  Further notes on API usage can be found in bk/doc/musig.md.
@@ -268,7 +268,7 @@ BK383_API BK383_WARN_UNUSED_RESULT int bk383_musig_pubkey_ec_tweak_add(
  *  special care to not reuse a nonce. This can be ensured by following these
  *  rules:
  *
- *  1. Each call to this function must have a UNIQUE session_secrand32 that must
+ *  1. Each call to this function must have a UNIQUE session_secrand48 that must
  *     NOT BE REUSED in subsequent calls to this function and must be KEPT
  *     SECRET (even from other signers).
  *  2. If you already know the seckey, message or aggregate public key
@@ -279,7 +279,7 @@ BK383_API BK383_WARN_UNUSED_RESULT int bk383_musig_pubkey_ec_tweak_add(
  *  3. Avoid copying (or serializing) the secnonce. This reduces the possibility
  *     that it is used more than once for signing.
  *
- *  If you don't have access to good randomness for session_secrand32, but you
+ *  If you don't have access to good randomness for session_secrand48, but you
  *  have access to a non-repeating counter, then see
  *  bk383_musig_nonce_gen_counter.
  *
@@ -291,10 +291,10 @@ BK383_API BK383_WARN_UNUSED_RESULT int bk383_musig_pubkey_ec_tweak_add(
  *  Out:     secnonce: pointer to a structure to store the secret nonce.
  *           pubnonce: pointer to a structure to store the public nonce.
  *  In/Out:
- *  session_secrand32: a 32-byte session_secrand32 as explained above. Must be
+ *  session_secrand48: a 48-byte session_secrand48 as explained above. Must be
  *                     unique to this call to bk383_musig_nonce_gen and must be
  *                     uniformly random. If the function call is successful, the
- *                     session_secrand32 buffer is invalidated to prevent reuse.
+ *                     session_secrand48 buffer is invalidated to prevent reuse.
  *  In:
  *             seckey: the 48-byte secret key that will later be used for
  *                     signing, if already known (can be NULL).
@@ -315,7 +315,7 @@ BK383_API BK383_WARN_UNUSED_RESULT int bk383_musig_nonce_gen(
     const bk383_context *ctx,
     bk383_musig_secnonce *secnonce,
     bk383_musig_pubnonce *pubnonce,
-    unsigned char *session_secrand32,
+    unsigned char *session_secrand48,
     const unsigned char *seckey,
     const bk383_pubkey *pubkey,
     const unsigned char *msg32,

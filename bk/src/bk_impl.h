@@ -890,57 +890,98 @@ int BK_FN(tagged_sha256)(const BK_CONTEXT *ctx, unsigned char *hash32, const uns
     return 1;
 }
 
-/* ---- expand_message_xmd with SHA-256 (RFC 9380 section 5.3.1) ---------- */
+/* ---- Paired BIP340 tagged hashes (bip-bk-schnorr hash_wide) ------------ */
 
-/* out = expand_message_xmd(msg, dst, outlen), where msg is the concatenation
- * of n pieces. outlen <= 255 * 32 and dstlen <= 255. */
-static void bk_xmd(const secp256k1_hash_ctx *hash_ctx, unsigned char *out, size_t outlen,
-                   const unsigned char *dst, size_t dstlen,
-                   const unsigned char *const *piece, const size_t *piecelen, size_t n) {
-    /* SHA-256 midstate after hashing the 64-byte all-zero Z_pad block. */
-    static const uint32_t zpad_midstate[8] = {
-        0xda5698beul, 0x17b9b469ul, 0x62335799ul, 0x779fbecaul,
-        0x8ce5d491ul, 0xc0d26243ul, 0xbafef9eaul, 0x1837a9d8ul
-    };
+/* Initialize SHA-256 with BIP340 tagged-hash midstate for (tag || "/" || digit). */
+static void bk_sha256_init_tagged_half(
+    const secp256k1_hash_ctx *hash_ctx,
+    secp256k1_sha256 *sha,
+    const unsigned char *tag,
+    size_t taglen,
+    unsigned char digit
+) {
+    unsigned char taghash[32];
+    unsigned char suffix[2];
+
+    suffix[0] = '/';
+    suffix[1] = digit;
+    secp256k1_sha256_initialize(sha);
+    secp256k1_sha256_write(hash_ctx, sha, tag, taglen);
+    secp256k1_sha256_write(hash_ctx, sha, suffix, sizeof(suffix));
+    secp256k1_sha256_finalize(hash_ctx, sha, taghash);
+
+    secp256k1_sha256_initialize(sha);
+    secp256k1_sha256_write(hash_ctx, sha, taghash, sizeof(taghash));
+    secp256k1_sha256_write(hash_ctx, sha, taghash, sizeof(taghash));
+    secp256k1_memclear_explicit(taghash, sizeof(taghash));
+}
+
+/* out (BK_L bytes) = (H0 || H1)[0..BK_L-1], where H0 and H1 start from
+ * precomputed 64-byte BIP340 tagged-hash midstates mid0 and mid1. */
+static void bk_hash_wide_midstate(
+    const secp256k1_hash_ctx *hash_ctx,
+    unsigned char *out,
+    const uint32_t mid0[8],
+    const uint32_t mid1[8],
+    const unsigned char *const *piece,
+    const size_t *piecelen,
+    size_t n
+) {
     secp256k1_sha256 sha;
-    unsigned char b0[32], bi[32], in[32], lib[3], dl, idx;
-    size_t i, done = 0;
+    unsigned char h1[32];
+    size_t i;
 
-    VERIFY_CHECK(outlen <= 255 * 32 && dstlen <= 255);
-    dl = (unsigned char)dstlen;
-    lib[0] = (unsigned char)(outlen >> 8);
-    lib[1] = (unsigned char)outlen;
-    lib[2] = 0;
+    STATIC_ASSERT(BK_L > 32 && BK_L <= 64);
 
-    secp256k1_sha256_initialize_midstate(&sha, 64, zpad_midstate);
+    secp256k1_sha256_initialize_midstate(&sha, 64, mid0);
     for (i = 0; i < n; i++) {
         secp256k1_sha256_write(hash_ctx, &sha, piece[i], piecelen[i]);
     }
-    secp256k1_sha256_write(hash_ctx, &sha, lib, 3);
-    secp256k1_sha256_write(hash_ctx, &sha, dst, dstlen);
-    secp256k1_sha256_write(hash_ctx, &sha, &dl, 1);
-    secp256k1_sha256_finalize(hash_ctx, &sha, b0);
+    secp256k1_sha256_finalize(hash_ctx, &sha, out);
 
-    for (idx = 1; done < outlen; idx++) {
-        size_t take;
-        for (i = 0; i < 32; i++) {
-            in[i] = (unsigned char)(idx == 1 ? b0[i] : (b0[i] ^ bi[i]));
-        }
-        secp256k1_sha256_initialize(&sha);
-        secp256k1_sha256_write(hash_ctx, &sha, in, 32);
-        secp256k1_sha256_write(hash_ctx, &sha, &idx, 1);
-        secp256k1_sha256_write(hash_ctx, &sha, dst, dstlen);
-        secp256k1_sha256_write(hash_ctx, &sha, &dl, 1);
-        secp256k1_sha256_finalize(hash_ctx, &sha, bi);
-        take = outlen - done < 32 ? outlen - done : 32;
-        memcpy(out + done, bi, take);
-        done += take;
+    secp256k1_sha256_initialize_midstate(&sha, 64, mid1);
+    for (i = 0; i < n; i++) {
+        secp256k1_sha256_write(hash_ctx, &sha, piece[i], piecelen[i]);
     }
+    secp256k1_sha256_finalize(hash_ctx, &sha, h1);
+    memcpy(out + 32, h1, BK_L - 32);
 
     secp256k1_sha256_clear(&sha);
-    secp256k1_memclear_explicit(b0, sizeof(b0));
-    secp256k1_memclear_explicit(bi, sizeof(bi));
-    secp256k1_memclear_explicit(in, sizeof(in));
+    secp256k1_memclear_explicit(h1, sizeof(h1));
+}
+
+/* out (BK_L bytes) = (tagged_hash(tag "/0", msg) || tagged_hash(tag "/1", msg))[0..BK_L-1],
+ * where msg is the concatenation of n pieces. */
+static void bk_hash_wide(
+    const secp256k1_hash_ctx *hash_ctx,
+    unsigned char *out,
+    const unsigned char *tag,
+    size_t taglen,
+    const unsigned char *const *piece,
+    const size_t *piecelen,
+    size_t n
+) {
+    secp256k1_sha256 sha;
+    unsigned char h1[32];
+    size_t i;
+
+    STATIC_ASSERT(BK_L > 32 && BK_L <= 64);
+
+    bk_sha256_init_tagged_half(hash_ctx, &sha, tag, taglen, '0');
+    for (i = 0; i < n; i++) {
+        secp256k1_sha256_write(hash_ctx, &sha, piece[i], piecelen[i]);
+    }
+    secp256k1_sha256_finalize(hash_ctx, &sha, out);
+
+    bk_sha256_init_tagged_half(hash_ctx, &sha, tag, taglen, '1');
+    for (i = 0; i < n; i++) {
+        secp256k1_sha256_write(hash_ctx, &sha, piece[i], piecelen[i]);
+    }
+    secp256k1_sha256_finalize(hash_ctx, &sha, h1);
+    memcpy(out + 32, h1, BK_L - 32);
+
+    secp256k1_sha256_clear(&sha);
+    secp256k1_memclear_explicit(h1, sizeof(h1));
 }
 
 #ifdef ENABLE_MODULE_ECDH

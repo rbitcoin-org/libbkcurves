@@ -52,9 +52,9 @@ static const unsigned char bk_musig_partial_sig_magic[4] = {
     BK_MUSIG_MAGIC_PREFIX_0, BK_MUSIG_MAGIC_PREFIX_1, 0x1a, 0x32
 };
 
-static const unsigned char bk_musig_aux_dst[] = BK_NAME "/MuSig/aux";
-static const unsigned char bk_musig_nonce_dst[] = BK_NAME "/MuSig/nonce";
-static const unsigned char bk_musig_noncecoef_dst[] = BK_NAME "/MuSig/noncecoef";
+static const unsigned char bk_musig_aux_tag[] = BK_NAME "/MuSig/aux";
+static const unsigned char bk_musig_nonce_tag[] = BK_NAME "/MuSig/nonce";
+static const unsigned char bk_musig_noncecoef_tag[] = BK_NAME "/MuSig/noncecoef";
 
 static void bk_musig_secnonce_save(BK_MUSIG_SECNONCE *secnonce, const secp256k1_scalar *k, const secp256k1_ge *pk) {
     STATIC_ASSERT(sizeof(secnonce->data) == 4 + 2 * BK_L + 2 * BK_L);
@@ -336,15 +336,15 @@ static void bk_nonce_function_musig(
 
     if (seckey != NULL) {
         const unsigned char *r_piece = session_secrand;
-        size_t r_len = 32;
-        bk_xmd(hash_ctx, rand_buf, BK_L, bk_musig_aux_dst, sizeof(bk_musig_aux_dst) - 1,
-               &r_piece, &r_len, 1);
+        size_t r_len = BK_L;
+        bk_hash_wide(hash_ctx, rand_buf, bk_musig_aux_tag, sizeof(bk_musig_aux_tag) - 1,
+                     &r_piece, &r_len, 1);
         for (j = 0; j < BK_L; j++) {
             rand_buf[j] = (unsigned char)(rand_buf[j] ^ seckey[j]);
         }
         bk_musig_buf_append_prefixed(input, &offset, 1, rand_buf, (unsigned char)BK_L);
     } else {
-        bk_musig_buf_append_prefixed(input, &offset, 1, session_secrand, 32);
+        bk_musig_buf_append_prefixed(input, &offset, 1, session_secrand, (unsigned char)BK_L);
     }
 
     bk_musig_buf_append_prefixed(input, &offset, 1, pk_ser, (unsigned char)BK_L);
@@ -364,8 +364,8 @@ static void bk_nonce_function_musig(
 
     for (i = 0; i < 2; i++) {
         input[offset - 1] = i;
-        bk_xmd(hash_ctx, buf, BK_L, bk_musig_nonce_dst, sizeof(bk_musig_nonce_dst) - 1,
-               &in_ptr, &offset, 1);
+        bk_hash_wide(hash_ctx, buf, bk_musig_nonce_tag, sizeof(bk_musig_nonce_tag) - 1,
+                     &in_ptr, &offset, 1);
         buf[0] &= 0x7f;
         secp256k1_scalar_set_bytes(&k[i], buf, NULL);
     }
@@ -453,7 +453,7 @@ int BK_FN(musig_nonce_gen)(
     const BK_CONTEXT *ctx,
     BK_MUSIG_SECNONCE *secnonce,
     BK_MUSIG_PUBNONCE *pubnonce,
-    unsigned char *session_secrand32,
+    unsigned char *session_secrand,
     const unsigned char *seckey,
     const BK_PUBKEY *pubkey,
     const unsigned char *msg32,
@@ -465,14 +465,14 @@ int BK_FN(musig_nonce_gen)(
     VERIFY_CHECK(ctx != NULL);
     ARG_CHECK(secnonce != NULL);
     memset(secnonce, 0, sizeof(*secnonce));
-    ARG_CHECK(session_secrand32 != NULL);
+    ARG_CHECK(session_secrand != NULL);
 
-    /* Check in constant time that session_secrand32 is not 0 as a
+    /* Check in constant time that session_secrand is not 0 as a
      * defense-in-depth measure against a faulty RNG. */
-    ret &= !secp256k1_is_zero_array(session_secrand32, 32);
+    ret &= !secp256k1_is_zero_array(session_secrand, BK_L);
 
     /* Branching on ret is only relevant when called with an invalid all-zero
-     * session_secrand32 argument. */
+     * session_secrand argument. */
     secp256k1_declassify(ctx, &ret, sizeof(ret));
     if (ret == 0) {
         bk_musig_secnonce_invalidate(ctx, secnonce, 1);
@@ -482,10 +482,10 @@ int BK_FN(musig_nonce_gen)(
         return 0;
     }
 
-    ret &= bk_musig_nonce_gen_internal(ctx, secnonce, pubnonce, session_secrand32, seckey, pubkey, msg32, keyagg_cache, extra_input32);
+    ret &= bk_musig_nonce_gen_internal(ctx, secnonce, pubnonce, session_secrand, seckey, pubkey, msg32, keyagg_cache, extra_input32);
 
-    /* Set session_secrand32 to zero on success to prevent accidental reuse. */
-    secp256k1_memczero(session_secrand32, 32, ret);
+    /* Set session_secrand to zero on success to prevent accidental reuse. */
+    secp256k1_memczero(session_secrand, BK_L, ret);
     return ret;
 }
 
@@ -499,7 +499,7 @@ int BK_FN(musig_nonce_gen_counter)(
     const BK_MUSIG_KEYAGG_CACHE *keyagg_cache,
     const unsigned char *extra_input32
 ) {
-    unsigned char buf[32] = { 0 };
+    unsigned char buf[BK_L] = { 0 };
     unsigned char seckey[BK_L];
     BK_PUBKEY pubkey;
     int ret;
@@ -593,8 +593,8 @@ static void bk_musig_compute_noncecoef(
     piece[1] = aggnonce_ser[1]; len[1] = BK_L;
     piece[2] = agg_pk_ser;      len[2] = BK_L;
     piece[3] = msg32;           len[3] = 32;
-    bk_xmd(hash_ctx, noncehash, BK_L, bk_musig_noncecoef_dst, sizeof(bk_musig_noncecoef_dst) - 1,
-           piece, len, 4);
+    bk_hash_wide(hash_ctx, noncehash, bk_musig_noncecoef_tag, sizeof(bk_musig_noncecoef_tag) - 1,
+                 piece, len, 4);
     noncehash[0] &= 0x7f;
     secp256k1_scalar_set_bytes(b, noncehash, NULL);
 }

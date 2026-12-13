@@ -39,9 +39,9 @@ static const unsigned char bk_sp_label_magic[4] = {
     BK_SP_MAGIC_PREFIX_0, BK_SP_MAGIC_PREFIX_1, 0x44, 0xba
 };
 
-static const unsigned char bk_sp_inputs_dst[] = BK_NAME "/SilentPayments/Inputs";
-static const unsigned char bk_sp_sharedsecret_dst[] = BK_NAME "/SilentPayments/SharedSecret";
-static const unsigned char bk_sp_label_dst[] = BK_NAME "/SilentPayments/Label";
+static const unsigned char bk_sp_inputs_tag[] = BK_NAME "/SilentPayments/Inputs";
+static const unsigned char bk_sp_sharedsecret_tag[] = BK_NAME "/SilentPayments/SharedSecret";
+static const unsigned char bk_sp_label_tag[] = BK_NAME "/SilentPayments/Label";
 
 /** Sort an array of Silent Payments recipients by scan pubkey, breaking ties
  *  by the recipient's original index so within each scan pubkey group the
@@ -82,8 +82,8 @@ static int bk_sp_calculate_input_hash_scalar(const secp256k1_hash_ctx *hash_ctx,
     secp256k1_eckey_pubkey_serialize_compressed(pubkey_sum, pubkey_sum_ser);
     piece[0] = outpoint_smallest36; len[0] = 36;
     piece[1] = pubkey_sum_ser;      len[1] = BK_L;
-    bk_xmd(hash_ctx, input_hash, BK_L, bk_sp_inputs_dst, sizeof(bk_sp_inputs_dst) - 1,
-           piece, len, 2);
+    bk_hash_wide(hash_ctx, input_hash, bk_sp_inputs_tag, sizeof(bk_sp_inputs_tag) - 1,
+                 piece, len, 2);
     input_hash[0] &= 0x7f;
 
     /* Reject 0 or >= n for strict BIP 352 compliance.
@@ -128,8 +128,8 @@ static int bk_sp_create_output_tweak(const BK_CONTEXT *ctx, secp256k1_scalar *t_
     secp256k1_write_be32(k_serialized, k);
     piece[0] = shared_secret; len[0] = BK_L;
     piece[1] = k_serialized;  len[1] = sizeof(k_serialized);
-    bk_xmd(hash_ctx, hash_ser, BK_L, bk_sp_sharedsecret_dst, sizeof(bk_sp_sharedsecret_dst) - 1,
-           piece, len, 2);
+    bk_hash_wide(hash_ctx, hash_ser, bk_sp_sharedsecret_tag, sizeof(bk_sp_sharedsecret_tag) - 1,
+                 piece, len, 2);
     hash_ser[0] &= 0x7f;
 
     /* Declassify all of hash_ser (t_k) because it is immediately consumed by
@@ -398,8 +398,8 @@ int BK_FN(silentpayments_recipient_label_create)(const BK_CONTEXT *ctx, BK_SP_LA
     secp256k1_write_be32(m_serialized, m);
     piece[0] = scan_key;     len[0] = BK_L;
     piece[1] = m_serialized; len[1] = sizeof(m_serialized);
-    bk_xmd(secp256k1_get_hash_context(ctx), label_tweak, BK_L,
-           bk_sp_label_dst, sizeof(bk_sp_label_dst) - 1, piece, len, 2);
+    bk_hash_wide(secp256k1_get_hash_context(ctx), label_tweak,
+                 bk_sp_label_tag, sizeof(bk_sp_label_tag) - 1, piece, len, 2);
     label_tweak[0] &= 0x7f;
 
     ret &= secp256k1_ec_pubkey_create_helper(&ctx->ecmult_gen_ctx, &label_tweak_scalar, &label_ge, label_tweak);

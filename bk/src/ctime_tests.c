@@ -465,6 +465,66 @@ static int ctime_schnorr_nonce_zero(
     SECP256K1_CHECKMEM_UNDEFINE(nonce, BK_L);
     return 1;
 }
+
+static int ctime_schnorr_nonce_full(
+    unsigned char *nonce, const unsigned char *msg, size_t msglen,
+    const unsigned char *key, const unsigned char *pk,
+    const unsigned char *algo, size_t algolen, void *data
+) {
+    size_t i;
+    (void)msg; (void)msglen; (void)key; (void)pk; (void)algo; (void)algolen; (void)data;
+    for (i = 0; i < BK_L; i++) {
+        nonce[i] = (unsigned char)(i + 17);
+    }
+    nonce[0] &= 0x3f;
+    SECP256K1_CHECKMEM_UNDEFINE(nonce, BK_L);
+    return 1;
+}
+
+static int ctime_schnorr_nonce_32only(
+    unsigned char *nonce, const unsigned char *msg, size_t msglen,
+    const unsigned char *key, const unsigned char *pk,
+    const unsigned char *algo, size_t algolen, void *data
+) {
+    size_t i;
+    (void)msg; (void)msglen; (void)key; (void)pk; (void)algo; (void)algolen; (void)data;
+    /* Simulates a buggy 32-byte BIP340-style callback that leaves [32, BK_L) untouched. */
+    for (i = 0; i < 32; i++) {
+        nonce[i] = (unsigned char)(i + 33);
+    }
+    SECP256K1_CHECKMEM_UNDEFINE(nonce, BK_L);
+    return 1;
+}
+
+static int ctime_schnorr_nonce_hi_zero(
+    unsigned char *nonce, const unsigned char *msg, size_t msglen,
+    const unsigned char *key, const unsigned char *pk,
+    const unsigned char *algo, size_t algolen, void *data
+) {
+    size_t i;
+    (void)msg; (void)msglen; (void)key; (void)pk; (void)algo; (void)algolen; (void)data;
+    memset(nonce, 0, 32);
+    for (i = 32; i < BK_L; i++) {
+        nonce[i] = (unsigned char)(i + 1);
+    }
+    SECP256K1_CHECKMEM_UNDEFINE(nonce, BK_L);
+    return 1;
+}
+
+static int ctime_schnorr_nonce_lo_zero(
+    unsigned char *nonce, const unsigned char *msg, size_t msglen,
+    const unsigned char *key, const unsigned char *pk,
+    const unsigned char *algo, size_t algolen, void *data
+) {
+    size_t i;
+    (void)msg; (void)msglen; (void)key; (void)pk; (void)algo; (void)algolen; (void)data;
+    for (i = 0; i < BK_L - 32; i++) {
+        nonce[i] = (unsigned char)(i + 1);
+    }
+    memset(nonce + BK_L - 32, 0, 32);
+    SECP256K1_CHECKMEM_UNDEFINE(nonce, BK_L);
+    return 1;
+}
 #endif
 
 static void run_extrakeys_schnorrsig_ctime_tests(void) {
@@ -570,13 +630,62 @@ static void run_extrakeys_schnorrsig_ctime_tests(void) {
         SECP256K1_CHECKMEM_DEFINE(sig, sizeof(sig));
         CHECK(ret == 1);
 
-        /* schnorrsig_sign_custom with poisoned zero-nonce failure path */
+        /* schnorrsig_sign_custom with poisoned custom noncefp paths (zero, full,
+         * 32-byte-only sentinel, high-32-zero, low-32-zero). */
         memcpy(key_work, key_src, sizeof(key_work));
         SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
         ret = BK_FN(keypair_create)(ctx, &kp, key_work);
         SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
         CHECK(ret == 1);
         ep.noncefp = ctime_schnorr_nonce_zero;
+        ep.ndata = NULL;
+        ret = BK_FN(schnorrsig_sign_custom)(ctx, sig, msg32, 32, &kp, &ep);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(sig, sizeof(sig));
+        CHECK(ret == 0);
+
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        CHECK(ret == 1);
+        ep.noncefp = ctime_schnorr_nonce_full;
+        ep.ndata = NULL;
+        ret = BK_FN(schnorrsig_sign_custom)(ctx, sig, msg32, 32, &kp, &ep);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(sig, sizeof(sig));
+        CHECK(ret == 1);
+
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        CHECK(ret == 1);
+        ep.noncefp = ctime_schnorr_nonce_32only;
+        ep.ndata = NULL;
+        ret = BK_FN(schnorrsig_sign_custom)(ctx, sig, msg32, 32, &kp, &ep);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(sig, sizeof(sig));
+        CHECK(ret == 0);
+
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        CHECK(ret == 1);
+        ep.noncefp = ctime_schnorr_nonce_hi_zero;
+        ep.ndata = NULL;
+        ret = BK_FN(schnorrsig_sign_custom)(ctx, sig, msg32, 32, &kp, &ep);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        SECP256K1_CHECKMEM_DEFINE(sig, sizeof(sig));
+        CHECK(ret == 0);
+
+        memcpy(key_work, key_src, sizeof(key_work));
+        SECP256K1_CHECKMEM_UNDEFINE(key_work, sizeof(key_work));
+        ret = BK_FN(keypair_create)(ctx, &kp, key_work);
+        SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+        CHECK(ret == 1);
+        ep.noncefp = ctime_schnorr_nonce_lo_zero;
         ep.ndata = NULL;
         ret = BK_FN(schnorrsig_sign_custom)(ctx, sig, msg32, 32, &kp, &ep);
         SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
@@ -694,7 +803,8 @@ static void run_musig_ctime_tests(void) {
 #ifdef ENABLE_MODULE_MUSIG
     BK_CONTEXT *ctx;
     unsigned char key_src[BK_L], key_work[BK_L];
-    unsigned char msg[32], sr_src[32], sr_work[32], extra_src[32], extra_work[32];
+    unsigned char sr_src[BK_L], sr_work[BK_L];
+    unsigned char msg[32], extra_src[32], extra_work[32];
     BK_KEYPAIR kp;
     BK_PUBKEY pk, agg_pk;
     const BK_PUBKEY *pk_ptr[1];
@@ -712,11 +822,11 @@ static void run_musig_ctime_tests(void) {
 
     for (i = 0; i < BK_L; i++) {
         key_src[i] = (unsigned char)(i + 83);
+        sr_src[i] = (unsigned char)(i + 47);
     }
     key_src[0] &= 0x3f;
     for (i = 0; i < 32; i++) {
         msg[i] = (unsigned char)(i + 19);
-        sr_src[i] = (unsigned char)(i + 47);
         extra_src[i] = (unsigned char)(i + 97);
     }
 
@@ -726,7 +836,7 @@ static void run_musig_ctime_tests(void) {
     pubnonce_ptr[0] = &pubnonce;
     CHECK(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache, pk_ptr, 1) == 1);
 
-    /* musig_nonce_gen with poisoned seckey, session_secrand32, extra_input32 */
+    /* musig_nonce_gen with poisoned seckey, session_secrand (L bytes), extra_input32 */
     memcpy(key_work, key_src, sizeof(key_work));
     memcpy(sr_work, sr_src, sizeof(sr_work));
     memcpy(extra_work, extra_src, sizeof(extra_work));
@@ -737,8 +847,16 @@ static void run_musig_ctime_tests(void) {
     SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
     CHECK(ret == 1);
 
-    /* musig_nonce_gen with NULL seckey and poisoned session_secrand32 */
+    /* musig_nonce_gen with NULL seckey and poisoned session_secrand (L bytes) */
     memcpy(sr_work, sr_src, sizeof(sr_work));
+    SECP256K1_CHECKMEM_UNDEFINE(sr_work, sizeof(sr_work));
+    ret = BK_FN(musig_nonce_gen)(ctx, &secnonce, &pubnonce, sr_work, NULL, &pk, msg, &cache, NULL);
+    SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
+    CHECK(ret == 1);
+
+    /* musig_nonce_gen with poisoned session_secrand non-zero only in tail [32, BK_L) */
+    memset(sr_work, 0, sizeof(sr_work));
+    sr_work[BK_L - 1] = 1;
     SECP256K1_CHECKMEM_UNDEFINE(sr_work, sizeof(sr_work));
     ret = BK_FN(musig_nonce_gen)(ctx, &secnonce, &pubnonce, sr_work, NULL, &pk, msg, &cache, NULL);
     SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
@@ -761,7 +879,7 @@ static void run_musig_ctime_tests(void) {
     SECP256K1_CHECKMEM_DEFINE(&ret, sizeof(ret));
     CHECK(ret == 0);
 
-    /* musig_nonce_gen with all-zero session_secrand32 */
+    /* musig_nonce_gen with all-zero session_secrand (L bytes) */
     memset(sr_work, 0, sizeof(sr_work));
     SECP256K1_CHECKMEM_UNDEFINE(sr_work, sizeof(sr_work));
     ret = BK_FN(musig_nonce_gen)(ctx, &secnonce, &pubnonce, sr_work, NULL, &pk, msg, &cache, NULL);

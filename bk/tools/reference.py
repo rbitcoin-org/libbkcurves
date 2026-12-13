@@ -131,29 +131,30 @@ def decode_point(C: Curve, b: bytes) -> Point:
 
 # --- Hashing -------------------------------------------------------------------
 
-def expand_message_xmd(msg: bytes, dst: bytes, length: int) -> bytes:
-    """RFC 9380 section 5.3.1 with SHA-256."""
-    b_in_bytes, s_in_bytes = 32, 64
-    ell = -(-length // b_in_bytes)
-    assert ell <= 255 and length <= 65535 and len(dst) <= 255
-    dst_prime = dst + bytes([len(dst)])
-    z_pad = bytes(s_in_bytes)
-    l_i_b_str = length.to_bytes(2, "big")
-    b0 = hashlib.sha256(z_pad + msg + l_i_b_str + b"\x00" + dst_prime).digest()
-    b = [hashlib.sha256(b0 + b"\x01" + dst_prime).digest()]
-    for i in range(2, ell + 1):
-        prev = bytes(x ^ y for x, y in zip(b0, b[-1]))
-        b.append(hashlib.sha256(prev + bytes([i]) + dst_prime).digest())
-    return b"".join(b)[:length]
+def tagged_hash(tag: str, msg: bytes) -> bytes:
+    """BIP340 tagged hash: SHA256(SHA256(tag) || SHA256(tag) || msg)."""
+    tag_hash = hashlib.sha256(tag.encode("ascii")).digest()
+    return hashlib.sha256(tag_hash + tag_hash + msg).digest()
+
+
+def hash_wide(C: Curve, tag: str, msg: bytes) -> bytes:
+    """First L bytes of tagged_hash(name/tag/0, msg) || tagged_hash(name/tag/1, msg).
+
+    The two halves are independent tagged hashes of the full input. bk383 truncates
+    the 64-byte concatenation to 48 bytes; bk511 keeps all 64.
+    """
+    h0 = tagged_hash(f"{C.name}/{tag}/0", msg)
+    h1 = tagged_hash(f"{C.name}/{tag}/1", msg)
+    return (h0 + h1)[: C.size]
 
 
 def hash_to_scalar(C: Curve, tag: str, msg: bytes) -> int:
-    """L bytes of expand_message_xmd, top bit masked to bitlen(n) bits, reduced mod n.
+    """L bytes of hash_wide, top bit masked to bitlen(n) bits, reduced mod n.
 
     n is within 2^193 (bk383) / 2^256 (bk511) of 2^bits, so the reduction bias is
     below 2^-190 / 2^-255.
     """
-    v = int_from_bytes(expand_message_xmd(msg, (C.name + "/" + tag).encode(), C.size))
+    v = int_from_bytes(hash_wide(C, tag, msg))
     return (v & ((1 << C.bits) - 1)) % C.n
 
 
@@ -178,7 +179,7 @@ def sign(C: Curve, msg: bytes, seckey: bytes, aux_rand: bytes) -> bytes:
         raise ValueError("aux_rand must be 32 bytes")
     P = point_mul(C, G(C), d)
     pk = encode_point(C, P)
-    mask = expand_message_xmd(aux_rand, (C.name + "/aux").encode(), C.size)
+    mask = hash_wide(C, "aux", aux_rand)
     t = bytes(a ^ b for a, b in zip(seckey, mask))
     k = hash_to_scalar(C, "nonce", t + pk + msg)
     if k == 0:
@@ -252,18 +253,7 @@ def check_curve(C: Curve) -> None:
     assert 8 * C.size - C.bits == 1
 
 
-# RFC 9380 Appendix K.1 known-answer tests (expand_message_xmd, SHA-256).
-XMD_KAT_DST = b"QUUX-V01-CS02-with-expander-SHA256-128"
-XMD_KAT = [
-    (b"abc", 0x20, "d8ccab23b5985ccea865c6c97b6e5b8350e794e603b4b97902f53a8a0d605615"),
-    (b"abc", 0x80, "abba86a6129e366fc877aab32fc4ffc70120d8996c88aee2fe4b32d6c7b6437a647e6c3163d40b76a73cf6a5674ef1d890f95b664ee0afa5359a5c4e07985635bbecbac65d747d3d2da7ec2b8221b17b0ca9dc8a1ac1c07ea6a1e60583e2cb00058e77b7b72a298425cd1b941ad4ec65e8afc50303a22c0f99b0509b4c895f40"),
-]
-
-
 if __name__ == "__main__":
-    for msg, length, want in XMD_KAT:
-        assert expand_message_xmd(msg, XMD_KAT_DST, length).hex() == want
-    print("expand_message_xmd: RFC 9380 K.1 vectors pass")
     for C in CURVES:
         check_curve(C)
         print(f"{C.name}: parameters check out")

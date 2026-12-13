@@ -10,7 +10,7 @@ extern "C" {
 
 /** This module implements Schnorr signatures for bk383 as specified in
  *  bip-bk-schnorr (full xy public keys and nonces encoded in 48 bytes with
- *  y-parity in bit 7 of byte 0, and RFC 9380 expand_message_xmd with SHA-256).
+ *  y-parity in bit 7 of byte 0, and paired BIP340 tagged SHA-256 hashes).
  */
 
 /** Serialized byte length of a bk383 Schnorr signature
@@ -28,14 +28,18 @@ extern "C" {
  *  Returns: 1 if a nonce was successfully generated. 0 will cause signing to
  *           return an error.
  *  Out: nonce48: pointer to a 48-byte array to be filled by the function.
+ *                Custom nonce functions MUST write the full 48 bytes with
+ *                full-width entropy; bk383_schnorrsig_sign_custom rejects
+ *                callbacks that leave bytes [32, 48) untouched or leave either
+ *                32-byte half ([0, 32) or [16, 48)) all zero.
  *  In:      msg: the message being signed. May be NULL only if msglen is 0.
  *        msglen: the length of the message.
  *         key48: pointer to a 48-byte secret key (will not be NULL).
  *          pk48: the 48-byte compressed public key corresponding to key48
  *                (will not be NULL).
- *          algo: pointer to an array describing the signature algorithm / XMD
+ *          algo: pointer to an array describing the signature algorithm / base
  *                domain separation tag (will not be NULL).
- *       algolen: the length of the algo array (at most 255 for XMD).
+ *       algolen: the length of the algo array (must be at least 1).
  *          data: arbitrary data pointer that is passed through.
  */
 typedef int (*bk383_nonce_function_hardened)(
@@ -50,15 +54,18 @@ typedef int (*bk383_nonce_function_hardened)(
 );
 
 /** An implementation of the nonce generation function as defined in
- *  bip-bk-schnorr for bk383 (using RFC 9380 expand_message_xmd with SHA-256).
+ *  bip-bk-schnorr for bk383 (using paired BIP340 tagged SHA-256 hashes).
  *
  *  If a data pointer is passed, it is assumed to be a pointer to 32 bytes of
- *  auxiliary random data (masked via expand_message_xmd with DST "BK383/aux").
+ *  auxiliary random data, masked with the first 48 bytes of
+ *  TaggedSHA256("BK383/aux/0", aux) || TaggedSHA256("BK383/aux/1", aux).
  *  If the data pointer is NULL, 32 zero bytes are used as auxiliary random
- *  data. The algo argument must be non-NULL with 1 <= algolen <= 255,
+ *  data. The nonce is derived as the first 48 bytes of
+ *  TaggedSHA256(algo || "/0", m) || TaggedSHA256(algo || "/1", m) with bit 7
+ *  of byte 0 cleared. The algo argument must be non-NULL with algolen >= 1,
  *  otherwise the function fails and returns 0. To create bip-bk-schnorr
  *  compliant signatures, algo must be set to "BK383/nonce" and algolen to 11.
- *  Because 2^383 - n < 2^192, reducing the 383-bit XMD output modulo n has
+ *  Because 2^383 - n < 2^192, reducing the 383-bit hash output modulo n has
  *  statistical bias below 2^-190.
  */
 BK383_API const bk383_nonce_function_hardened bk383_nonce_function_bkschnorr;

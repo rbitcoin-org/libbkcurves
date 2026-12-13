@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Generate bk/src/testdata/<curve>_sigs.h: signature test and benchmark data.
 
-Contains the BIP test vectors (bk/vectors/test-vectors.csv), the RFC 9380 K.1
-expand_message_xmd vectors, and BENCH_COUNT valid signatures from
-reference.py with deterministic keys and messages. The benchmark verifies the
-same signatures that the tests check.
+Contains the BIP test vectors (bk/vectors/test-vectors.csv), paired tagged
+hash vectors (hash_wide) from reference.py, and BENCH_COUNT valid signatures
+from reference.py with deterministic keys and messages. The benchmark verifies
+the same signatures that the tests check.
 
     python3 bk/tools/gen_sigdata.py
 """
@@ -94,11 +94,26 @@ def main():
             bench.append((pk, m, sig, True))
         emit_cases(o, "td_bench", bench, L)
 
-        o.append("#define TD_XMD_COUNT %d" % len(ref.XMD_KAT))
-        o.append("static const unsigned char td_xmd_dst[] = %s;" % carr(ref.XMD_KAT_DST))
-        o.append("static const struct { unsigned char msg[8]; size_t msglen, outlen; unsigned char out[256]; } td_xmd[%d] = {" % len(ref.XMD_KAT))
-        for m, ln, want in ref.XMD_KAT:
-            o.append("    {%s, %d, %d, %s}," % (carr(m), len(m), ln, carr(bytes.fromhex(want))))
+        hw_msgs = [
+            b"",
+            b"abc",
+            bytes(range(64)),
+            bytes((i * 37 + 13) & 0xff for i in range(100)),
+        ]
+        hw_tags = ("aux", "nonce", "challenge")
+        hw_blob = b""
+        hw_rows = []
+        for tag in hw_tags:
+            full_tag = (C.name + "/" + tag).encode("ascii")
+            for m in hw_msgs:
+                off = len(hw_blob)
+                hw_blob += m
+                hw_rows.append((full_tag, off, len(m), ref.hash_wide(C, tag, m)))
+        o.append("#define TD_HASH_WIDE_COUNT %d" % len(hw_rows))
+        o.append("static const unsigned char td_hash_wide_msgs[%d] = %s;" % (max(1, len(hw_blob)), carr(hw_blob)))
+        o.append("static const struct { unsigned char tag[32]; size_t taglen, msgoff, msglen; unsigned char out[%d]; } td_hash_wide[%d] = {" % (L, len(hw_rows)))
+        for full_tag, off, ln, want in hw_rows:
+            o.append("    {%s, %d, %d, %d, %s}," % (carr(full_tag), len(full_tag), off, ln, carr(want)))
         o.append("};")
         path = os.path.join(OUT, C.name.lower() + "_sigs.h")
         with open(path, "w") as f:

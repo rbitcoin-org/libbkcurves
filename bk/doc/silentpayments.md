@@ -24,17 +24,20 @@ keys:
 
 ## Domain-separated scalar hashing
 
-All scalar hashes use RFC 9380 `expand_message_xmd` with SHA-256 producing `L`
-bytes, clearing bit 7 of byte 0 (so the integer lies in `[0, 2^(8*L - 1))`),
-and rejecting `0` or values `>= n` for strict BIP 352 compliance (rejection
-probability `< 2^-190` for `bk383` and `< 2^-254` for `bk511`):
+All scalar hashes use paired BIP340 tagged SHA-256 hashes (matching
+`bip-bk-schnorr`): take the first `L` bytes of
+`TaggedSHA256(tag "/0", msg) || TaggedSHA256(tag "/1", msg)`, clear bit 7 of
+byte 0 (so the integer lies in `[0, 2^(8*L - 1))`), and reject `0` or values
+`>= n` for strict BIP 352 compliance (rejection probability `< 2^-190` for
+`bk383` and `< 2^-254` for `bk511`):
 
-- **Inputs hash**: DST `BK_NAME "/SilentPayments/Inputs"`, message
+- **Inputs hash**: base tag `BK_NAME "/SilentPayments/Inputs"`, message
   `outpoint_smallest36 || ser_compressed(A_sum)`.
-- **Output tweak `t_k`**: DST `BK_NAME "/SilentPayments/SharedSecret"`, message
-  `ser_compressed(shared_secret) || be32(k)` (where `shared_secret` is the `L`-byte compressed point).
-- **Label tweak for integer `m`**: DST `BK_NAME "/SilentPayments/Label"`, message
-  `scan_secret_key (L bytes) || be32(m)`.
+- **Output tweak `t_k`**: base tag `BK_NAME "/SilentPayments/SharedSecret"`,
+  message `ser_compressed(shared_secret) || be32(k)` (where `shared_secret` is
+  the `L`-byte compressed point).
+- **Label tweak for integer `m`**: base tag `BK_NAME "/SilentPayments/Label"`,
+  message `scan_secret_key (L bytes) || be32(m)`.
 
 where `BK_NAME` is `"BK383"` or `"BK511"` and `ser_compressed(P)` is the
 `L`-byte compressed point serialization.

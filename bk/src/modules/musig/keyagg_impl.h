@@ -12,7 +12,7 @@ static const unsigned char bk_musig_keyagg_cache_magic[4] = {
     BK_MUSIG_MAGIC_PREFIX_0, BK_MUSIG_MAGIC_PREFIX_1, 0xbb, 0xdf
 };
 static const unsigned char bk_musig_keyagglist_tag[] = BK_NAME "/KeyAgg list";
-static const unsigned char bk_musig_keyaggcoef_dst[] = BK_NAME "/KeyAgg coefficient";
+static const unsigned char bk_musig_keyaggcoef_tag[] = BK_NAME "/KeyAgg coefficient";
 
 /* A keyagg cache consists of:
  * - 4-byte magic set during initialization to detect uninitialized objects
@@ -93,8 +93,8 @@ static void bk_musig_keyaggcoef_internal(const secp256k1_hash_ctx *hash_ctx, sec
         secp256k1_eckey_pubkey_serialize_compressed(pk, pk_ser);
         piece[0] = pks_hash; len[0] = 32;
         piece[1] = pk_ser;   len[1] = BK_L;
-        bk_xmd(hash_ctx, buf, BK_L, bk_musig_keyaggcoef_dst, sizeof(bk_musig_keyaggcoef_dst) - 1,
-               piece, len, 2);
+        bk_hash_wide(hash_ctx, buf, bk_musig_keyaggcoef_tag, sizeof(bk_musig_keyaggcoef_tag) - 1,
+                     piece, len, 2);
         buf[0] &= 0x7f;
         secp256k1_scalar_set_bytes(r, buf, NULL);
     }

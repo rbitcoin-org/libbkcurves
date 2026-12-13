@@ -20,9 +20,10 @@ extern "C" {
  *    - Generated outputs and scanned transaction outputs are full bk383_pubkey
  *      values.
  *    - Prevouts summaries accept a single array of bk383_pubkey pointers.
- *    - Domain-separated scalar hashes use RFC 9380 expand_message_xmd with
- *      SHA-256 (48-byte output with bit 7 of byte 0 cleared, rejected if 0 or
- *      >= group order; rejection probability < 2^-190) under DSTs:
+ *    - Domain-separated scalar hashes use paired BIP340 tagged SHA-256 hashes
+ *      (first 48 bytes of tag "/0" || tag "/1", bit 7 of byte 0 cleared,
+ *      rejected if 0 or >= group order; rejection probability < 2^-190) under
+ *      base tags:
  *        "BK383/SilentPayments/Inputs"
  *        "BK383/SilentPayments/SharedSecret"
  *        "BK383/SilentPayments/Label"

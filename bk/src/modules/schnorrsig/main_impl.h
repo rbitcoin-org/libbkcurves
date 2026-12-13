@@ -26,10 +26,31 @@
 #error "schnorrsig requires BK_CURVE 383 or 511"
 #endif
 
-static const unsigned char bkschnorr_aux_dst[] = BK_NAME "/aux";
+static const unsigned char bkschnorr_aux_tag[] = BK_NAME "/aux";
 static const unsigned char bkschnorr_nonce_algo[] = BK_NAME "/nonce";
-static const unsigned char bkschnorr_challenge_dst[] = BK_NAME "/challenge";
 static const unsigned char schnorrsig_extraparams_magic[4] = BK_SCHNORRSIG_EXTRAPARAMS_MAGIC_INIT;
+
+#if BK_CURVE == 383
+/* Precomputed SHA-256 midstates for "BK383/challenge/0" and "BK383/challenge/1". */
+static const uint32_t bkschnorr_challenge_mid0[8] = {
+    0x563d20aaul, 0x7cb6ca63ul, 0xf0497db7ul, 0xa4ad56b3ul,
+    0xaabf7a55ul, 0x83757a36ul, 0x2702b08aul, 0xe5882f86ul
+};
+static const uint32_t bkschnorr_challenge_mid1[8] = {
+    0xc2c0336eul, 0x84fbdf28ul, 0x6a0290a2ul, 0xcee3ea13ul,
+    0x2bed80cbul, 0xca7e20ecul, 0x4ca3b06aul, 0x2d605c2bul
+};
+#elif BK_CURVE == 511
+/* Precomputed SHA-256 midstates for "BK511/challenge/0" and "BK511/challenge/1". */
+static const uint32_t bkschnorr_challenge_mid0[8] = {
+    0x3a66c555ul, 0xb6b631d6ul, 0x9e13db07ul, 0x9db0b351ul,
+    0xe3b63abful, 0x4f4de250ul, 0x7c0ac128ul, 0xfa33767eul
+};
+static const uint32_t bkschnorr_challenge_mid1[8] = {
+    0x7c873f03ul, 0x87d472abul, 0x55d51530ul, 0x60efdbd8ul,
+    0x664b7369ul, 0xf48346fcul, 0x18459c72ul, 0xd0c0b70ful
+};
+#endif
 
 static int nonce_function_bkschnorr_impl(
     const secp256k1_hash_ctx *hash_ctx,
@@ -56,8 +77,7 @@ static int nonce_function_bkschnorr_impl(
     if (nonce == NULL || key == NULL || pk == NULL) {
         return 0;
     }
-    /* RFC 9380 section 3.1 requires a non-empty DST (1 <= algolen <= 255). */
-    if (algo == NULL || algolen == 0 || algolen > 255) {
+    if (algo == NULL || algolen == 0) {
         return 0;
     }
     if (msg == NULL && msglen != 0) {
@@ -65,7 +85,7 @@ static int nonce_function_bkschnorr_impl(
     }
 
     aux_piece = (data != NULL) ? (const unsigned char *)data : zero_aux;
-    bk_xmd(hash_ctx, mask, BK_L, bkschnorr_aux_dst, sizeof(bkschnorr_aux_dst) - 1, &aux_piece, &aux_len, 1);
+    bk_hash_wide(hash_ctx, mask, bkschnorr_aux_tag, sizeof(bkschnorr_aux_tag) - 1, &aux_piece, &aux_len, 1);
     for (i = 0; i < BK_L; i++) {
         masked_key[i] = (unsigned char)(key[i] ^ mask[i]);
     }
@@ -73,7 +93,7 @@ static int nonce_function_bkschnorr_impl(
     piece[0] = masked_key; len[0] = BK_L;
     piece[1] = pk;         len[1] = BK_L;
     piece[2] = msg;        len[2] = msglen;
-    bk_xmd(hash_ctx, nonce, BK_L, algo, algolen, piece, len, msglen ? 3 : 2);
+    bk_hash_wide(hash_ctx, nonce, algo, algolen, piece, len, msglen ? 3 : 2);
     /* Clear top bit to match bip-bk-schnorr hash_to_scalar (8*BK_L - 1 bits).
      * Both curve orders satisfy 2^(8*BK_L - 1) - n < 2^192 (bk383) / 2^256 (bk511),
      * so reducing mod n has statistical bias < 2^-190 / < 2^-254 (far below 2^-128). */
@@ -102,8 +122,9 @@ static int nonce_function_bkschnorr(
 
 const BK_NONCE_FUNCTION_HARDENED BK_FN(nonce_function_bkschnorr) = nonce_function_bkschnorr;
 
-/* hash_to_scalar("challenge", r || pk || msg): L bytes of expand_message_xmd,
- * masked to BK_SC_BITS = 8*BK_L - 1 bits, reduced mod n. */
+/* hash_to_scalar("challenge", r || pk || msg): first L bytes of paired BIP340
+ * tagged hashes (BK_NAME "/challenge/0" and "/1"), masked to BK_SC_BITS =
+ * 8*BK_L - 1 bits, reduced mod n. */
 static void bk_schnorrsig_challenge(
     const secp256k1_hash_ctx *hash_ctx,
     secp256k1_scalar *e,
@@ -120,8 +141,8 @@ static void bk_schnorrsig_challenge(
     piece[0] = r;   len[0] = BK_L;
     piece[1] = pk;  len[1] = BK_L;
     piece[2] = msg; len[2] = msglen;
-    bk_xmd(hash_ctx, buf, BK_L, bkschnorr_challenge_dst, sizeof(bkschnorr_challenge_dst) - 1,
-           piece, len, msglen ? 3 : 2);
+    bk_hash_wide_midstate(hash_ctx, buf, bkschnorr_challenge_mid0, bkschnorr_challenge_mid1,
+                          piece, len, msglen ? 3 : 2);
     buf[0] &= 0x7f;
     secp256k1_scalar_set_bytes(e, buf, NULL);
 }
@@ -164,10 +185,28 @@ static int bk_schnorrsig_sign_internal(
             bkschnorr_nonce_algo, sizeof(bkschnorr_nonce_algo) - 1, ndata
         );
     } else {
+        /* Fill with a non-zero sentinel before invoking a custom noncefp so we
+         * catch (in constant time) a 32-byte BIP340-style callback that leaves
+         * bytes [32, BK_L) untouched, or a callback that leaves either 32-byte
+         * half [0, 32) or [BK_L - 32, BK_L) all zero. */
+        const unsigned char sentinel = 0xA5;
+        unsigned char tail_diff = 0;
+        int tail_ok, hi_ok, lo_ok;
+        size_t i;
+
+        memset(nonce, sentinel, sizeof(nonce));
         ret &= !!noncefp(
             nonce, msg, msglen, seckey, pk_buf,
             bkschnorr_nonce_algo, sizeof(bkschnorr_nonce_algo) - 1, ndata
         );
+        for (i = 32; i < BK_L; i++) {
+            tail_diff |= (unsigned char)(nonce[i] ^ sentinel);
+        }
+        tail_ok = (tail_diff != 0);
+        secp256k1_memclear_explicit(&tail_diff, sizeof(tail_diff));
+        hi_ok = !secp256k1_is_zero_array(nonce, 32);
+        lo_ok = !secp256k1_is_zero_array(nonce + BK_L - 32, 32);
+        ret &= tail_ok & hi_ok & lo_ok;
     }
 
     secp256k1_scalar_set_bytes(&k, nonce, NULL);
