@@ -13,7 +13,8 @@ extern "C" {
  *  y-parity in bit 7 of byte 0, and RFC 9380 expand_message_xmd with SHA-256).
  */
 
-/** Serialized byte length of a bk383 Schnorr signature (48-byte R || 48-byte s). */
+/** Serialized byte length of a bk383 Schnorr signature
+ *  (48-byte R || 48-byte s). */
 #define BK383_SCHNORRSIG_BYTES 96
 
 /** A pointer to a function to deterministically generate a nonce.

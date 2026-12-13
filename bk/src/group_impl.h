@@ -394,7 +394,7 @@ static int secp256k1_ge_is_valid_var(const secp256k1_ge *a) {
     if (a->infinity) {
         return 0;
     }
-    /* y^2 = x^3 + 7 */
+    /* y^2 = x^3 + B */
     secp256k1_fe_sqr(&y2, &a->y);
     secp256k1_fe_sqr(&x3, &a->x); secp256k1_fe_mul(&x3, &x3, &a->x);
     secp256k1_fe_add_int(&x3, SECP256K1_B);
@@ -631,9 +631,9 @@ static void secp256k1_gej_add_zinv_var(secp256k1_gej *r, const secp256k1_gej *a,
     }
 
     /** We need to calculate (rx,ry,rz) = (ax,ay,az) + (bx,by,1/bzinv). Due to
-     *  secp256k1's isomorphism we can multiply the Z coordinates on both sides
-     *  by bzinv, and get: (rx,ry,rz*bzinv) = (ax,ay,az*bzinv) + (bx,by,1).
-     *  This means that (rx,ry,rz) can be calculated as
+     *  the a=0 short Weierstrass isomorphism we can multiply the Z coordinates
+     *  on both sides by bzinv, and get: (rx,ry,rz*bzinv) = (ax,ay,az*bzinv) +
+     *  (bx,by,1). This means that (rx,ry,rz) can be calculated as
      *  (ax,ay,az*bzinv) + (bx,by,1), when not applying the bzinv factor to rz.
      *  The variable az below holds the modified Z coordinate for a, which is used
      *  for the computation of rx and ry, but not for rz.
@@ -842,7 +842,7 @@ static void secp256k1_gej_add_ge(secp256k1_gej *r, const secp256k1_gej *a, const
      *      for lambda. Specifically (y1 - y2)/(x1 - x2). Where both these
      *      expressions for lambda are defined, they are equal, and can be
      *      obtained from each other by multiplication by (y1 + y2)/(y1 + y2)
-     *      then substitution of x^3 + 7 for y^2 (using the curve equation).
+     *      then substitution of x^3 + B for y^2 (using the curve equation).
      *      For all pairs of nonzero points (a, b) at least one is defined,
      *      so this covers everything.
      */

@@ -382,9 +382,9 @@ int BK_FN(ellswift_create)(const BK_CONTEXT *ctx, unsigned char *ell, const unsi
     secp256k1_fe_normalize_var(&p.x);
     secp256k1_fe_normalize_var(&p.y);
 
-    /* Hash seckey (zero-padded to 64 bytes) and optional auxrnd32 (zero-padded
-     * to 64 bytes) so both are fully compressed into hash.s on a 64-byte block
-     * boundary before declassifying hash.s. */
+    /* Hash seckey (zero-padded to 64 bytes when BK_L < 64) and optional
+     * auxrnd32 (zero-padded to 64 bytes) so both are fully compressed into
+     * hash.s on a 64-byte block boundary before declassifying hash.s. */
     secp256k1_sha256_initialize_tagged(hash_ctx, &hash, bk_ellswift_create_tag, sizeof(bk_ellswift_create_tag) - 1);
     memset(block, 0, sizeof(block));
     memcpy(block, seckey, BK_L);

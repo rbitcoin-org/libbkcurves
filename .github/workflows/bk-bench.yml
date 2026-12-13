@@ -67,8 +67,55 @@ jobs:
           make B=build-w8 ECMULT_WINDOW_SIZE=8 CFLAGS="-O2" check
           make B=build-nomod BK_MODULES="" CFLAGS="-O2" check build-nomod/bk383.o build-nomod/bk511.o
           make B=build-exonly BK_MODULES="-DENABLE_MODULE_EXTRAKEYS" CFLAGS="-O2" check build-exonly/bk383.o build-exonly/bk511.o
+          make B=build-ellonly BK_MODULES="-DENABLE_MODULE_ELLSWIFT" CFLAGS="-O2" check build-ellonly/bk383.o build-ellonly/bk511.o
+          make B=build-ecdhrec BK_MODULES="-DENABLE_MODULE_ECDH -DENABLE_MODULE_RECOVERY" CFLAGS="-O2" check build-ecdhrec/bk383.o build-ecdhrec/bk511.o
+          make B=build-sp BK_MODULES="-DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SILENTPAYMENTS" CFLAGS="-O2" check build-sp/bk383.o build-sp/bk511.o
           make B=build-pre CFLAGS="-O2" precompute-ecmult precompute-ecmult-gen
           git diff --exit-code src/precomputed_ecmult_bk383.c src/precomputed_ecmult_bk511.c src/precomputed_ecmult_gen_bk383.c src/precomputed_ecmult_gen_bk511.c
+      - name: Check header co-inclusion (C89 & C++) and symbol hygiene
+        working-directory: bk
+        run: |
+          make B=build-hdr CFLAGS="-O2" build-hdr/bk383.o build-hdr/bk511.o build-hdr/precomputed_ecmult_bk383.o build-hdr/precomputed_ecmult_bk511.o build-hdr/precomputed_ecmult_gen_bk383.o build-hdr/precomputed_ecmult_gen_bk511.o build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o
+          BAD383=$(nm -g --defined-only build-hdr/bk383.o build-hdr/precomputed_ecmult_bk383.o build-hdr/precomputed_ecmult_gen_bk383.o | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk383_' || true)
+          BAD511=$(nm -g --defined-only build-hdr/bk511.o build-hdr/precomputed_ecmult_bk511.o build-hdr/precomputed_ecmult_gen_bk511.o | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk511_' || true)
+          test -z "$BAD383" || { echo "Unexpected bk383 object symbols: $BAD383"; exit 1; }
+          test -z "$BAD511" || { echo "Unexpected bk511 object symbols: $BAD511"; exit 1; }
+          cat > build-hdr/coinclusion.c << 'EOF'
+          #include "secp256k1.h"
+          #include "secp256k1_preallocated.h"
+          #include "secp256k1_ecdh.h"
+          #include "secp256k1_recovery.h"
+          #include "secp256k1_extrakeys.h"
+          #include "secp256k1_schnorrsig.h"
+          #include "secp256k1_musig.h"
+          #include "secp256k1_ellswift.h"
+          #include "secp256k1_silentpayments.h"
+          #include "bk383.h"
+          #include "bk383_preallocated.h"
+          #include "bk383_ecdh.h"
+          #include "bk383_recovery.h"
+          #include "bk383_extrakeys.h"
+          #include "bk383_schnorrsig.h"
+          #include "bk383_musig.h"
+          #include "bk383_ellswift.h"
+          #include "bk383_silentpayments.h"
+          #include "bk511.h"
+          #include "bk511_preallocated.h"
+          #include "bk511_ecdh.h"
+          #include "bk511_recovery.h"
+          #include "bk511_extrakeys.h"
+          #include "bk511_schnorrsig.h"
+          #include "bk511_musig.h"
+          #include "bk511_ellswift.h"
+          #include "bk511_silentpayments.h"
+          int main(void) {
+              return !(secp256k1_selftest(), bk383_selftest(), bk511_selftest(), 1);
+          }
+          EOF
+          gcc -std=c89 -pedantic -Wall -Wextra -Werror -I../include -Iinclude build-hdr/coinclusion.c build-hdr/bk383.o build-hdr/bk511.o build-hdr/precomputed_ecmult_bk383.o build-hdr/precomputed_ecmult_bk511.o build-hdr/precomputed_ecmult_gen_bk383.o build-hdr/precomputed_ecmult_gen_bk511.o build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o -o build-hdr/coinclusion_c89
+          ./build-hdr/coinclusion_c89
+          g++ -Wall -Wextra -Werror -I../include -Iinclude -x c++ build-hdr/coinclusion.c -x none build-hdr/bk383.o build-hdr/bk511.o build-hdr/precomputed_ecmult_bk383.o build-hdr/precomputed_ecmult_bk511.o build-hdr/precomputed_ecmult_gen_bk383.o build-hdr/precomputed_ecmult_gen_bk511.o build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o -o build-hdr/coinclusion_cpp
+          ./build-hdr/coinclusion_cpp
       - name: Constant-time tests under Valgrind (64-bit, int128_struct, and 32-bit INT64)
         working-directory: bk
         run: |
@@ -131,12 +178,16 @@ jobs:
           cl /nologo /O2 /W3 /Isrc /I..\src /c src\precomputed_ecmult_gen_bk511.c /Fobuild-msvc64\precomputed_ecmult_gen_bk511.obj || exit /b 1
           cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=383 src\test_verify.c build-msvc64\precomputed_ecmult_bk383.obj build-msvc64\precomputed_ecmult_gen_bk383.obj /Febuild-msvc64\test_verify_383.exe || exit /b 1
           cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=511 src\test_verify.c build-msvc64\precomputed_ecmult_bk511.obj build-msvc64\precomputed_ecmult_gen_bk511.obj /Febuild-msvc64\test_verify_511.exe || exit /b 1
+          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=383 src\tests_exhaustive.c build-msvc64\precomputed_ecmult_bk383.obj build-msvc64\precomputed_ecmult_gen_bk383.obj /Febuild-msvc64\test_exhaustive_383.exe || exit /b 1
+          cl /nologo /O2 /W3 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=511 src\tests_exhaustive.c build-msvc64\precomputed_ecmult_bk511.obj build-msvc64\precomputed_ecmult_gen_bk511.obj /Febuild-msvc64\test_exhaustive_511.exe || exit /b 1
           build-msvc64\test_field_383.exe || exit /b 1
           build-msvc64\test_field_511.exe || exit /b 1
           build-msvc64\test_field_256.exe || exit /b 1
           build-msvc64\test_field_511_v.exe || exit /b 1
           build-msvc64\test_verify_383.exe || exit /b 1
           build-msvc64\test_verify_511.exe || exit /b 1
+          build-msvc64\test_exhaustive_383.exe || exit /b 1
+          build-msvc64\test_exhaustive_511.exe || exit /b 1
           cl /nologo /O2 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /c src\bk383.c /Fobuild-msvc64\bk383.obj || exit /b 1
           cl /nologo /O2 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /c src\bk511.c /Fobuild-msvc64\bk511.obj || exit /b 1
           cl /nologo /O2 /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DECMULT_WINDOW_SIZE=15 /I..\include /I..\src /c ..\src\secp256k1.c /Fobuild-msvc64\secp256k1.obj || exit /b 1
@@ -163,12 +214,16 @@ jobs:
           cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /Isrc /I..\src /c src\precomputed_ecmult_gen_bk511.c /Fobuild-msvc32\precomputed_ecmult_gen_bk511.obj || exit /b 1
           cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=383 src\test_verify.c build-msvc32\precomputed_ecmult_bk383.obj build-msvc32\precomputed_ecmult_gen_bk383.obj /Febuild-msvc32\test_verify_383.exe || exit /b 1
           cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=511 src\test_verify.c build-msvc32\precomputed_ecmult_bk511.obj build-msvc32\precomputed_ecmult_gen_bk511.obj /Febuild-msvc32\test_verify_511.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=383 src\tests_exhaustive.c build-msvc32\precomputed_ecmult_bk383.obj build-msvc32\precomputed_ecmult_gen_bk383.obj /Febuild-msvc32\test_exhaustive_383.exe || exit /b 1
+          cl /nologo /O2 /W3 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /DBK_CURVE=511 src\tests_exhaustive.c build-msvc32\precomputed_ecmult_bk511.obj build-msvc32\precomputed_ecmult_gen_bk511.obj /Febuild-msvc32\test_exhaustive_511.exe || exit /b 1
           build-msvc32\test_field_383.exe || exit /b 1
           build-msvc32\test_field_511.exe || exit /b 1
           build-msvc32\test_field_256.exe || exit /b 1
           build-msvc32\test_field_511_v.exe || exit /b 1
           build-msvc32\test_verify_383.exe || exit /b 1
           build-msvc32\test_verify_511.exe || exit /b 1
+          build-msvc32\test_exhaustive_383.exe || exit /b 1
+          build-msvc32\test_exhaustive_511.exe || exit /b 1
           cl /nologo /O2 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /c src\bk383.c /Fobuild-msvc32\bk383.obj || exit /b 1
           cl /nologo /O2 /DUSE_FORCE_WIDEMUL_INT64 /DECMULT_WINDOW_SIZE=15 /DENABLE_MODULE_ECDH /DENABLE_MODULE_RECOVERY /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DENABLE_MODULE_MUSIG /DENABLE_MODULE_ELLSWIFT /DENABLE_MODULE_SILENTPAYMENTS /Isrc /I..\src /c src\bk511.c /Fobuild-msvc32\bk511.obj || exit /b 1
           cl /nologo /O2 /DUSE_FORCE_WIDEMUL_INT64 /DENABLE_MODULE_EXTRAKEYS /DENABLE_MODULE_SCHNORRSIG /DECMULT_WINDOW_SIZE=15 /I..\include /I..\src /c ..\src\secp256k1.c /Fobuild-msvc32\secp256k1.obj || exit /b 1

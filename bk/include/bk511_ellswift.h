@@ -84,7 +84,8 @@ BK511_API const bk511_ellswift_xdh_hash_function bk511_ellswift_xdh_hash_functio
  *  x-only ECDH on bk511. It returns H_tag(ell_a128 || ell_b128 || x64), where
  *  H_tag is the tagged SHA-256 hash with tag
  *  "bk511_bip324_ellswift_xonly_ecdh". The data argument is ignored. Direct
- *  calls use the default SHA-256 implementation; bk511_ellswift_xdh uses ctx. */
+ *  calls use the default SHA-256 implementation; bk511_ellswift_xdh uses ctx.
+ */
 BK511_API const bk511_ellswift_xdh_hash_function bk511_ellswift_xdh_hash_function_bip324;
 
 /** Construct a 128-byte ElligatorSwift encoding of a given pubkey.

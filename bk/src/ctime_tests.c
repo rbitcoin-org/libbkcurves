@@ -991,7 +991,7 @@ static void run_silentpayments_ctime_tests(void) {
     SECP256K1_CHECKMEM_DEFINE(gen_outs, sizeof(gen_outs));
     CHECK(ret == 1);
 
-    for (i = 0; i < 3; i++) recip_ptrs[i] = &recips[i];
+    for (i = 0; i < 3; i++) CHECK(recip_ptrs[i] == &recips[i]);
     kp_ptrs[0] = &sender_kp;
     SECP256K1_CHECKMEM_UNDEFINE(&sender_kp.data[0], BK_L);
     ret = BK_FN(silentpayments_sender_create_outputs)(ctx, gen_out_ptrs, recip_ptrs, 1, outpoint36, kp_ptrs, 1, NULL, 0);

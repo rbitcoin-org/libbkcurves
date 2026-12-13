@@ -3426,7 +3426,7 @@ static void test_ellswift_api(void) {
     /* Cross-check raw shared x-coordinate against ec_pubkey_tweak_mul and tagged_sha256. */
     {
         unsigned char raw_x_a[BK_L], raw_x_b[BK_L], pk_ser[BK_L];
-        unsigned char hash_in[5 * BK_L];
+        unsigned char hash_in[5 * BK_L], sec_bip324_ref[32];
         size_t ser_len = sizeof(pk_ser);
         secp256k1_sha256 sha;
 
@@ -3443,8 +3443,8 @@ static void test_ellswift_api(void) {
         memcpy(hash_in, ell_a, 2 * BK_L);
         memcpy(hash_in + 2 * BK_L, ell_b, 2 * BK_L);
         memcpy(hash_in + 4 * BK_L, raw_x_a, BK_L);
-        CHECK_T(BK_FN(tagged_sha256)(ctx, sec_ref, bk_ellswift_bip324_tag, sizeof(bk_ellswift_bip324_tag) - 1, hash_in, sizeof(hash_in)) == 1, "xdh ref bip324 hash", 0);
-        CHECK_T(memcmp(sec_a, sec_ref, 32) == 0, "xdh bip324 exact match", 0);
+        CHECK_T(BK_FN(tagged_sha256)(ctx, sec_bip324_ref, bk_ellswift_bip324_tag, sizeof(bk_ellswift_bip324_tag) - 1, hash_in, sizeof(hash_in)) == 1, "xdh ref bip324 hash", 0);
+        CHECK_T(memcmp(sec_a, sec_bip324_ref, 32) == 0, "xdh bip324 exact match", 0);
 
         /* Prefix hash function cross-check. */
         CHECK_T(BK_FN(ellswift_xdh)(ctx, sec_a, ell_a, ell_b, sk_a, 0, BK_FN(ellswift_xdh_hash_function_prefix), prefix64) == 1, "xdh prefix a", 0);
@@ -3457,29 +3457,31 @@ static void test_ellswift_api(void) {
         CHECK_T(memcmp(sec_a, sec_ref, 32) == 0, "xdh prefix exact match", 0);
 
         /* Direct function pointer calls (without ctx). */
-        CHECK_T(BK_FN(ellswift_xdh_hash_function_bip324)(sec_b, raw_x_a, ell_a, ell_b, NULL) == 1, "xdh direct bip324", 0);
+        CHECK_T(BK_FN(ellswift_xdh_hash_function_bip324)(sec_b, raw_x_a, ell_a, ell_b, NULL) == 1 && memcmp(sec_b, sec_bip324_ref, 32) == 0, "xdh direct bip324", 0);
         CHECK_T(BK_FN(ellswift_xdh_hash_function_prefix)(sec_b, raw_x_a, ell_a, ell_b, prefix64) == 1 && memcmp(sec_b, sec_ref, 32) == 0, "xdh direct prefix", 0);
         CHECK_T(BK_FN(ellswift_xdh_hash_function_prefix)(sec_b, raw_x_a, ell_a, ell_b, NULL) == 0, "xdh prefix null data fails", 0);
-    }
 
-    /* Custom SHA-256 compression callback is honored across encode, create, xdh. */
-    {
-        BK_CONTEXT *ctx_sha = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
-        unsigned char ell_sha[2 * BK_L], ell_ref[2 * BK_L], sec_sha[32];
-        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk_a, sk_a) == 1, "ell sha pk setup", 0);
-        CHECK_T(BK_FN(ellswift_encode)(ctx, ell_ref, &pk_a, rnd) == 1, "ell sha enc ref", 0);
-        BK_FN(context_set_sha256_compression)(ctx_sha, test_sha256_counting_compression);
-        test_sha256_count = 0;
-        CHECK_T(BK_FN(ellswift_encode)(ctx_sha, ell_sha, &pk_a, rnd) == 1 && test_sha256_count > 0, "ell sha encode", 0);
-        CHECK_T(memcmp(ell_sha, ell_ref, 2 * BK_L) == 0, "ell sha encode exact", 0);
-        test_sha256_count = 0;
-        CHECK_T(BK_FN(ellswift_create)(ctx_sha, ell_sha, sk_a, aux) == 1 && test_sha256_count > 0, "ell sha create", 0);
-        CHECK_T(memcmp(ell_sha, ell_a, 2 * BK_L) == 0, "ell sha create exact", 0);
-        test_sha256_count = 0;
-        CHECK_T(BK_FN(ellswift_xdh)(ctx_sha, sec_sha, ell_a, ell_b, sk_a, 0, BK_FN(ellswift_xdh_hash_function_bip324), NULL) == 1 && test_sha256_count > 0, "ell sha xdh bip324", 0);
-        test_sha256_count = 0;
-        CHECK_T(BK_FN(ellswift_xdh)(ctx_sha, sec_sha, ell_a, ell_b, sk_a, 0, BK_FN(ellswift_xdh_hash_function_prefix), prefix64) == 1 && test_sha256_count > 0, "ell sha xdh prefix", 0);
-        BK_FN(context_destroy)(ctx_sha);
+        /* Custom SHA-256 compression callback is honored across encode, create, xdh. */
+        {
+            BK_CONTEXT *ctx_sha = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+            unsigned char ell_sha[2 * BK_L], ell_ref[2 * BK_L], sec_sha[32];
+            CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk_a, sk_a) == 1, "ell sha pk setup", 0);
+            CHECK_T(BK_FN(ellswift_encode)(ctx, ell_ref, &pk_a, rnd) == 1, "ell sha enc ref", 0);
+            BK_FN(context_set_sha256_compression)(ctx_sha, test_sha256_counting_compression);
+            test_sha256_count = 0;
+            CHECK_T(BK_FN(ellswift_encode)(ctx_sha, ell_sha, &pk_a, rnd) == 1 && test_sha256_count > 0, "ell sha encode", 0);
+            CHECK_T(memcmp(ell_sha, ell_ref, 2 * BK_L) == 0, "ell sha encode exact", 0);
+            test_sha256_count = 0;
+            CHECK_T(BK_FN(ellswift_create)(ctx_sha, ell_sha, sk_a, aux) == 1 && test_sha256_count > 0, "ell sha create", 0);
+            CHECK_T(memcmp(ell_sha, ell_a, 2 * BK_L) == 0, "ell sha create exact", 0);
+            test_sha256_count = 0;
+            CHECK_T(BK_FN(ellswift_xdh)(ctx_sha, sec_sha, ell_a, ell_b, sk_a, 0, BK_FN(ellswift_xdh_hash_function_bip324), NULL) == 1 && test_sha256_count > 0, "ell sha xdh bip324", 0);
+            CHECK_T(memcmp(sec_sha, sec_bip324_ref, 32) == 0, "ell sha xdh bip324 exact", 0);
+            test_sha256_count = 0;
+            CHECK_T(BK_FN(ellswift_xdh)(ctx_sha, sec_sha, ell_a, ell_b, sk_a, 0, BK_FN(ellswift_xdh_hash_function_prefix), prefix64) == 1 && test_sha256_count > 0, "ell sha xdh prefix", 0);
+            CHECK_T(memcmp(sec_sha, sec_ref, 32) == 0, "ell sha xdh prefix exact", 0);
+            BK_FN(context_destroy)(ctx_sha);
+        }
     }
 
     /* Failure cases without illegal_callback. */

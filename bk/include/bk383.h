@@ -191,9 +191,10 @@ typedef int (*bk383_nonce_function)(
  *  used in conjunction with bk383_selftest.
  *
  *  This context object offers *only limited functionality*, i.e., it cannot be
- *  used for API functions that perform computations involving secret keys, e.g.,
- *  signing and public key generation. See bk383_context_create if you need a
- *  full context object that supports all functionality offered by the library.
+ *  used for API functions that perform computations involving secret keys,
+ *  e.g., signing and public key generation. See bk383_context_create if you
+ *  need a full context object that supports all functionality offered by the
+ *  library.
  *
  *  It is highly recommended to call bk383_selftest before using this context.
  */
@@ -302,7 +303,8 @@ typedef void (*bk383_sha256_compression_function)(
  *  The provided function is tested against known SHA256 digests; invokes the
  *  context's illegal callback on any mismatch.
  *
- *  Args: ctx:            pointer to a context object (not bk383_context_static).
+ *  Args: ctx:            pointer to a context object (not
+ *                        bk383_context_static).
  *  In:   fn_compression: pointer to a compression function; passing NULL
  *                        restores the default implementation.
  */

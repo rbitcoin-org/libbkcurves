@@ -179,8 +179,9 @@ static void bk_sp_recipient_restore_order(const BK_SP_RECIPIENT **recipients, si
     for (i = 0; i < n_recipients; i++) {
         while (recipients[i]->index != i) {
             size_t target = recipients[i]->index;
-            const BK_SP_RECIPIENT *tmp = recipients[target];
+            const BK_SP_RECIPIENT *tmp;
             VERIFY_CHECK(target < n_recipients);
+            tmp = recipients[target];
             recipients[target] = recipients[i];
             recipients[i] = tmp;
         }

@@ -2,7 +2,8 @@
 # (gmake on the BSDs).
 #
 #   make            build the bk383/bk511 objects, tests and benchmarks
-#   make check      run every test (field, scalar, group, hash, verify)
+#   make check      run every test (field, scalar, group, hash, verify, exhaustive)
+#   make check-ctime  run constant-time tests under Valgrind
 #   make bench      run the tests, then the benchmarks
 #   ./bench.sh      the same, plus machine details, into one file to share
 #
@@ -34,7 +35,9 @@ BK_DEPS = src/*.h src/curves/*.h src/testdata/*.h src/modules/*/*.h include/*.h
 TESTS = $(B)/test_field_383 $(B)/test_field_511 $(B)/test_field_256 \
         $(B)/test_field_383_verify $(B)/test_field_511_verify $(B)/test_field_256_verify \
         $(B)/test_verify_383 $(B)/test_verify_511 \
-        $(B)/test_verify_383_verify $(B)/test_verify_511_verify
+        $(B)/test_verify_383_verify $(B)/test_verify_511_verify \
+        $(B)/test_exhaustive_383 $(B)/test_exhaustive_511 \
+        $(B)/test_exhaustive_383_verify $(B)/test_exhaustive_511_verify
 
 all: $(TESTS) $(B)/verify_bench $(B)/fe_bench
 
@@ -107,6 +110,15 @@ $(B)/test_verify_383_verify: src/test_verify.c $(BK383_PRE_OBJS) $(BK_DEPS) $(B)
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=383 $(BKINC) src/test_verify.c $(BK383_PRE_OBJS) -o $@
 $(B)/test_verify_511_verify: src/test_verify.c $(BK511_PRE_OBJS) $(BK_DEPS) $(B)/.dir
 	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=511 $(BKINC) src/test_verify.c $(BK511_PRE_OBJS) -o $@
+
+$(B)/test_exhaustive_383: src/tests_exhaustive.c $(BK383_PRE_OBJS) $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DBK_CURVE=383 $(BKINC) src/tests_exhaustive.c $(BK383_PRE_OBJS) -o $@
+$(B)/test_exhaustive_511: src/tests_exhaustive.c $(BK511_PRE_OBJS) $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DBK_CURVE=511 $(BKINC) src/tests_exhaustive.c $(BK511_PRE_OBJS) -o $@
+$(B)/test_exhaustive_383_verify: src/tests_exhaustive.c $(BK383_PRE_OBJS) $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=383 $(BKINC) src/tests_exhaustive.c $(BK383_PRE_OBJS) -o $@
+$(B)/test_exhaustive_511_verify: src/tests_exhaustive.c $(BK511_PRE_OBJS) $(BK_DEPS) $(B)/.dir
+	$(CC) $(CFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=511 $(BKINC) src/tests_exhaustive.c $(BK511_PRE_OBJS) -o $@
 
 check: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done

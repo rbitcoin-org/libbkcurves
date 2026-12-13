@@ -32,7 +32,7 @@ probability `< 2^-190` for `bk383` and `< 2^-254` for `bk511`):
 - **Inputs hash**: DST `BK_NAME "/SilentPayments/Inputs"`, message
   `outpoint_smallest36 || ser_compressed(A_sum)`.
 - **Output tweak `t_k`**: DST `BK_NAME "/SilentPayments/SharedSecret"`, message
-  `ser_compressed(shared_secret) || be32(k)`.
+  `ser_compressed(shared_secret) || be32(k)` (where `shared_secret` is the `L`-byte compressed point).
 - **Label tweak for integer `m`**: DST `BK_NAME "/SilentPayments/Label"`, message
   `scan_secret_key (L bytes) || be32(m)`.
 

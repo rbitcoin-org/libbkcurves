@@ -84,7 +84,8 @@ BK383_API const bk383_ellswift_xdh_hash_function bk383_ellswift_xdh_hash_functio
  *  x-only ECDH on bk383. It returns H_tag(ell_a96 || ell_b96 || x48), where
  *  H_tag is the tagged SHA-256 hash with tag
  *  "bk383_bip324_ellswift_xonly_ecdh". The data argument is ignored. Direct
- *  calls use the default SHA-256 implementation; bk383_ellswift_xdh uses ctx. */
+ *  calls use the default SHA-256 implementation; bk383_ellswift_xdh uses ctx.
+ */
 BK383_API const bk383_ellswift_xdh_hash_function bk383_ellswift_xdh_hash_function_bip324;
 
 /** Construct a 96-byte ElligatorSwift encoding of a given pubkey.
