@@ -586,7 +586,12 @@ jobs:
           for tap in hashicorp/tap aws/tap; do
             if brew tap | grep -qx "$tap"; then brew untap --force "$tap"; fi
           done
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install --quiet automake libtool
+          for pkg in automake libtool; do
+            if ! brew list --formula "$pkg" >/dev/null 2>&1; then
+              HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install --quiet "$pkg" \
+                || HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install --quiet "$pkg"
+            fi
+          done
           GCC_BIN=$(ls /opt/homebrew/bin/gcc-[0-9]* /usr/local/bin/gcc-[0-9]* 2>/dev/null | sort -V | tail -1 || true)
           if [ -n "$GCC_BIN" ]; then
             ln -sf "$GCC_BIN" /usr/local/bin/gcc
@@ -650,7 +655,12 @@ jobs:
           for tap in hashicorp/tap aws/tap; do
             if brew tap | grep -qx "$tap"; then brew untap --force "$tap"; fi
           done
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install --quiet automake libtool
+          for pkg in automake libtool; do
+            if ! brew list --formula "$pkg" >/dev/null 2>&1; then
+              HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install --quiet "$pkg" \
+                || HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install --quiet "$pkg"
+            fi
+          done
           GCC_BIN=$(ls /opt/homebrew/bin/gcc-[0-9]* /usr/local/bin/gcc-[0-9]* 2>/dev/null | sort -V | tail -1 || true)
           if [ -n "$GCC_BIN" ]; then
             ln -sf "$GCC_BIN" /usr/local/bin/gcc

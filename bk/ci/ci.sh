@@ -174,7 +174,7 @@ if [ "$CTIMETESTS" = "yes" ] && [ "$CXX_MODE" = "no" ]; then
         CT_EXTRA="-fno-sanitize-memory-param-retval"
         CT_EXEC=""
     elif [ "$WITH_VALGRIND" = "yes" ]; then
-        CT_EXTRA="-DVALGRIND"
+        CT_EXTRA="-g -DVALGRIND"
         if [ -d /usr/local/include/valgrind ]; then
             CT_EXTRA="$CT_EXTRA -I/usr/local/include"
         fi

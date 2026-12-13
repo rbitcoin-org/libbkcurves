@@ -102,7 +102,7 @@ int BK_FN(keypair_pub)(const BK_CONTEXT *ctx, BK_PUBKEY *pubkey, const BK_KEYPAI
 int BK_FN(keypair_tweak_add)(const BK_CONTEXT *ctx, BK_KEYPAIR *keypair, const unsigned char *tweak) {
     secp256k1_ge pk;
     secp256k1_scalar sk;
-    int ret, ret_pk;
+    int ret, ret_sk, ret_pk;
 
     VERIFY_CHECK(ctx != NULL);
     ARG_CHECK(keypair != NULL);
@@ -112,10 +112,15 @@ int BK_FN(keypair_tweak_add)(const BK_CONTEXT *ctx, BK_KEYPAIR *keypair, const u
     memset(keypair, 0, sizeof(*keypair));
 
     /* Unlike secp256k1_keypair_xonly_tweak_add, bk curves use full xy keys so
-     * no even-y negation is performed. Evaluate the public tweak independently
-     * so compilers on 32-bit targets cannot branch on secret ret to skip it. */
+     * no even-y negation is performed. ret_sk depends only on tweak overflow
+     * and whether sk + tweak == 0, which matches the public pubkey tweak
+     * result for valid keypairs and is returned by this function. Declassify
+     * ret_sk before combining with ret_pk so optimizers cannot branch on
+     * secret ret_sk to skip or reorder the pubkey tweak. */
+    ret_sk = secp256k1_ec_seckey_tweak_add_helper(&sk, tweak);
+    secp256k1_declassify(ctx, &ret_sk, sizeof(ret_sk));
     ret_pk = secp256k1_ec_pubkey_tweak_add_helper(&pk, tweak);
-    ret &= secp256k1_ec_seckey_tweak_add_helper(&sk, tweak);
+    ret &= ret_sk;
     ret &= ret_pk;
 
     secp256k1_declassify(ctx, &ret, sizeof(ret));
