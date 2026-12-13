@@ -43,6 +43,46 @@ SECP256K1_INLINE static uint64_t bk_umul128(uint64_t a, uint64_t b, uint64_t *hi
 #endif
 }
 
+/* Constant-time 64-bit carry/borrow/zero helpers: on 64-bit targets use native
+ * comparisons (single adc/sbb/cmp); on 32-bit targets use purely bitwise ops so
+ * GCC/Clang never emit conditional jumps on 64-bit secret comparisons. */
+SECP256K1_INLINE static uint64_t bk_u64_add_carry(uint64_t a, uint64_t b, uint64_t s) {
+#if defined(SECP256K1_WIDEMUL_INT128)
+    (void)b;
+    return (uint64_t)(s < a);
+#else
+    return ((a & b) | ((a | b) & ~s)) >> 63;
+#endif
+}
+
+SECP256K1_INLINE static uint64_t bk_u64_sub_borrow(uint64_t a, uint64_t b, uint64_t d) {
+#if defined(SECP256K1_WIDEMUL_INT128)
+    (void)d;
+    return (uint64_t)(a < b);
+#else
+    return ((~a & b) | ((~a | b) & d)) >> 63;
+#endif
+}
+
+SECP256K1_INLINE static uint64_t bk_u64_nonzero_mask(uint64_t x) {
+#if defined(SECP256K1_WIDEMUL_INT128)
+    return 0ULL - (uint64_t)(x != 0);
+#else
+    uint32_t z = (uint32_t)(x | (x >> 32));
+    uint32_t nz = (z | (0U - z)) >> 31;
+    return 0ULL - (uint64_t)nz;
+#endif
+}
+
+SECP256K1_INLINE static int bk_u64_is_zero(uint64_t x) {
+#if defined(SECP256K1_WIDEMUL_INT128)
+    return x == 0;
+#else
+    uint32_t z = (uint32_t)(x | (x >> 32));
+    return (int)(((z | (0U - z)) >> 31) ^ 1U);
+#endif
+}
+
 SECP256K1_INLINE static uint64_t bk_muladd_u64(uint64_t a, uint64_t b, uint64_t add1, uint64_t add2, uint64_t *hi) {
 #if defined(SECP256K1_INT128_NATIVE)
     uint128_t p = (uint128_t)a * b + add1 + add2;
@@ -52,9 +92,9 @@ SECP256K1_INLINE static uint64_t bk_muladd_u64(uint64_t a, uint64_t b, uint64_t 
     uint64_t lo, h, s1, s2;
     lo = bk_umul128(a, b, &h);
     s1 = lo + add1;
-    h += (s1 < lo);
+    h += bk_u64_add_carry(lo, add1, s1);
     s2 = s1 + add2;
-    h += (s2 < s1);
+    h += bk_u64_add_carry(s1, add2, s2);
     *hi = h;
     return s2;
 #endif
@@ -81,7 +121,7 @@ static uint64_t bk_sc_sub(uint64_t *r, const uint64_t *a, const uint64_t *b) {
     for (i = 0; i < BK_SC_WORDS; i++) {
         uint64_t d = a[i] - b[i];
         uint64_t d2 = d - bw;
-        bw = (a[i] < b[i]) | (d < bw);
+        bw = bk_u64_sub_borrow(a[i], b[i], d) | bk_u64_sub_borrow(d, bw, d2);
         r[i] = d2;
     }
     return 1 - bw;
@@ -90,8 +130,10 @@ static uint64_t bk_sc_sub(uint64_t *r, const uint64_t *a, const uint64_t *b) {
 /* Constant time: if a >= n, a -= n. Returns 1 if it subtracted. */
 static int bk_sc_reduce_once(uint64_t *a) {
     uint64_t t[BK_SC_WORDS], mask;
+    volatile uint64_t vmask;
     int i;
-    mask = -bk_sc_sub(t, a, bk_sc_n);
+    vmask = 0ULL - bk_sc_sub(t, a, bk_sc_n);
+    mask = vmask;
     for (i = 0; i < BK_SC_WORDS; i++) a[i] = (t[i] & mask) | (a[i] & ~mask);
     return (int)(mask & 1);
 }
@@ -163,7 +205,7 @@ static void secp256k1_scalar_reduce_wide(secp256k1_scalar *r, const uint64_t *w)
             }
             for (; i + j < 2 * BK_SC_WORDS; i++) {
                 uint64_t s = v[i + j] + cy;
-                cy = (s < v[i + j]);
+                cy = bk_u64_add_carry(v[i + j], cy, s);
                 v[i + j] = s;
             }
             VERIFY_CHECK(cy == 0);
@@ -224,9 +266,9 @@ static int secp256k1_scalar_add(secp256k1_scalar *r, const secp256k1_scalar *a, 
     /* a + b < 2n < 2^(64*WORDS), as BITS < 64*WORDS for both curves. */
     for (i = 0; i < BK_SC_WORDS; i++) {
         uint64_t s1 = a->d[i] + b->d[i];
-        uint64_t c1 = (s1 < a->d[i]);
+        uint64_t c1 = bk_u64_add_carry(a->d[i], b->d[i], s1);
         uint64_t s2 = s1 + cy;
-        cy = c1 | (s2 < s1);
+        cy = c1 | bk_u64_add_carry(s1, cy, s2);
         t[i] = s2;
     }
     VERIFY_CHECK(cy == 0);
@@ -250,9 +292,9 @@ static void secp256k1_scalar_cadd_bit(secp256k1_scalar *r, unsigned int bit, int
     for (i = 0; i < BK_SC_WORDS; i++) {
         uint64_t a = ((unsigned int)i == target) ? add_word : 0;
         uint64_t s1 = r->d[i] + a;
-        uint64_t c1 = (s1 < r->d[i]);
+        uint64_t c1 = bk_u64_add_carry(r->d[i], a, s1);
         uint64_t s2 = s1 + cy;
-        cy = c1 | (s2 < s1);
+        cy = c1 | bk_u64_add_carry(s1, cy, s2);
         r->d[i] = s2;
     }
     VERIFY_CHECK(cy == 0);
@@ -319,17 +361,19 @@ static void secp256k1_scalar_mul(secp256k1_scalar *r, const secp256k1_scalar *a,
 
 static void secp256k1_scalar_negate(secp256k1_scalar *r, const secp256k1_scalar *a) {
     uint64_t t[BK_SC_WORDS], nonzero = 0;
+    volatile uint64_t vnonzero;
     int i;
     SECP256K1_SCALAR_VERIFY(a);
     for (i = 0; i < BK_SC_WORDS; i++) nonzero |= a->d[i];
-    nonzero = -(uint64_t)(nonzero != 0);
+    vnonzero = bk_u64_nonzero_mask(nonzero);
+    nonzero = vnonzero;
     bk_sc_sub(t, bk_sc_n, a->d);
     for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = t[i] & nonzero;
     SECP256K1_SCALAR_VERIFY(r);
 }
 
 static void secp256k1_scalar_half(secp256k1_scalar *r, const secp256k1_scalar *a) {
-    uint64_t mask = -(a->d[0] & 1);
+    uint64_t mask = 0ULL - (a->d[0] & 1);
     uint64_t cy = 0;
     uint64_t t[BK_SC_WORDS];
     int i;
@@ -337,9 +381,9 @@ static void secp256k1_scalar_half(secp256k1_scalar *r, const secp256k1_scalar *a
     for (i = 0; i < BK_SC_WORDS; i++) {
         uint64_t add = bk_sc_n[i] & mask;
         uint64_t s1 = a->d[i] + add;
-        uint64_t c1 = (s1 < a->d[i]);
+        uint64_t c1 = bk_u64_add_carry(a->d[i], add, s1);
         uint64_t s2 = s1 + cy;
-        cy = c1 | (s2 < s1);
+        cy = c1 | bk_u64_add_carry(s1, cy, s2);
         t[i] = s2;
     }
     for (i = 0; i < BK_SC_WORDS - 1; i++) {
@@ -451,7 +495,7 @@ SECP256K1_INLINE static int secp256k1_scalar_is_zero(const secp256k1_scalar *a) 
     int i;
     SECP256K1_SCALAR_VERIFY(a);
     for (i = 0; i < BK_SC_WORDS; i++) z |= a->d[i];
-    return z == 0;
+    return bk_u64_is_zero(z);
 }
 
 SECP256K1_INLINE static int secp256k1_scalar_is_one(const secp256k1_scalar *a) {
@@ -459,7 +503,7 @@ SECP256K1_INLINE static int secp256k1_scalar_is_one(const secp256k1_scalar *a) {
     int i;
     SECP256K1_SCALAR_VERIFY(a);
     for (i = 1; i < BK_SC_WORDS; i++) z |= a->d[i];
-    return z == 0;
+    return bk_u64_is_zero(z);
 }
 
 SECP256K1_INLINE static int secp256k1_scalar_is_even(const secp256k1_scalar *a) {
@@ -479,10 +523,14 @@ static int secp256k1_scalar_is_high(const secp256k1_scalar *a) {
 
 static int secp256k1_scalar_cond_negate(secp256k1_scalar *r, int flag) {
     secp256k1_scalar neg;
+    volatile int vflag = flag;
+    uint32_t f, nz;
     SECP256K1_SCALAR_VERIFY(r);
     secp256k1_scalar_negate(&neg, r);
     secp256k1_scalar_cmov(r, &neg, flag);
-    return 2 * (flag == 0) - 1;
+    f = (uint32_t)vflag;
+    nz = (f | (0U - f)) >> 31;
+    return 1 - 2 * (int)nz;
 }
 
 SECP256K1_INLINE static int secp256k1_scalar_eq(const secp256k1_scalar *a, const secp256k1_scalar *b) {
@@ -491,7 +539,7 @@ SECP256K1_INLINE static int secp256k1_scalar_eq(const secp256k1_scalar *a, const
     SECP256K1_SCALAR_VERIFY(a);
     SECP256K1_SCALAR_VERIFY(b);
     for (i = 0; i < BK_SC_WORDS; i++) z |= a->d[i] ^ b->d[i];
-    return z == 0;
+    return bk_u64_is_zero(z);
 }
 
 static void secp256k1_scalar_split_half(secp256k1_scalar *r1, secp256k1_scalar *r2, const secp256k1_scalar *k) {
@@ -540,7 +588,7 @@ static void bk_scalar_mul_shift_half(uint64_t r[BK_SC_HALF_WORDS], const secp256
     for (i = 0; i < BK_SC_HALF_WORDS; i++) {
         uint64_t x = (shw + i < BK_SC_WORDS + BK_SC_GWORDS) ? w[shw + i] : 0;
         uint64_t s = x + cy;
-        cy = (s < x) ? 1 : 0;
+        cy = bk_u64_add_carry(x, cy, s);
         r[i] = s;
     }
 }
@@ -576,7 +624,7 @@ static void bk_scalar_split_lambda_signed(uint64_t r1[BK_EIS_W], uint64_t r2[BK_
     for (i = 0; i < BK_EIS_W; i++) {
         uint64_t d = p1[i] - p2[i];
         uint64_t d2 = d - bw;
-        bw = (p1[i] < p2[i]) | (d < bw);
+        bw = bk_u64_sub_borrow(p1[i], p2[i], d) | bk_u64_sub_borrow(d, bw, d2);
         r2[i] = d2;
     }
 
@@ -586,9 +634,9 @@ static void bk_scalar_split_lambda_signed(uint64_t r1[BK_EIS_W], uint64_t r2[BK_
     cy = 0;
     for (i = 0; i < BK_EIS_W; i++) {
         uint64_t s1 = p1[i] + p2[i];
-        uint64_t c1 = (s1 < p1[i]);
+        uint64_t c1 = bk_u64_add_carry(p1[i], p2[i], s1);
         uint64_t s2 = s1 + cy;
-        cy = c1 | (s2 < s1);
+        cy = c1 | bk_u64_add_carry(s1, cy, s2);
         p1[i] = s2;
     }
     bw = 0;
@@ -596,7 +644,7 @@ static void bk_scalar_split_lambda_signed(uint64_t r1[BK_EIS_W], uint64_t r2[BK_
         uint64_t ki = (i < BK_SC_WORDS) ? k->d[i] : 0;
         uint64_t d = ki - p1[i];
         uint64_t d2 = d - bw;
-        bw = (ki < p1[i]) | (d < bw);
+        bw = bk_u64_sub_borrow(ki, p1[i], d) | bk_u64_sub_borrow(d, bw, d2);
         r1[i] = d2;
     }
 }
@@ -608,8 +656,9 @@ static void bk_si_half_to_scalar(secp256k1_scalar *r, const uint64_t x[BK_EIS_W]
     secp256k1_scalar pos, neg;
     int i;
     for (i = 0; i < BK_SC_HALF_WORDS; i++) {
-        uint64_t v = ~x[i] + carry;
-        carry = (v < carry);
+        uint64_t nx = ~x[i];
+        uint64_t v = nx + carry;
+        carry = bk_u64_add_carry(nx, carry, v);
         pos.d[i] = x[i];
         neg.d[i] = v;
     }

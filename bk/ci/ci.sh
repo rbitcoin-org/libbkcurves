@@ -137,10 +137,11 @@ done
 if [ "$SYMBOL_CHECK" = "yes" ] && [ "$CXX_MODE" = "no" ]; then
     for c in 383 511; do
         # Check globally defined strong symbols in the static archive.
-        # Allow optional leading '_' (Mach-O / 32-bit COFF) and i686 PIC thunks.
+        # Allow optional leading '_' (Mach-O / 32-bit COFF), MinGW PE-COFF
+        # .refptr.<sym> data stubs, and i686 PIC thunks.
         BAD=$("$BK_NM" -g --defined-only "$B/libbk${c}.a" \
             | awk '$2 ~ /^[ABDRST]$/ { print $3 }' \
-            | grep -v -E "^_?bk${c}_|^_?__x86\.get_pc_thunk\." || true)
+            | grep -v -E "^(\.refptr\.)?_?bk${c}_|^_?__x86\.get_pc_thunk\." || true)
         if [ -n "$BAD" ]; then
             echo "Unexpected exported symbols in libbk${c}.a: $BAD" >&2
             exit 1
