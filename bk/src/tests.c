@@ -7,9 +7,11 @@
  * values come from bk/tools/gen_testdata.py (Python integers). */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bk_curve.h"
+#include "bk_testrand.h"
 #include "field_impl.h"
 #if BK_CURVE != 256
 #include "scalar_impl.h"
@@ -783,10 +785,216 @@ static void test_group_bytes(void) {
 }
 #endif
 
-int main(void) {
+static void random_fe_test(secp256k1_fe *r) {
+    unsigned char b[BK_FE_BYTES];
+    bk_testrand_bytes_test(b, sizeof(b));
+    secp256k1_fe_set_bytes_mod(r, b);
+}
+
+static void random_fe_non_zero(secp256k1_fe *r) {
+    do {
+        random_fe_test(r);
+    } while (secp256k1_fe_normalizes_to_zero_var(r));
+}
+
+/* Randomized field algebraic identities, magnitude stress, and comparison tests
+ * modeled on upstream libsecp256k1 src/tests.c. */
+static void test_field_random(int count) {
+    int i;
+    secp256k1_fe one;
+    secp256k1_fe_set_int(&one, 1);
+
+    for (i = 0; i < count; i++) {
+        secp256k1_fe a, b, c, lhs, rhs, t1, t2, inv1, inv2, sq, rt;
+        unsigned char ba[BK_FE_BYTES], bb[BK_FE_BYTES];
+        int cmp_ab, cmp_ba, cmp_aa, mem_cmp, sr;
+
+        random_fe_test(&a);
+        random_fe_test(&b);
+        random_fe_test(&c);
+
+        /* Comparison consistency with normalized big-endian bytes (including == 0). */
+        secp256k1_fe_normalize_var(&a);
+        secp256k1_fe_normalize_var(&b);
+        secp256k1_fe_get_bytes(ba, &a);
+        secp256k1_fe_get_bytes(bb, &b);
+        cmp_ab = secp256k1_fe_cmp_var(&a, &b);
+        cmp_ba = secp256k1_fe_cmp_var(&b, &a);
+        cmp_aa = secp256k1_fe_cmp_var(&a, &a);
+        mem_cmp = memcmp(ba, bb, BK_FE_BYTES);
+        CHECK_T(cmp_aa == 0, "rand fe cmp self", i);
+        CHECK_T(cmp_ab == -cmp_ba, "rand fe cmp antisym", i);
+        CHECK_T((cmp_ab < 0) == (mem_cmp < 0) && (cmp_ab > 0) == (mem_cmp > 0), "rand fe cmp bytes", i);
+
+        /* Distributivity: (a + b) * c == a * c + b * c, using unnormalized inputs. */
+        t1 = a;
+        secp256k1_fe_add(&t1, &b);
+        secp256k1_fe_mul(&lhs, &t1, &c);
+        secp256k1_fe_mul(&t1, &a, &c);
+        secp256k1_fe_mul(&t2, &b, &c);
+        rhs = t1;
+        secp256k1_fe_add(&rhs, &t2);
+        CHECK_T(secp256k1_fe_equal(&lhs, &rhs), "rand fe distrib", i);
+
+        /* Squaring identity: (a + b)^2 == a^2 + 2*a*b + b^2. */
+        t1 = a;
+        secp256k1_fe_add(&t1, &b);
+        secp256k1_fe_sqr(&lhs, &t1);
+        secp256k1_fe_sqr(&rhs, &a);
+        secp256k1_fe_mul(&t1, &a, &b);
+        secp256k1_fe_mul_int(&t1, 2);
+        secp256k1_fe_add(&rhs, &t1);
+        secp256k1_fe_sqr(&t2, &b);
+        secp256k1_fe_add(&rhs, &t2);
+        CHECK_T(secp256k1_fe_equal(&lhs, &rhs), "rand fe sqr identity", i);
+
+        /* Half: fe_half(a + a) == a. */
+        t1 = a;
+        secp256k1_fe_add(&t1, &a);
+        secp256k1_fe_half(&t1);
+        CHECK_T(secp256k1_fe_equal(&a, &t1), "rand fe half", i);
+
+        /* Magnitude accumulation & negation stress: add a 15 times (mag 15),
+         * negate (mag 16), add back 15*a (mag 31 <= 32) -> 0. */
+        {
+            secp256k1_fe acc = a, neg_acc;
+            int k;
+            for (k = 1; k < 15; k++) {
+                secp256k1_fe_add(&acc, &a);
+            }
+            secp256k1_fe_negate(&neg_acc, &acc, 15);
+            secp256k1_fe_add(&neg_acc, &acc);
+            CHECK_T(secp256k1_fe_normalizes_to_zero(&neg_acc), "rand fe mag15 zero", i);
+            CHECK_T(secp256k1_fe_normalizes_to_zero_var(&neg_acc), "rand fe mag15 zero var", i);
+        }
+
+        /* Constant-time vs var-time inversion on random non-zero elements. */
+        random_fe_non_zero(&a);
+        secp256k1_fe_inv(&inv1, &a);
+        secp256k1_fe_inv_var(&inv2, &a);
+        CHECK_T(secp256k1_fe_equal(&inv1, &inv2), "rand fe inv == inv_var", i);
+        secp256k1_fe_mul(&t1, &a, &inv1);
+        CHECK_T(secp256k1_fe_equal(&t1, &one), "rand fe a*inv==1", i);
+
+        /* Square root of a^2 is +-a; -a^2 is non-square (since p = 3 mod 4). */
+        secp256k1_fe_sqr(&sq, &a);
+        sr = secp256k1_fe_sqrt(&rt, &sq);
+        CHECK_T(sr == 1, "rand fe sqrt(a^2) ok", i);
+        secp256k1_fe_sqr(&t1, &rt);
+        CHECK_T(secp256k1_fe_equal(&t1, &sq), "rand fe sqrt^2 == sq", i);
+        secp256k1_fe_negate(&t2, &sq, 1);
+        CHECK_T(secp256k1_fe_sqrt(&rt, &t2) == 0, "rand fe sqrt(-a^2) == 0", i);
+
+        /* cmov and storage round-trip. */
+        t1 = a;
+        secp256k1_fe_cmov(&t1, &b, 0);
+        CHECK_T(secp256k1_fe_equal(&t1, &a), "rand fe cmov 0", i);
+        secp256k1_fe_cmov(&t1, &b, 1);
+        CHECK_T(secp256k1_fe_equal(&t1, &b), "rand fe cmov 1", i);
+    }
+}
+
+#if BK_CURVE != 256
+static void random_scalar_test(secp256k1_scalar *r) {
+    unsigned char b[BK_FE_BYTES];
+    bk_testrand_bytes_test(b, sizeof(b));
+    secp256k1_scalar_set_bytes(r, b, NULL);
+}
+
+static void random_scalar_nonzero(secp256k1_scalar *r) {
+    do {
+        random_scalar_test(r);
+    } while (secp256k1_scalar_is_zero(r));
+}
+
+static void test_scalar_random(int count) {
+    static const uint64_t lam_w[BK_SC_WORDS] = BK_SC_LAMBDA;
+    secp256k1_scalar lam, one;
+    int i, w;
+
+    for (w = 0; w < BK_SC_WORDS; w++) {
+        lam.d[w] = lam_w[w];
+    }
+    secp256k1_scalar_set_int(&one, 1);
+
+    for (i = 0; i < count; i++) {
+        secp256k1_scalar a, b, c, lhs, rhs, t1, t2, inv1, inv2, r1, r2;
+        unsigned char buf[BK_FE_BYTES];
+        int over = 0;
+
+        random_scalar_test(&a);
+        random_scalar_test(&b);
+        random_scalar_test(&c);
+
+        /* Distributivity: (a + b) * c == a*c + b*c. */
+        secp256k1_scalar_add(&t1, &a, &b);
+        secp256k1_scalar_mul(&lhs, &t1, &c);
+        secp256k1_scalar_mul(&t1, &a, &c);
+        secp256k1_scalar_mul(&t2, &b, &c);
+        secp256k1_scalar_add(&rhs, &t1, &t2);
+        CHECK_T(secp256k1_scalar_eq(&lhs, &rhs), "rand sc distrib", i);
+
+        /* Round-trip get_bytes / set_bytes with zero overflow. */
+        secp256k1_scalar_get_bytes(buf, &a);
+        secp256k1_scalar_set_bytes(&t1, buf, &over);
+        CHECK_T(over == 0 && secp256k1_scalar_eq(&t1, &a), "rand sc bytes roundtrip", i);
+
+        /* Half and cond_negate (flag = 0 and flag = 1). */
+        secp256k1_scalar_add(&t1, &a, &a);
+        secp256k1_scalar_half(&t2, &t1);
+        CHECK_T(secp256k1_scalar_eq(&t2, &a), "rand sc half(2a)==a", i);
+        t1 = a;
+        CHECK_T(secp256k1_scalar_cond_negate(&t1, 0) == 1, "rand sc cond_negate(0) ret", i);
+        CHECK_T(secp256k1_scalar_eq(&t1, &a), "rand sc cond_negate(0) val", i);
+        CHECK_T(secp256k1_scalar_cond_negate(&t1, 1) == -1, "rand sc cond_negate(1) ret", i);
+        secp256k1_scalar_add(&t2, &t1, &a);
+        CHECK_T(secp256k1_scalar_is_zero(&t2), "rand sc cond_negate(1) val", i);
+
+        /* is_high symmetry for non-zero scalars, and inv == inv_var. */
+        random_scalar_nonzero(&a);
+        secp256k1_scalar_negate(&t1, &a);
+        CHECK_T(secp256k1_scalar_is_high(&a) != secp256k1_scalar_is_high(&t1), "rand sc is_high symmetry", i);
+
+        secp256k1_scalar_inverse(&inv1, &a);
+        secp256k1_scalar_inverse_var(&inv2, &a);
+        CHECK_T(secp256k1_scalar_eq(&inv1, &inv2), "rand sc inv == inv_var", i);
+        secp256k1_scalar_mul(&t1, &a, &inv1);
+        CHECK_T(secp256k1_scalar_eq(&t1, &one), "rand sc a*inv==1", i);
+
+        /* 2D GLV split: r1 + r2*lambda == a (mod n). */
+        secp256k1_scalar_split_lambda(&r1, &r2, &a);
+        secp256k1_scalar_mul(&t1, &r2, &lam);
+        secp256k1_scalar_add(&t1, &t1, &r1);
+        CHECK_T(secp256k1_scalar_eq(&t1, &a), "rand sc split_lambda", i);
+
+        /* Bit extraction consistency: get_bits_limb32 (within one 32-bit limb) vs get_bits_var. */
+        {
+            unsigned int limb = (unsigned int)bk_testrand_int((BK_SC_BITS - 1) / 32);
+            unsigned int cnt = 1U + (unsigned int)bk_testrand_int(15);
+            unsigned int off = limb * 32U + (unsigned int)bk_testrand_int(33U - cnt);
+            unsigned int b1 = secp256k1_scalar_get_bits_limb32(&a, off, cnt);
+            unsigned int b2 = secp256k1_scalar_get_bits_var(&a, off, cnt);
+            CHECK_T(b1 == b2, "rand sc get_bits eq", i);
+        }
+    }
+}
+#endif
+
+int main(int argc, char **argv) {
+    int count = 64;
+    if (argc > 1) {
+        count = (int)strtol(argv[1], NULL, 0);
+        if (count < 1) {
+            count = 1;
+        }
+    }
+    bk_testrand_init(argc > 2 ? argv[2] : NULL);
+
     test_field();
+    test_field_random(count);
 #if BK_CURVE != 256
     test_scalar();
+    test_scalar_random(count);
     test_group_bytes();
 #endif
     if (failures) {

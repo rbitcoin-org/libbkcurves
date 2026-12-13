@@ -285,16 +285,6 @@ static int secp256k1_ecmult_wnaf_small(int8_t *wnaf, int len, const secp256k1_sc
     return last_set_bit + 1;
 }
 
-SECP256K1_INLINE static unsigned int bk_u192_get_bits(const uint64_t d[3], int offset, int count) {
-    int j = offset >> 6;
-    int sh = offset & 63;
-    uint64_t v = d[j] >> sh;
-    if (sh + count > 64 && j + 1 < 3) {
-        v |= d[j + 1] << (64 - sh);
-    }
-    return (unsigned int)(v & ((((uint64_t)1) << count) - 1));
-}
-
 /* Fast wNAF for <= 128-bit unsigned magnitude d[0..1] (d[2] == 0) with sign in {+1, -1}. */
 static int bk_ecmult_wnaf_u192(int *wnaf, int len, const uint64_t d[3], int sign, int w) {
     uint64_t lo = d[0], hi = d[1];
@@ -341,30 +331,6 @@ static int bk_ecmult_wnaf_u192(int *wnaf, int len, const uint64_t d[3], int sign
         }
     }
     VERIFY_CHECK(last_set_bit + 1 <= len);
-    return last_set_bit + 1;
-}
-
-static int bk_ecmult_wnaf_u192_i8(int8_t *wnaf, int len, const uint64_t d[3], int sign, int w) {
-    int last_set_bit = -1;
-    int bit = 0;
-    int carry = 0;
-    memset(wnaf, 0, (size_t)len);
-    while (bit < len) {
-        int now, word;
-        if (((d[bit >> 6] >> (bit & 63)) & 1) == (uint64_t)carry) {
-            bit++;
-            continue;
-        }
-        now = w;
-        if (now > len - bit) now = len - bit;
-        word = (int)bk_u192_get_bits(d, bit, now) + carry;
-        carry = (word >> (w - 1)) & 1;
-        word -= carry << w;
-        wnaf[bit] = (int8_t)(sign * word);
-        last_set_bit = bit;
-        bit += now;
-    }
-    VERIFY_CHECK(carry == 0);
     return last_set_bit + 1;
 }
 

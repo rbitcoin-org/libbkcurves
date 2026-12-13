@@ -585,6 +585,26 @@ static void test_exhaustive_real_ecmult(const BK_CONTEXT *ctx, const secp256k1_s
     }
 }
 
+static int ex_ecdsa_nonce_fixed(unsigned char *nonce, const unsigned char *msg, const unsigned char *key,
+                                const unsigned char *algo16, void *data, unsigned int attempt) {
+    (void)msg; (void)key; (void)algo16;
+    if (attempt > 0) {
+        return 0;
+    }
+    memcpy(nonce, data, BK_L);
+    return 1;
+}
+
+#ifdef ENABLE_MODULE_SCHNORRSIG
+static int ex_schnorr_nonce_fixed(unsigned char *nonce, const unsigned char *msg, size_t msglen,
+                                  const unsigned char *key, const unsigned char *pk,
+                                  const unsigned char *algo, size_t algolen, void *data) {
+    (void)msg; (void)msglen; (void)key; (void)pk; (void)algo; (void)algolen;
+    memcpy(nonce, data, BK_L);
+    return 1;
+}
+#endif
+
 static void test_exhaustive_modules(const BK_CONTEXT *ctx, const secp256k1_scalar *basis_s, const secp256k1_ge *basis_p) {
     unsigned char msg32[32], aux32[32], msg_hash[BK_L];
     int i, j;
@@ -777,6 +797,101 @@ static void test_exhaustive_modules(const BK_CONTEXT *ctx, const secp256k1_scala
 #endif
             }
         }
+    }
+
+    /* Pairwise (d, k) boundary sweep for ECDSA, Recovery, Extrakeys tweak cancellation,
+     * Schnorr custom full-width nonces, and ElligatorSwift u = {0, 1, p-1} edge cases. */
+    {
+        /* 8 boundary scalars: 1, 2, -1, -2, lambda, -lambda, (n-1)/2, (n+1)/2 */
+        static const int dk_idx[8] = { 1, 2, 6, 7, 11, 12, 15, 16 };
+        unsigned char m_buf[BK_L];
+        for (i = 0; i < BK_L; i++) {
+            m_buf[i] = (unsigned char)(i * 19 + 7);
+        }
+        for (i = 0; i < 8; i++) {
+            unsigned char d_bytes[BK_L], neg_d_bytes[BK_L];
+            secp256k1_scalar neg_d;
+            BK_PUBKEY pk_d;
+            secp256k1_scalar_get_bytes(d_bytes, &basis_s[dk_idx[i]]);
+            secp256k1_scalar_negate(&neg_d, &basis_s[dk_idx[i]]);
+            secp256k1_scalar_get_bytes(neg_d_bytes, &neg_d);
+            CHECK_EX(BK_FN(ec_pubkey_create)(ctx, &pk_d, d_bytes) == 1, "ex dk pk", i);
+
+#ifdef ENABLE_MODULE_EXTRAKEYS
+            {
+                /* Canceling tweak d + (-d) == 0 mod n must fail and zero keypair. */
+                BK_KEYPAIR kp_c, kp_zero;
+                memset(&kp_zero, 0, sizeof(kp_zero));
+                CHECK_EX(BK_FN(keypair_create)(ctx, &kp_c, d_bytes) == 1, "ex dk kp", i);
+                CHECK_EX(BK_FN(keypair_tweak_add)(ctx, &kp_c, neg_d_bytes) == 0, "ex dk kp cancel", i);
+                CHECK_EX(memcmp(&kp_c, &kp_zero, sizeof(kp_zero)) == 0, "ex dk kp cancel clears", i);
+            }
+#endif
+
+            for (j = 0; j < 8; j++) {
+                unsigned char k_bytes[BK_L];
+                BK_ECDSA_SIGNATURE sig_e;
+                secp256k1_scalar_get_bytes(k_bytes, &basis_s[dk_idx[j]]);
+
+                /* ECDSA with fixed boundary nonce k (all 64 (d, k) pairs). */
+                CHECK_EX(BK_FN(ecdsa_sign)(ctx, &sig_e, m_buf, d_bytes, ex_ecdsa_nonce_fixed, k_bytes) == 1, "ex dk ecdsa sign", i * 10 + j);
+                CHECK_EX(BK_FN(ecdsa_verify)(ctx, &sig_e, m_buf, &pk_d) == 1, "ex dk ecdsa verify", i * 10 + j);
+                CHECK_EX(BK_FN(ecdsa_signature_normalize)(ctx, NULL, &sig_e) == 0, "ex dk ecdsa low-S", i * 10 + j);
+
+#ifdef ENABLE_MODULE_RECOVERY
+                {
+                    BK_ECDSA_RECOVERABLE_SIGNATURE rsig_e;
+                    BK_ECDSA_SIGNATURE conv_e;
+                    BK_PUBKEY rec_pk;
+                    unsigned char c1[2 * BK_L], c2[2 * BK_L];
+                    CHECK_EX(BK_FN(ecdsa_sign_recoverable)(ctx, &rsig_e, m_buf, d_bytes, ex_ecdsa_nonce_fixed, k_bytes) == 1, "ex dk rec sign", i * 10 + j);
+                    CHECK_EX(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig_e, m_buf) == 1, "ex dk rec recover", i * 10 + j);
+                    CHECK_EX(BK_FN(ec_pubkey_cmp)(ctx, &rec_pk, &pk_d) == 0, "ex dk rec pk eq", i * 10 + j);
+                    CHECK_EX(BK_FN(ecdsa_recoverable_signature_convert)(ctx, &conv_e, &rsig_e) == 1, "ex dk rec conv", i * 10 + j);
+                    CHECK_EX(BK_FN(ecdsa_signature_serialize_compact)(ctx, c1, &sig_e) == 1 &&
+                             BK_FN(ecdsa_signature_serialize_compact)(ctx, c2, &conv_e) == 1 &&
+                             memcmp(c1, c2, 2 * BK_L) == 0, "ex dk rec conv == sign", i * 10 + j);
+                }
+#endif
+
+#if defined(ENABLE_MODULE_SCHNORRSIG) && defined(ENABLE_MODULE_EXTRAKEYS)
+                /* Full-width boundary nonces (indices >= 2 have non-zero bytes in both 32-byte halves). */
+                if (j >= 2) {
+                    BK_KEYPAIR kp_d;
+                    BK_SCHNORRSIG_EXTRAPARAMS ep = { BK_SCHNORRSIG_EXTRAPARAMS_MAGIC_INIT, ex_schnorr_nonce_fixed, NULL };
+                    unsigned char ssig[2 * BK_L];
+                    ep.ndata = k_bytes;
+                    CHECK_EX(BK_FN(keypair_create)(ctx, &kp_d, d_bytes) == 1, "ex dk schnorr kp", i * 10 + j);
+                    CHECK_EX(BK_FN(schnorrsig_sign_custom)(ctx, ssig, msg32, 32, &kp_d, &ep) == 1, "ex dk schnorr sign", i * 10 + j);
+                    CHECK_EX(BK_FN(schnorrsig_verify)(ctx, ssig, msg32, 32, &pk_d) == 1, "ex dk schnorr verify", i * 10 + j);
+                }
+#endif
+            }
+        }
+
+#ifdef ENABLE_MODULE_ELLSWIFT
+        /* ElligatorSwift decode edge cases: u = 0, u = 1, u = p - 1 with t = 0, 1, p - 1. */
+        {
+            unsigned char ell_edge[2 * BK_L], p_minus_1_bytes[BK_L];
+            secp256k1_fe pm1;
+            int ui, ti;
+            secp256k1_fe_set_int(&pm1, 1);
+            secp256k1_fe_negate(&pm1, &pm1, 1);
+            secp256k1_fe_normalize_var(&pm1);
+            secp256k1_fe_get_bytes(p_minus_1_bytes, &pm1);
+            for (ui = 0; ui < 3; ui++) {
+                for (ti = 0; ti < 3; ti++) {
+                    BK_PUBKEY dec_pk;
+                    memset(ell_edge, 0, sizeof(ell_edge));
+                    if (ui == 1) ell_edge[BK_L - 1] = 1;
+                    else if (ui == 2) memcpy(ell_edge, p_minus_1_bytes, BK_L);
+                    if (ti == 1) ell_edge[2 * BK_L - 1] = 1;
+                    else if (ti == 2) memcpy(ell_edge + BK_L, p_minus_1_bytes, BK_L);
+                    CHECK_EX(BK_FN(ellswift_decode)(ctx, &dec_pk, ell_edge) == 1, "ex ell edge decode", ui * 10 + ti);
+                }
+            }
+        }
+#endif
     }
 }
 

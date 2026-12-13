@@ -7,14 +7,36 @@
  * (-DBK_CURVE=383|511). Data from bk/tools/gen_sigdata.py. */
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "bk_impl.h"
+#include "bk_testrand.h"
 
 #if BK_CURVE == 383
 #include "testdata/bk383_sigs.h"
 #else
 #include "testdata/bk511_sigs.h"
 #endif
+
+static int test_count = 32;
+
+static void test_rand_scalar(secp256k1_scalar *r) {
+    unsigned char buf[BK_L];
+    bk_testrand_bytes_test(buf, BK_L);
+    secp256k1_scalar_set_bytes(r, buf, NULL);
+}
+
+static void test_rand_scalar_nonzero(secp256k1_scalar *r) {
+    do {
+        test_rand_scalar(r);
+    } while (secp256k1_scalar_is_zero(r));
+}
+
+static void test_rand_seckey(unsigned char out[BK_L]) {
+    secp256k1_scalar s;
+    test_rand_scalar_nonzero(&s);
+    secp256k1_scalar_get_bytes(out, &s);
+}
 
 static int failures = 0;
 #define CHECK_T(cond, what, i) do { if (!(cond)) { \
@@ -116,6 +138,112 @@ static void test_group(void) {
         secp256k1_scalar_set_int(&one, 1);
         secp256k1_ecmult(&r, &gj, &k, &one);
         CHECK_T(secp256k1_gej_is_infinity(&r), "(n-1)*G + G is infinity", 0);
+    }
+
+    /* Zero-length ge_set_all_gej no-op and bk_gej_add_{xy,zinv_xy}_var doubling/cancel/inf paths. */
+    {
+        secp256k1_ge out_dummy[1], g2_ge;
+        secp256k1_gej in_dummy[1], acc, g2_gej;
+        secp256k1_fe z, zinv, z2, z3, bx, by;
+
+        secp256k1_gej_set_infinity(&in_dummy[0]);
+        secp256k1_ge_set_all_gej(out_dummy, in_dummy, 0);
+        secp256k1_gej_double_var(&g2_gej, &gj, NULL);
+        secp256k1_ge_set_gej_var(&g2_ge, &g2_gej);
+
+        /* bk_gej_add_xy_var: O + G = G, G + G = 2G (doubling branch), G + (-G) = O. */
+        secp256k1_gej_set_infinity(&acc);
+        bk_gej_add_xy_var(&acc, &secp256k1_ge_const_g.x, &secp256k1_ge_const_g.y, 0);
+        CHECK_T(gej_is_ge(&acc, &secp256k1_ge_const_g), "add_xy O+G==G", 0);
+        bk_gej_add_xy_var(&acc, &secp256k1_ge_const_g.x, &secp256k1_ge_const_g.y, 0);
+        CHECK_T(gej_is_ge(&acc, &g2_ge), "add_xy G+G==2G", 0);
+        acc = gj;
+        bk_gej_add_xy_var(&acc, &secp256k1_ge_const_g.x, &secp256k1_ge_const_g.y, 1);
+        CHECK_T(secp256k1_gej_is_infinity(&acc), "add_xy G-G==O", 0);
+
+        /* bk_gej_add_zinv_xy_var: same 3 branches with non-trivial bzinv = 1/7. */
+        secp256k1_fe_set_int(&z, 7);
+        secp256k1_fe_inv_var(&zinv, &z);
+        secp256k1_fe_sqr(&z2, &z);
+        secp256k1_fe_mul(&z3, &z2, &z);
+        secp256k1_fe_mul(&bx, &secp256k1_ge_const_g.x, &z2);
+        secp256k1_fe_mul(&by, &secp256k1_ge_const_g.y, &z3);
+        secp256k1_fe_normalize_var(&bx);
+        secp256k1_fe_normalize_var(&by);
+        secp256k1_gej_set_infinity(&acc);
+        bk_gej_add_zinv_xy_var(&acc, &bx, &by, 0, &zinv);
+        CHECK_T(gej_is_ge(&acc, &secp256k1_ge_const_g), "add_zinv_xy O+G==G", 0);
+        bk_gej_add_zinv_xy_var(&acc, &bx, &by, 0, &zinv);
+        CHECK_T(gej_is_ge(&acc, &g2_ge), "add_zinv_xy G+G==2G", 0);
+        acc = gj;
+        bk_gej_add_zinv_xy_var(&acc, &bx, &by, 1, &zinv);
+        CHECK_T(secp256k1_gej_is_infinity(&acc), "add_zinv_xy G-G==O", 0);
+    }
+
+    /* Seeded randomized group-law property tests (with non-trivial Z rescales). */
+    for (i = 0; i < test_count; i++) {
+        secp256k1_scalar sa, sb, sc, ssum;
+        secp256k1_gej pa, pb, pc, lhs, rhs, tmp, arr_j[3];
+        secp256k1_ge ga, gb, arr_ct[3], arr_vt[3];
+        secp256k1_fe z1, z2, zinv;
+        unsigned char zb[BK_L];
+
+        test_rand_scalar_nonzero(&sa);
+        test_rand_scalar_nonzero(&sb);
+        test_rand_scalar_nonzero(&sc);
+        secp256k1_ecmult(&pa, &gj, &zero, &sa);
+        secp256k1_ecmult(&pb, &gj, &zero, &sb);
+        secp256k1_ecmult(&pc, &gj, &zero, &sc);
+        secp256k1_ge_set_gej_var(&ga, &pa);
+        secp256k1_ge_set_gej_var(&gb, &pb);
+
+        /* Rescale pa, pb by random non-zero Z coordinates. */
+        do { bk_testrand_bytes_test(zb, BK_L); secp256k1_fe_set_bytes_mod(&z1, zb); } while (secp256k1_fe_normalizes_to_zero_var(&z1));
+        do { bk_testrand_bytes_test(zb, BK_L); secp256k1_fe_set_bytes_mod(&z2, zb); } while (secp256k1_fe_normalizes_to_zero_var(&z2));
+        secp256k1_gej_rescale(&pa, &z1);
+        secp256k1_gej_rescale(&pb, &z2);
+
+        /* Associativity: (pa + pb) + pc == pa + (pb + pc) == (sa + sb + sc)*G. */
+        secp256k1_gej_add_var(&tmp, &pa, &pb, NULL);
+        secp256k1_gej_add_var(&lhs, &tmp, &pc, NULL);
+        secp256k1_gej_add_var(&tmp, &pb, &pc, NULL);
+        secp256k1_gej_add_var(&rhs, &pa, &tmp, NULL);
+        CHECK_T(secp256k1_gej_eq_var(&lhs, &rhs), "rand group assoc", i);
+        secp256k1_scalar_add(&ssum, &sa, &sb);
+        secp256k1_scalar_add(&ssum, &ssum, &sc);
+        secp256k1_ecmult(&tmp, &gj, &zero, &ssum);
+        CHECK_T(secp256k1_gej_eq_var(&lhs, &tmp), "rand group scalar sum", i);
+
+        /* CT add_ge == VT add_ge_var == add_zinv_var == add_var. */
+        secp256k1_gej_add_ge(&lhs, &pa, &gb);
+        secp256k1_gej_add_ge_var(&rhs, &pa, &gb, NULL);
+        CHECK_T(secp256k1_gej_eq_var(&lhs, &rhs), "rand group add_ge == add_ge_var", i);
+        secp256k1_gej_add_var(&tmp, &pa, &pb, NULL);
+        CHECK_T(secp256k1_gej_eq_var(&lhs, &tmp), "rand group add_ge == add_var", i);
+        secp256k1_fe_inv_var(&zinv, &z2);
+        {
+            secp256k1_ge gb_scaled;
+            gb_scaled.x = pb.x;
+            gb_scaled.y = pb.y;
+            gb_scaled.infinity = 0;
+            secp256k1_gej_add_zinv_var(&rhs, &pa, &gb_scaled, &zinv);
+            CHECK_T(secp256k1_gej_eq_var(&lhs, &rhs), "rand group add_zinv_var", i);
+        }
+
+        /* CT double == VT double_var == add_ge(pa, ga). */
+        secp256k1_gej_double(&lhs, &pa);
+        secp256k1_gej_double_var(&rhs, &pa, NULL);
+        secp256k1_gej_add_ge(&tmp, &pa, &ga);
+        CHECK_T(secp256k1_gej_eq_var(&lhs, &rhs), "rand group double == double_var", i);
+        CHECK_T(secp256k1_gej_eq_var(&lhs, &tmp), "rand group double == add_ge self", i);
+
+        /* Batch CT vs VT Jacobian->affine conversion. */
+        arr_j[0] = pa; arr_j[1] = pb; arr_j[2] = pc;
+        secp256k1_ge_set_all_gej(arr_ct, arr_j, 3);
+        secp256k1_ge_set_all_gej_var(arr_vt, arr_j, 3);
+        CHECK_T(secp256k1_ge_eq_var(&arr_ct[0], &arr_vt[0]) &&
+                secp256k1_ge_eq_var(&arr_ct[1], &arr_vt[1]) &&
+                secp256k1_ge_eq_var(&arr_ct[2], &arr_vt[2]), "rand group set_all_gej", i);
     }
 }
 
@@ -491,6 +619,82 @@ static void test_ecmult_multi(void) {
         }
     }
 
+    /* Pippenger bucket_window / bucket_window_inv across all thresholds, batch-size helper
+     * edge cases, tiny-scratch rollback, mid-scratch Strauss->simple fallback, and n=1300
+     * Pippenger (exercising bucket window 9). */
+    {
+        static const size_t win_ns[] = { 0, 1, 4, 20, 57, 136, 235, 1260, 4420, 7880, 16050, 20000 };
+        size_t wi, nb = 99, nbp = 99;
+        secp256k1_gej r_tmp;
+        test_multi_data md;
+        md.sc = sc;
+        md.pt = pt;
+        md.fail_at = SIZE_MAX;
+
+        for (wi = 0; wi < sizeof(win_ns) / sizeof(win_ns[0]); wi++) {
+            int w = secp256k1_pippenger_bucket_window(win_ns[wi]);
+            CHECK_T(w >= 1 && w <= PIPPENGER_MAX_BUCKET_WINDOW, "pippenger_bucket_window range", wi);
+            CHECK_T(secp256k1_pippenger_bucket_window_inv(w) >= win_ns[wi], "pippenger_bucket_window_inv >= n", wi);
+        }
+        CHECK_T(secp256k1_pippenger_bucket_window_inv(0) == 0, "pippenger_bucket_window_inv(0)", 0);
+        CHECK_T(secp256k1_pippenger_bucket_window_inv(11) == 16050, "pippenger_bucket_window_inv(11)", 0);
+        CHECK_T(secp256k1_pippenger_bucket_window_inv(PIPPENGER_MAX_BUCKET_WINDOW) == SIZE_MAX, "pippenger_bucket_window_inv(max)", 0);
+
+        CHECK_T(secp256k1_ecmult_multi_batch_size_helper(&nb, &nbp, 0, 10) == 0, "batch_size_helper max=0", 0);
+        CHECK_T(secp256k1_ecmult_multi_batch_size_helper(&nb, &nbp, ECMULT_MAX_POINTS_PER_BATCH + 100, 0) == 1 && nb == 0 && nbp == 0, "batch_size_helper n=0 clamp", 0);
+
+        /* Direct batch_single calls with tiny scratch hit scratch-allocation failure + checkpoint rollback. */
+        CHECK_T(secp256k1_ecmult_strauss_batch_single(&cb, scratch_tiny, &r_tmp, &g_sc, test_multi_cb, &md, 5) == 0, "strauss tiny scratch fails", 0);
+        CHECK_T(secp256k1_ecmult_pippenger_batch_single(&cb, scratch_tiny, &r_tmp, &g_sc, test_multi_cb, &md, 5) == 0, "pippenger tiny scratch fails", 0);
+        /* Tiny scratch that passes pippenger_max_points >= 1 but fails strauss_max_points == 0
+         * exercises the Strauss->simple fallback inside ecmult_multi_var. */
+        {
+            size_t pipp1 = secp256k1_pippenger_scratch_size(1, 1) + PIPPENGER_SCRATCH_OBJECTS * ALIGNMENT;
+            size_t strauss1 = secp256k1_strauss_scratch_size(1) + STRAUSS_SCRATCH_OBJECTS * ALIGNMENT;
+            if (pipp1 < strauss1) {
+                secp256k1_scratch *scratch_mid = secp256k1_scratch_create(&cb, pipp1);
+                secp256k1_gej expected_mid;
+                secp256k1_scalar tot_mid = g_sc, term;
+                for (wi = 0; wi < 4; wi++) {
+                    secp256k1_scalar_mul(&term, &sc[wi], &dlog[wi]);
+                    secp256k1_scalar_add(&tot_mid, &tot_mid, &term);
+                }
+                secp256k1_gej_set_infinity(&expected_mid);
+                secp256k1_ecmult(&expected_mid, &expected_mid, &secp256k1_scalar_zero, &tot_mid);
+                CHECK_T(secp256k1_ecmult_multi_var(&cb, scratch_mid, &r_tmp, &g_sc, test_multi_cb, &md, 4) == 1, "multi mid scratch fallback", 0);
+                CHECK_T(secp256k1_gej_eq_var(&r_tmp, &expected_mid), "multi mid scratch eq", 0);
+                secp256k1_scratch_destroy(&cb, scratch_mid);
+            }
+        }
+        /* Pippenger with n = 1300 (repeating our 200 points mod 200 -> exact bucket_window 9). */
+        {
+            enum { BIG_N = 1300 };
+            secp256k1_scalar *big_sc = (secp256k1_scalar *)malloc(sizeof(*big_sc) * BIG_N);
+            secp256k1_ge *big_pt = (secp256k1_ge *)malloc(sizeof(*big_pt) * BIG_N);
+            secp256k1_scalar big_tot = g_sc, term;
+            secp256k1_gej big_exp, big_got;
+            test_multi_data big_md;
+            CHECK_T(big_sc != NULL && big_pt != NULL, "multi big malloc", 0);
+            for (wi = 0; wi < BIG_N; wi++) {
+                size_t src_i = wi % MAX_N;
+                big_sc[wi] = sc[src_i];
+                big_pt[wi] = pt[src_i];
+                secp256k1_scalar_mul(&term, &big_sc[wi], &dlog[src_i]);
+                secp256k1_scalar_add(&big_tot, &big_tot, &term);
+            }
+            secp256k1_gej_set_infinity(&big_exp);
+            secp256k1_ecmult(&big_exp, &big_exp, &secp256k1_scalar_zero, &big_tot);
+            big_md.sc = big_sc;
+            big_md.pt = big_pt;
+            big_md.fail_at = SIZE_MAX;
+            CHECK_T(secp256k1_ecmult_multi_var(&cb, scratch_large, &big_got, &g_sc, test_multi_cb, &big_md, BIG_N) == 1, "multi pippenger n=1300", 0);
+            CHECK_T(secp256k1_gej_eq_var(&big_got, &big_exp), "multi pippenger n=1300 eq", 0);
+            free(big_pt);
+            free(big_sc);
+        }
+        err_count = 0;
+    }
+
     secp256k1_scratch_destroy(&cb, scratch_tiny);
     secp256k1_scratch_destroy(&cb, scratch_small);
     secp256k1_scratch_destroy(&cb, scratch_pipp_batch);
@@ -749,6 +953,23 @@ static void test_sha256_broken_compression(uint32_t *state, const unsigned char 
     (void)blocks64;
     (void)n_blocks;
     state[0] ^= 1;
+}
+
+static void test_sha256_zero_compression(uint32_t *state, const unsigned char *blocks64, size_t n_blocks) {
+    (void)blocks64;
+    (void)n_blocks;
+    memset(state, 0, 8 * sizeof(uint32_t));
+}
+
+static size_t test_sha256_zero_skip = 0;
+static void test_sha256_delayed_zero_compression(uint32_t *state, const unsigned char *blocks64, size_t n_blocks) {
+    if (test_sha256_zero_skip >= n_blocks) {
+        test_sha256_zero_skip -= n_blocks;
+        secp256k1_sha256_transform(state, blocks64, n_blocks);
+    } else {
+        test_sha256_zero_skip = 0;
+        memset(state, 0, 8 * sizeof(uint32_t));
+    }
 }
 
 static int test_nonce_fail(unsigned char *nonce, const unsigned char *msg, const unsigned char *key,
@@ -1373,21 +1594,121 @@ static void test_ecdsa_api(void) {
         }
 #endif
 
-        /* Malformed DER cases must be rejected. */
+        /* Comprehensive adversarial X.690 DER parser suite (matching upstream coverage). */
         {
             static const unsigned char bad_empty[1] = { 0x30 };
+            static const unsigned char bad_tag[8] = { 0x31, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 };
             static const unsigned char bad_nonmin[9] = { 0x30, 0x81, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 };
             static const unsigned char bad_indef[8] = { 0x30, 0x80, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_trunc_longlen[3] = { 0x30, 0x82, 0x01 };
+            static const unsigned char bad_leadzero_longlen[10] = { 0x30, 0x82, 0x00, 0x80, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_huge_lenleft[14] = { 0x30, 0x89, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_longlen_oob[10] = { 0x30, 0x81, 0x80, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00 };
             static const unsigned char bad_fflen[8] = { 0x30, 0xff, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_rtag[8] = { 0x30, 0x06, 0x03, 0x01, 0x01, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_stag[8] = { 0x30, 0x06, 0x02, 0x01, 0x01, 0x03, 0x01, 0x01 };
+            static const unsigned char bad_rlen_trunc[3] = { 0x30, 0x01, 0x02 };
+            static const unsigned char bad_rlen_zero[7] = { 0x30, 0x05, 0x02, 0x00, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_rlen_oob[7] = { 0x30, 0x05, 0x02, 0x04, 0x01, 0x02, 0x01 };
             static const unsigned char bad_pad[9] = { 0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01 };
+            static const unsigned char bad_ffpad[9] = { 0x30, 0x07, 0x02, 0x02, 0xff, 0x80, 0x02, 0x01, 0x01 };
             static const unsigned char bad_trail[9] = { 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00 };
+            static const unsigned char bad_inner_trail[9] = { 0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00 };
+            static const unsigned char neg_r_der[8] = { 0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01 };
+            unsigned char huge_r_der[BK_L + 16];
+            size_t huge_seqlen = (size_t)(BK_L + 1) + 5;
+            size_t pos = 0;
+
             CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_empty, 0) == 0, "der empty", 0);
             CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_empty, 1) == 0, "der trunc", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_tag, sizeof(bad_tag)) == 0, "der bad seq tag", 0);
             CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_nonmin, sizeof(bad_nonmin)) == 0, "der non-minimal len", 0);
             CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_indef, sizeof(bad_indef)) == 0, "der indefinite len", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_trunc_longlen, sizeof(bad_trunc_longlen)) == 0, "der trunc long len", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_leadzero_longlen, sizeof(bad_leadzero_longlen)) == 0, "der leadzero long len", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_huge_lenleft, sizeof(bad_huge_lenleft)) == 0, "der lenleft > sizeof(size_t)", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_longlen_oob, sizeof(bad_longlen_oob)) == 0, "der long len oob", 0);
             CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_fflen, sizeof(bad_fflen)) == 0, "der 0xff len", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_rtag, sizeof(bad_rtag)) == 0, "der bad r tag", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_stag, sizeof(bad_stag)) == 0, "der bad s tag", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_rlen_trunc, sizeof(bad_rlen_trunc)) == 0, "der rlen trunc", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_rlen_zero, sizeof(bad_rlen_zero)) == 0, "der rlen zero", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_rlen_oob, sizeof(bad_rlen_oob)) == 0, "der rlen oob", 0);
             CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_pad, sizeof(bad_pad)) == 0, "der excess 0x00 pad", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_ffpad, sizeof(bad_ffpad)) == 0, "der excess 0xff pad", 0);
             CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_trail, sizeof(bad_trail)) == 0, "der trailing byte", 0);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, bad_inner_trail, sizeof(bad_inner_trail)) == 0, "der inner trailing byte", 0);
+
+            /* Negative DER integer parses as overflow -> r = 0 (rejected by verify). */
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, neg_r_der, sizeof(neg_r_der)) == 1, "der neg r parses as overflow", 0);
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 0, "der neg r fails verify", 0);
+
+            /* Oversized DER integer (BK_L + 1 non-zero bytes) parses as overflow -> r = 0. */
+            huge_r_der[pos++] = 0x30;
+            if (huge_seqlen >= 128) {
+                huge_r_der[pos++] = 0x81;
+            }
+            huge_r_der[pos++] = (unsigned char)huge_seqlen;
+            huge_r_der[pos++] = 0x02;
+            huge_r_der[pos++] = (unsigned char)(BK_L + 1);
+            huge_r_der[pos++] = 0x01;
+            memset(huge_r_der + pos, 0x22, BK_L);
+            pos += BK_L;
+            huge_r_der[pos++] = 0x02;
+            huge_r_der[pos++] = 0x01;
+            huge_r_der[pos++] = 0x01;
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, huge_r_der, pos) == 1, "der huge r parses as overflow", 0);
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 0, "der huge r fails verify", 0);
+        }
+
+        /* ecdsa_verify rejects u1*G + u2*P == O (P = -G, r = 1, s = 1, bits2int(msg) = 1). */
+        {
+            BK_PUBKEY neg_g_pk;
+            secp256k1_ge neg_g_ge;
+            secp256k1_scalar sc_one;
+            unsigned char m2[BK_L];
+            secp256k1_ge_neg(&neg_g_ge, &secp256k1_ge_const_g);
+            secp256k1_pubkey_save(&neg_g_pk, &neg_g_ge);
+            secp256k1_scalar_set_int(&sc_one, 1);
+            secp256k1_ecdsa_signature_save(&sig2, &sc_one, &sc_one);
+            memset(m2, 0, sizeof(m2));
+            m2[BK_L - 1] = 2; /* bits2int(m2) == 1 */
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, m2, &neg_g_pk) == 0, "ecdsa_verify u1*G+u2*P==O fails", 0);
+        }
+
+        /* RFC 6979 with non-NULL algo16 produces a distinct valid nonce. */
+        {
+            static const unsigned char algo16[16] = "bkcurves-ecdsa!";
+            unsigned char n1[BK_L], n2[BK_L];
+            CHECK_T(BK_FN(nonce_function_rfc6979)(n1, msg, sk, NULL, NULL, 0) == 1, "rfc6979 null algo16", 0);
+            CHECK_T(BK_FN(nonce_function_rfc6979)(n2, msg, sk, algo16, NULL, 0) == 1, "rfc6979 custom algo16", 0);
+            CHECK_T(memcmp(n1, n2, BK_L) != 0, "rfc6979 algo16 changes nonce", 0);
+        }
+
+        /* Seeded randomized ECDSA sign / verify / compact / DER / normalize loop. */
+        for (i = 0; i < test_count; i++) {
+            unsigned char rsk[BK_L], rmsg[BK_L], rcomp[2 * BK_L], rcomp2[2 * BK_L];
+            unsigned char rder[2 * BK_L + 16];
+            size_t rderlen = sizeof(rder);
+            BK_PUBKEY rpk;
+            BK_ECDSA_SIGNATURE rsig, rsig2;
+            test_rand_seckey(rsk);
+            bk_testrand_bytes_test(rmsg, BK_L);
+            CHECK_T(BK_FN(ec_pubkey_create)(ctx, &rpk, rsk) == 1, "rand ecdsa pk", i);
+            CHECK_T(BK_FN(ecdsa_sign)(ctx, &rsig, rmsg, rsk, NULL, NULL) == 1, "rand ecdsa sign", i);
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &rsig, rmsg, &rpk) == 1, "rand ecdsa verify", i);
+            CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, rcomp, &rsig) == 1, "rand ecdsa ser comp", i);
+            CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, rder, &rderlen, &rsig) == 1, "rand ecdsa ser der", i);
+            CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &rsig2, rder, rderlen) == 1, "rand ecdsa parse der", i);
+            CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, rcomp2, &rsig2) == 1, "rand ecdsa reser comp", i);
+            CHECK_T(memcmp(rcomp, rcomp2, sizeof(rcomp)) == 0, "rand ecdsa der roundtrip eq", i);
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &rsig2, rmsg, &rpk) == 1, "rand ecdsa der verify", i);
+            /* ECDSA bits2int takes the leftmost 8*BK_L - 1 bits: flipping LSB of last byte
+             * leaves the digest unchanged, while flipping any of the leftmost 8*BK_L - 1 bits fails. */
+            rmsg[BK_L - 1] ^= 0x01;
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &rsig2, rmsg, &rpk) == 1, "rand ecdsa flip discarded LSB still verifies", i);
+            bk_testrand_flip(rmsg, BK_L - 1);
+            CHECK_T(BK_FN(ecdsa_verify)(ctx, &rsig2, rmsg, &rpk) == 0, "rand ecdsa flip msg fails", i);
         }
     }
 
@@ -1943,6 +2264,48 @@ static void test_schnorrsig_api(void) {
     CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, sig, td_sign_msgs + td_sign[1].msgoff, 32, &kp, &ep) == 0, "noncefp lo-32-zero fails", 0);
     CHECK_T(memcmp(sig, zero_sig, sizeof(sig)) == 0, "noncefp lo-32-zero clears sig", 0);
 
+    /* Direct unit tests for the cold bk_schnorr_verify_2d fallback (valid, invalid,
+     * e == 0, and s*G - e*P == O infinity rejection). */
+    {
+        secp256k1_ge rge, pkge;
+        secp256k1_scalar s_sc, e_sc, s_bad;
+        const unsigned char *m1 = td_sign_msgs + td_sign[1].msgoff;
+        CHECK_T(secp256k1_eckey_pubkey_parse(&rge, td_sign[1].sig, BK_L) == 1, "verify_2d parse R", 0);
+        CHECK_T(secp256k1_pubkey_load(ctx, &pkge, &pk) == 1, "verify_2d load pk", 0);
+        secp256k1_scalar_set_bytes(&s_sc, td_sign[1].sig + BK_L, NULL);
+        bk_schnorrsig_challenge(secp256k1_get_hash_context(ctx), &e_sc, td_sign[1].sig, td_sign[1].pk, m1, 32);
+        CHECK_T(bk_schnorr_verify_2d(&rge, &pkge, &e_sc, &s_sc) == 1, "verify_2d valid sig", 0);
+        secp256k1_scalar_add(&s_bad, &s_sc, &secp256k1_scalar_one);
+        CHECK_T(bk_schnorr_verify_2d(&rge, &pkge, &e_sc, &s_bad) == 0, "verify_2d bad s", 0);
+        /* e == 0: R == s*G succeeds when s == 1, R == G; fails when R != G. */
+        secp256k1_scalar_set_int(&e_sc, 0);
+        secp256k1_scalar_set_int(&s_sc, 1);
+        CHECK_T(bk_schnorr_verify_2d(&secp256k1_ge_const_g, &pkge, &e_sc, &s_sc) == 1, "verify_2d e==0 valid", 0);
+        CHECK_T(bk_schnorr_verify_2d(&rge, &pkge, &e_sc, &s_sc) == 0, "verify_2d e==0 invalid", 0);
+        /* s*G - e*P == O (P = G, e = 1, s = 1) must return 0. */
+        secp256k1_scalar_set_int(&e_sc, 1);
+        CHECK_T(bk_schnorr_verify_2d(&secp256k1_ge_const_g, &secp256k1_ge_const_g, &e_sc, &s_sc) == 0, "verify_2d inf fails", 0);
+    }
+
+    /* Seeded randomized Schnorr sign/verify/tamper loop with variable message lengths (0..160 bytes). */
+    for (i = 0; i < test_count; i++) {
+        unsigned char rsk[BK_L], raux[32], rmsg[160], rsig[2 * BK_L];
+        size_t mlen = (size_t)bk_testrand_int(sizeof(rmsg) + 1);
+        BK_KEYPAIR rkp;
+        BK_PUBKEY rpk;
+        BK_SCHNORRSIG_EXTRAPARAMS rep = { BK_SCHNORRSIG_EXTRAPARAMS_MAGIC_INIT, NULL, NULL };
+        test_rand_seckey(rsk);
+        bk_testrand_bytes_test(raux, 32);
+        if (mlen > 0) bk_testrand_bytes_test(rmsg, mlen);
+        rep.ndata = (i & 1) ? (void *)raux : NULL;
+        CHECK_T(BK_FN(keypair_create)(ctx, &rkp, rsk) == 1, "rand schnorr kp", i);
+        CHECK_T(BK_FN(keypair_pub)(ctx, &rpk, &rkp) == 1, "rand schnorr pk", i);
+        CHECK_T(BK_FN(schnorrsig_sign_custom)(ctx, rsig, mlen ? rmsg : NULL, mlen, &rkp, &rep) == 1, "rand schnorr sign", i);
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, rsig, mlen ? rmsg : NULL, mlen, &rpk) == 1, "rand schnorr verify", i);
+        bk_testrand_flip(rsig, 2 * BK_L);
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, rsig, mlen ? rmsg : NULL, mlen, &rpk) == 0, "rand schnorr flip sig fails", i);
+    }
+
     /* Verify rejects s == 0xff..ff (td_bip row 13 already covers s == n). */
     memcpy(sig2, td_sign[1].sig, 2 * BK_L);
     memset(sig2 + BK_L, 0xff, BK_L);
@@ -2185,6 +2548,19 @@ static void test_ecdh_api(void) {
     }
     CHECK_T(seen_y_parity == 3, "ecdh hit both shared y parities", seen_y_parity);
 
+    /* Seeded randomized ECDH commutativity rounds. */
+    for (i = 0; i < test_count; i++) {
+        unsigned char rska[BK_L], rskb[BK_L], rs1[32], rs2[32];
+        BK_PUBKEY rpka, rpkb;
+        test_rand_seckey(rska);
+        test_rand_seckey(rskb);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &rpka, rska) == 1, "rand ecdh pka", i);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &rpkb, rskb) == 1, "rand ecdh pkb", i);
+        CHECK_T(BK_FN(ecdh)(ctx, rs1, &rpkb, rska, NULL, NULL) == 1, "rand ecdh a*B", i);
+        CHECK_T(BK_FN(ecdh)(ctx, rs2, &rpka, rskb, NULL, NULL) == 1, "rand ecdh b*A", i);
+        CHECK_T(memcmp(rs1, rs2, 32) == 0, "rand ecdh eq", i);
+    }
+
     /* Forwarding wrapper and context_static both match default; custom raw hashfp matches uncompressed coords; fail hashfp returns 0. */
     CHECK_T(BK_FN(ecdh)(ctx, sec2, &pkb, ska, test_ecdh_hash_forward, NULL) == 1, "ecdh forward", 0);
     CHECK_T(memcmp(sec1, sec2, 32) == 0, "ecdh forward eq", 0);
@@ -2394,6 +2770,25 @@ static void test_recovery_api(void) {
     rsig2 = rsig;
     rsig2.data[2 * BK_L] = 4;
     CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, msg) == 0 && ecount == 17, "rec recover bad recid", 0);
+
+    /* Seeded randomized ECDSA recovery rounds. */
+    for (i = 0; i < test_count; i++) {
+        unsigned char rsk[BK_L], rmsg[BK_L], rcomp[2 * BK_L];
+        int rrecid = -1;
+        BK_PUBKEY rpk, rrec_pk;
+        BK_ECDSA_RECOVERABLE_SIGNATURE rrsig, rrsig2;
+        BK_ECDSA_SIGNATURE rconv;
+        test_rand_seckey(rsk);
+        bk_testrand_bytes_test(rmsg, BK_L);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &rpk, rsk) == 1, "rand rec pk", i);
+        CHECK_T(BK_FN(ecdsa_sign_recoverable)(ctx, &rrsig, rmsg, rsk, NULL, NULL) == 1, "rand rec sign", i);
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_serialize_compact)(ctx, rcomp, &rrecid, &rrsig) == 1, "rand rec ser", i);
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rrsig2, rcomp, rrecid) == 1, "rand rec parse", i);
+        CHECK_T(BK_FN(ecdsa_recover)(ctx, &rrec_pk, &rrsig2, rmsg) == 1, "rand rec recover", i);
+        CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &rrec_pk, &rpk) == 0, "rand rec pk eq", i);
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_convert)(ctx, &rconv, &rrsig2) == 1, "rand rec conv", i);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &rconv, rmsg, &rpk) == 1, "rand rec verify", i);
+    }
 
     BK_FN(context_destroy)(ctx);
 }
@@ -3017,102 +3412,173 @@ static void test_musig_api(void) {
         CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache2, bad_pk_ptrs, 2) == 0 && ecount == 3, "arg agg null elem", 0);
         bad_pk_ptrs[1] = &pk_invalid;
         CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache2, bad_pk_ptrs, 2) == 0 && ecount == 4, "arg agg inv pk", 0);
+        /* Identical invalid pubkeys skip the second_pk check and fail inside bk_musig_compute_pks_hash. */
+        bad_pk_ptrs[0] = &pk_invalid; bad_pk_ptrs[1] = &pk_invalid;
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &agg_pk, &cache2, bad_pk_ptrs, 2) == 0 && ecount == 5, "arg agg inv pk hash", 0);
 
-        CHECK_T(BK_FN(musig_pubkey_get)(ctx, NULL, &cache) == 0 && ecount == 5, "arg get null pk", 0);
-        CHECK_T(BK_FN(musig_pubkey_get)(ctx, &agg_pk, NULL) == 0 && ecount == 6, "arg get null cache", 0);
-        CHECK_T(BK_FN(musig_pubkey_get)(ctx, &agg_pk, &cache_invalid) == 0 && ecount == 7, "arg get inv cache", 0);
+        CHECK_T(BK_FN(musig_pubkey_get)(ctx, NULL, &cache) == 0 && ecount == 6, "arg get null pk", 0);
+        CHECK_T(BK_FN(musig_pubkey_get)(ctx, &agg_pk, NULL) == 0 && ecount == 7, "arg get null cache", 0);
+        CHECK_T(BK_FN(musig_pubkey_get)(ctx, &agg_pk, &cache_invalid) == 0 && ecount == 8, "arg get inv cache", 0);
 
-        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &agg_pk, NULL, zero) == 0 && ecount == 8, "arg tw null cache", 0);
-        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &agg_pk, &cache, NULL) == 0 && ecount == 9, "arg tw null tw", 0);
-        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &agg_pk, &cache_invalid, zero) == 0 && ecount == 10, "arg tw inv cache", 0);
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &agg_pk, NULL, zero) == 0 && ecount == 9, "arg tw null cache", 0);
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &agg_pk, &cache, NULL) == 0 && ecount == 10, "arg tw null tw", 0);
+        CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &agg_pk, &cache_invalid, zero) == 0 && ecount == 11, "arg tw inv cache", 0);
 
         memcpy(sr_ok, secrand[0], BK_L);
-        CHECK_T(BK_FN(musig_nonce_gen)(&static_copy, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 11, "arg ng static", 0);
-        CHECK_T(BK_FN(musig_nonce_gen)(ctx, NULL, &pubnonce[0], sr_ok, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 12, "arg ng null sn", 0);
-        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, NULL, sr_ok, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 13, "arg ng null pn", 0);
-        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], NULL, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 14, "arg ng null sr", 0);
-        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], NULL, msg, &cache, extra) == 0 && ecount == 15, "arg ng null pk", 0);
-        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], &pk_invalid, msg, &cache, extra) == 0 && ecount == 16, "arg ng inv pk", 0);
-        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], &pk[0], msg, &cache_invalid, extra) == 0 && ecount == 17, "arg ng inv cache", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(&static_copy, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 12, "arg ng static", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, NULL, &pubnonce[0], sr_ok, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 13, "arg ng null sn", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, NULL, sr_ok, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 14, "arg ng null pn", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], NULL, sk[0], &pk[0], msg, &cache, extra) == 0 && ecount == 15, "arg ng null sr", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], NULL, msg, &cache, extra) == 0 && ecount == 16, "arg ng null pk", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], &pk_invalid, msg, &cache, extra) == 0 && ecount == 17, "arg ng inv pk", 0);
+        CHECK_T(BK_FN(musig_nonce_gen)(ctx, &secnonce_tmp, &pubnonce[0], sr_ok, sk[0], &pk[0], msg, &cache_invalid, extra) == 0 && ecount == 18, "arg ng inv cache", 0);
 
-        CHECK_T(BK_FN(musig_nonce_gen_counter)(&static_copy, &secnonce_tmp, &pubnonce[0], 1, &kp[0], msg, &cache, extra) == 0 && ecount == 18, "arg ngc static", 0);
-        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, NULL, &pubnonce[0], 1, &kp[0], msg, &cache, extra) == 0 && ecount == 19, "arg ngc null sn", 0);
-        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce_tmp, NULL, 1, &kp[0], msg, &cache, extra) == 0 && ecount == 20, "arg ngc null pn", 0);
-        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce_tmp, &pubnonce[0], 1, NULL, msg, &cache, extra) == 0 && ecount == 21, "arg ngc null kp", 0);
-        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce_tmp, &pubnonce[0], 1, &kp_invalid, msg, &cache, extra) == 0 && ecount == 22, "arg ngc inv kp", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(&static_copy, &secnonce_tmp, &pubnonce[0], 1, &kp[0], msg, &cache, extra) == 0 && ecount == 19, "arg ngc static", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, NULL, &pubnonce[0], 1, &kp[0], msg, &cache, extra) == 0 && ecount == 20, "arg ngc null sn", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce_tmp, NULL, 1, &kp[0], msg, &cache, extra) == 0 && ecount == 21, "arg ngc null pn", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce_tmp, &pubnonce[0], 1, NULL, msg, &cache, extra) == 0 && ecount == 22, "arg ngc null kp", 0);
+        CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &secnonce_tmp, &pubnonce[0], 1, &kp_invalid, msg, &cache, extra) == 0 && ecount == 23, "arg ngc inv kp", 0);
 
-        CHECK_T(BK_FN(musig_pubnonce_parse)(ctx, NULL, pubnonce_ser) == 0 && ecount == 23, "arg pnp null pn", 0);
-        CHECK_T(BK_FN(musig_pubnonce_parse)(ctx, &pubnonce[0], NULL) == 0 && ecount == 24, "arg pnp null in", 0);
-        CHECK_T(BK_FN(musig_pubnonce_serialize)(ctx, NULL, &pubnonce[1]) == 0 && ecount == 25, "arg pns null out", 0);
-        CHECK_T(BK_FN(musig_pubnonce_serialize)(ctx, pubnonce_ser, NULL) == 0 && ecount == 26, "arg pns null pn", 0);
-        CHECK_T(BK_FN(musig_pubnonce_serialize)(ctx, pubnonce_ser, &pubnonce_invalid) == 0 && ecount == 27, "arg pns inv pn", 0);
+        CHECK_T(BK_FN(musig_pubnonce_parse)(ctx, NULL, pubnonce_ser) == 0 && ecount == 24, "arg pnp null pn", 0);
+        CHECK_T(BK_FN(musig_pubnonce_parse)(ctx, &pubnonce[0], NULL) == 0 && ecount == 25, "arg pnp null in", 0);
+        CHECK_T(BK_FN(musig_pubnonce_serialize)(ctx, NULL, &pubnonce[1]) == 0 && ecount == 26, "arg pns null out", 0);
+        CHECK_T(BK_FN(musig_pubnonce_serialize)(ctx, pubnonce_ser, NULL) == 0 && ecount == 27, "arg pns null pn", 0);
+        CHECK_T(BK_FN(musig_pubnonce_serialize)(ctx, pubnonce_ser, &pubnonce_invalid) == 0 && ecount == 28, "arg pns inv pn", 0);
 
-        CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, NULL, aggnonce_ser) == 0 && ecount == 28, "arg anp null an", 0);
-        CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, &aggnonce, NULL) == 0 && ecount == 29, "arg anp null in", 0);
-        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, NULL, &aggnonce) == 0 && ecount == 30, "arg ans null out", 0);
-        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, aggnonce_ser, NULL) == 0 && ecount == 31, "arg ans null an", 0);
-        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, aggnonce_ser, &aggnonce_invalid) == 0 && ecount == 32, "arg ans inv an", 0);
+        CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, NULL, aggnonce_ser) == 0 && ecount == 29, "arg anp null an", 0);
+        CHECK_T(BK_FN(musig_aggnonce_parse)(ctx, &aggnonce, NULL) == 0 && ecount == 30, "arg anp null in", 0);
+        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, NULL, &aggnonce) == 0 && ecount == 31, "arg ans null out", 0);
+        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, aggnonce_ser, NULL) == 0 && ecount == 32, "arg ans null an", 0);
+        CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, aggnonce_ser, &aggnonce_invalid) == 0 && ecount == 33, "arg ans inv an", 0);
 
         bad_pn_ptrs[0] = NULL;
-        CHECK_T(BK_FN(musig_nonce_agg)(ctx, NULL, pubnonce_ptrs, 2) == 0 && ecount == 33, "arg nagg null an", 0);
-        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, NULL, 2) == 0 && ecount == 34, "arg nagg null pns", 0);
-        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptrs, 0) == 0 && ecount == 35, "arg nagg n=0", 0);
-        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, bad_pn_ptrs, 1) == 0 && ecount == 36, "arg nagg null elem", 0);
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, NULL, pubnonce_ptrs, 2) == 0 && ecount == 34, "arg nagg null an", 0);
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, NULL, 2) == 0 && ecount == 35, "arg nagg null pns", 0);
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, pubnonce_ptrs, 0) == 0 && ecount == 36, "arg nagg n=0", 0);
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, bad_pn_ptrs, 1) == 0 && ecount == 37, "arg nagg null elem", 0);
         bad_pn_ptrs[0] = &pubnonce_invalid;
-        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, bad_pn_ptrs, 1) == 0 && ecount == 37, "arg nagg inv elem", 0);
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &aggnonce, bad_pn_ptrs, 1) == 0 && ecount == 38, "arg nagg inv elem", 0);
 
-        CHECK_T(BK_FN(musig_nonce_process)(ctx, NULL, &aggnonce, msg, &cache) == 0 && ecount == 38, "arg proc null sess", 0);
-        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, NULL, msg, &cache) == 0 && ecount == 39, "arg proc null an", 0);
-        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce_invalid, msg, &cache) == 0 && ecount == 40, "arg proc inv an", 0);
-        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, NULL, &cache) == 0 && ecount == 41, "arg proc null msg", 0);
-        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, NULL) == 0 && ecount == 42, "arg proc null cache", 0);
-        CHECK_T(BK_FN(musig_nonce_process)(ctx, &session, &aggnonce, msg, &cache_invalid) == 0 && ecount == 43, "arg proc inv cache", 0);
+        /* Use a scratch session_tmp so valid `session` stays intact for subsequent tests. */
+        {
+            BK_MUSIG_SESSION session_tmp;
+            CHECK_T(BK_FN(musig_nonce_process)(ctx, NULL, &aggnonce, msg, &cache) == 0 && ecount == 39, "arg proc null sess", 0);
+            CHECK_T(BK_FN(musig_nonce_process)(ctx, &session_tmp, NULL, msg, &cache) == 0 && ecount == 40, "arg proc null an", 0);
+            CHECK_T(BK_FN(musig_nonce_process)(ctx, &session_tmp, &aggnonce_invalid, msg, &cache) == 0 && ecount == 41, "arg proc inv an", 0);
+            CHECK_T(BK_FN(musig_nonce_process)(ctx, &session_tmp, &aggnonce, NULL, &cache) == 0 && ecount == 42, "arg proc null msg", 0);
+            CHECK_T(BK_FN(musig_nonce_process)(ctx, &session_tmp, &aggnonce, msg, NULL) == 0 && ecount == 43, "arg proc null cache", 0);
+            CHECK_T(BK_FN(musig_nonce_process)(ctx, &session_tmp, &aggnonce, msg, &cache_invalid) == 0 && ecount == 44, "arg proc inv cache", 0);
+        }
 
-        /* partial_sign: reuse zeroed secnonce, mismatched keypair, invalid args. */
-        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_invalid, &kp[0], &cache, &session) == 0 && ecount == 44, "arg ps inv sn", 0);
-        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], NULL, &kp[0], &cache, &session) == 0 && ecount == 45, "arg ps null sn", 0);
+        /* partial_sign: reuse zeroed secnonce, NULL args, mismatched keypair, invalid structs. */
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_invalid, &kp[0], &cache, &session) == 0 && ecount == 45, "arg ps inv sn", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], NULL, &kp[0], &cache, &session) == 0 && ecount == 46, "arg ps null sn", 0);
         memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
-        CHECK_T(BK_FN(musig_partial_sign)(ctx, NULL, &secnonce_tmp, &kp[0], &cache, &session) == 0 && ecount == 46, "arg ps null psig", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, NULL, &secnonce_tmp, &kp[0], &cache, &session) == 0 && ecount == 47, "arg ps null psig", 0);
         CHECK_T(memcmp(&secnonce_tmp, zero, sizeof(secnonce_tmp)) == 0, "arg ps still zeroes sn", 0);
         memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
-        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[1], &cache, &session) == 0 && ecount == 47, "arg ps wrong kp", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, NULL, &cache, &session) == 0 && ecount == 48, "arg ps null kp", 0);
         memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
-        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp_invalid, &cache, &session) == 0 && ecount == 48, "arg ps inv kp", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], NULL, &session) == 0 && ecount == 49, "arg ps null cache", 0);
         memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
-        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache_invalid, &session) == 0 && ecount == 49, "arg ps inv cache", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache, NULL) == 0 && ecount == 50, "arg ps null sess", 0);
         memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
-        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache, &session_invalid) == 0 && ecount == 50, "arg ps inv sess", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[1], &cache, &session) == 0 && ecount == 51, "arg ps wrong kp", 0);
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp_invalid, &cache, &session) == 0 && ecount == 52, "arg ps inv kp", 0);
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache_invalid, &session) == 0 && ecount == 53, "arg ps inv cache", 0);
+        memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache, &session_invalid) == 0 && ecount == 54, "arg ps inv sess", 0);
         /* secnonce with valid magic but zero scalars must fail ARG_CHECK. */
         memcpy(&secnonce_tmp, &secnonce[0], sizeof(secnonce_tmp));
         memset(&secnonce_tmp.data[4], 0, 2 * BK_L);
-        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache, &session) == 0 && ecount == 51, "arg ps zero scalars", 0);
+        CHECK_T(BK_FN(musig_partial_sign)(ctx, &psig[0], &secnonce_tmp, &kp[0], &cache, &session) == 0 && ecount == 55, "arg ps zero scalars", 0);
 
-        CHECK_T(BK_FN(musig_partial_sig_parse)(ctx, NULL, psig_ser) == 0 && ecount == 52, "arg psp null ps", 0);
-        CHECK_T(BK_FN(musig_partial_sig_parse)(ctx, &psig[0], NULL) == 0 && ecount == 53, "arg psp null in", 0);
-        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, NULL, &psig[0]) == 0 && ecount == 54, "arg pss null out", 0);
-        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, psig_ser, NULL) == 0 && ecount == 55, "arg pss null ps", 0);
-        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, psig_ser, &psig_invalid) == 0 && ecount == 56, "arg pss inv ps", 0);
+        CHECK_T(BK_FN(musig_partial_sig_parse)(ctx, NULL, psig_ser) == 0 && ecount == 56, "arg psp null ps", 0);
+        CHECK_T(BK_FN(musig_partial_sig_parse)(ctx, &psig[0], NULL) == 0 && ecount == 57, "arg psp null in", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, NULL, &psig[0]) == 0 && ecount == 58, "arg pss null out", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, psig_ser, NULL) == 0 && ecount == 59, "arg pss null ps", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, psig_ser, &psig_invalid) == 0 && ecount == 60, "arg pss inv ps", 0);
 
-        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, NULL, &pubnonce[1], &pk[1], &cache, &session) == 0 && ecount == 57, "arg psv null ps", 0);
-        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig_invalid, &pubnonce[1], &pk[1], &cache, &session) == 0 && ecount == 58, "arg psv inv ps", 0);
-        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], NULL, &pk[0], &cache, &session) == 0 && ecount == 59, "arg psv null pn", 0);
-        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce_invalid, &pk[0], &cache, &session) == 0 && ecount == 60, "arg psv inv pn", 0);
-        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], NULL, &cache, &session) == 0 && ecount == 61, "arg psv null pk", 0);
-        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk_invalid, &cache, &session) == 0 && ecount == 62, "arg psv inv pk", 0);
-        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], NULL, &session) == 0 && ecount == 63, "arg psv null cache", 0);
-        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], &cache_invalid, &session) == 0 && ecount == 64, "arg psv inv cache", 0);
-        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], &cache, NULL) == 0 && ecount == 65, "arg psv null sess", 0);
-        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], &cache, &session_invalid) == 0 && ecount == 66, "arg psv inv sess", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, NULL, &pubnonce[1], &pk[1], &cache, &session) == 0 && ecount == 61, "arg psv null ps", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig_invalid, &pubnonce[1], &pk[1], &cache, &session) == 0 && ecount == 62, "arg psv inv ps", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], NULL, &pk[0], &cache, &session) == 0 && ecount == 63, "arg psv null pn", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce_invalid, &pk[0], &cache, &session) == 0 && ecount == 64, "arg psv inv pn", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], NULL, &cache, &session) == 0 && ecount == 65, "arg psv null pk", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk_invalid, &cache, &session) == 0 && ecount == 66, "arg psv inv pk", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], NULL, &session) == 0 && ecount == 67, "arg psv null cache", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], &cache_invalid, &session) == 0 && ecount == 68, "arg psv inv cache", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], &cache, NULL) == 0 && ecount == 69, "arg psv null sess", 0);
+        CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &psig[0], &pubnonce[1], &pk[1], &cache, &session_invalid) == 0 && ecount == 70, "arg psv inv sess", 0);
 
         bad_ps_ptrs[0] = NULL;
-        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, NULL, &session, psig_ptrs, 1) == 0 && ecount == 67, "arg psa null sig", 0);
-        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, NULL, psig_ptrs, 1) == 0 && ecount == 68, "arg psa null sess", 0);
-        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session_invalid, psig_ptrs, 1) == 0 && ecount == 69, "arg psa inv sess", 0);
-        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, NULL, 1) == 0 && ecount == 70, "arg psa null pss", 0);
-        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, psig_ptrs, 0) == 0 && ecount == 71, "arg psa n=0", 0);
-        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, bad_ps_ptrs, 1) == 0 && ecount == 72, "arg psa null elem", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, NULL, &session, psig_ptrs, 1) == 0 && ecount == 71, "arg psa null sig", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, NULL, psig_ptrs, 1) == 0 && ecount == 72, "arg psa null sess", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session_invalid, psig_ptrs, 1) == 0 && ecount == 73, "arg psa inv sess", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, NULL, 1) == 0 && ecount == 74, "arg psa null pss", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, psig_ptrs, 0) == 0 && ecount == 75, "arg psa n=0", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, bad_ps_ptrs, 1) == 0 && ecount == 76, "arg psa null elem", 0);
         bad_ps_ptrs[0] = &psig_invalid;
-        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, bad_ps_ptrs, 1) == 0 && ecount == 73, "arg psa inv elem", 0);
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &session, bad_ps_ptrs, 1) == 0 && ecount == 77, "arg psa inv elem", 0);
+    }
+
+    /* 7. Seeded randomized MuSig2 multi-party signing + EC tweaking rounds. */
+    for (i = 0; i < test_count; i++) {
+        int n = 2 + (int)bk_testrand_int(3); /* 2, 3, or 4 signers */
+        int k;
+        unsigned char rsk[4][BK_L], rmsg[32], rtw[BK_L], rextra[32], rsig[2 * BK_L];
+        BK_KEYPAIR rkp[4];
+        BK_PUBKEY rpk[4], ragg;
+        const BK_PUBKEY *rpk_p[4];
+        BK_MUSIG_KEYAGG_CACHE rcache;
+        BK_MUSIG_SECNONCE rsn[4];
+        BK_MUSIG_PUBNONCE rpn[4];
+        const BK_MUSIG_PUBNONCE *rpn_p[4];
+        BK_MUSIG_AGGNONCE ran;
+        BK_MUSIG_SESSION rsess;
+        BK_MUSIG_PARTIAL_SIG rps[4];
+        const BK_MUSIG_PARTIAL_SIG *rps_p[4];
+
+        bk_testrand_bytes_test(rmsg, 32);
+        bk_testrand_bytes_test(rextra, 32);
+        test_rand_seckey(rtw);
+        for (k = 0; k < n; k++) {
+            test_rand_seckey(rsk[k]);
+            CHECK_T(BK_FN(keypair_create)(ctx, &rkp[k], rsk[k]) == 1, "rand musig kp", i * 4 + k);
+            CHECK_T(BK_FN(keypair_pub)(ctx, &rpk[k], &rkp[k]) == 1, "rand musig pk", i * 4 + k);
+            rpk_p[k] = &rpk[k];
+            rpn_p[k] = &rpn[k];
+            rps_p[k] = &rps[k];
+        }
+        CHECK_T(BK_FN(musig_pubkey_agg)(ctx, &ragg, &rcache, rpk_p, (size_t)n) == 1, "rand musig agg", i);
+        if (i & 1) {
+            CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &ragg, &rcache, rtw) == 1, "rand musig tw", i);
+        }
+        for (k = 0; k < n; k++) {
+            if ((k + i) & 1) {
+                unsigned char rsr[BK_L];
+                bk_testrand_bytes_test(rsr, BK_L);
+                rsr[BK_L - 1] |= 1;
+                CHECK_T(BK_FN(musig_nonce_gen)(ctx, &rsn[k], &rpn[k], rsr,
+                        (k == 0) ? rsk[k] : NULL, &rpk[k],
+                        (i & 2) ? rmsg : NULL, (i & 2) ? &rcache : NULL,
+                        (i & 1) ? rextra : NULL) == 1, "rand musig ng", i * 4 + k);
+            } else {
+                CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &rsn[k], &rpn[k],
+                        (uint64_t)(i * 16 + k), &rkp[k],
+                        (i & 2) ? rmsg : NULL, (i & 2) ? &rcache : NULL,
+                        (i & 1) ? rextra : NULL) == 1, "rand musig ngc", i * 4 + k);
+            }
+        }
+        CHECK_T(BK_FN(musig_nonce_agg)(ctx, &ran, rpn_p, (size_t)n) == 1, "rand musig nagg", i);
+        CHECK_T(BK_FN(musig_nonce_process)(ctx, &rsess, &ran, rmsg, &rcache) == 1, "rand musig proc", i);
+        for (k = 0; k < n; k++) {
+            CHECK_T(BK_FN(musig_partial_sign)(ctx, &rps[k], &rsn[k], &rkp[k], &rcache, &rsess) == 1, "rand musig ps", i * 4 + k);
+            CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &rps[k], &rpn[k], &rpk[k], &rcache, &rsess) == 1, "rand musig psv", i * 4 + k);
+        }
+        CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, rsig, &rsess, rps_p, (size_t)n) == 1, "rand musig psa", i);
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, rsig, rmsg, 32, &ragg) == 1, "rand musig verify", i);
     }
 
     BK_FN(context_destroy)(ctx);
@@ -3674,6 +4140,25 @@ static void test_ellswift_api(void) {
     CHECK_T(BK_FN(ellswift_xdh)(ctx, sec_a, ell_a, NULL, sk_a, 0, BK_FN(ellswift_xdh_hash_function_bip324), NULL) == 0 && ecount == 12, "arg xdh null ell_b", 0);
     CHECK_T(BK_FN(ellswift_xdh)(ctx, sec_a, ell_a, ell_b, NULL, 0, BK_FN(ellswift_xdh_hash_function_bip324), NULL) == 0 && ecount == 13, "arg xdh null sk", 0);
     CHECK_T(BK_FN(ellswift_xdh)(ctx, sec_a, ell_a, ell_b, sk_a, 0, NULL, NULL) == 0 && ecount == 14, "arg xdh null hashfp", 0);
+
+    /* Seeded randomized ElligatorSwift create / encode / decode / xdh rounds. */
+    for (i = 0; i < test_count; i++) {
+        unsigned char rska[BK_L], rskb[BK_L], raux[32], rell_a[2 * BK_L], rell_b[2 * BK_L], rell_enc[2 * BK_L];
+        unsigned char rsec_a[32], rsec_b[32];
+        BK_PUBKEY rpka, rdec1, rdec2;
+        test_rand_seckey(rska);
+        test_rand_seckey(rskb);
+        bk_testrand_bytes_test(raux, 32);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &rpka, rska) == 1, "rand ell pka", i);
+        CHECK_T(BK_FN(ellswift_create)(ctx, rell_a, rska, (i & 1) ? raux : NULL) == 1, "rand ell create a", i);
+        CHECK_T(BK_FN(ellswift_create)(ctx, rell_b, rskb, raux) == 1, "rand ell create b", i);
+        CHECK_T(BK_FN(ellswift_decode)(ctx, &rdec1, rell_a) == 1 && BK_FN(ec_pubkey_cmp)(ctx, &rdec1, &rpka) == 0, "rand ell dec a", i);
+        CHECK_T(BK_FN(ellswift_encode)(ctx, rell_enc, &rpka, raux) == 1, "rand ell enc a", i);
+        CHECK_T(BK_FN(ellswift_decode)(ctx, &rdec2, rell_enc) == 1 && BK_FN(ec_pubkey_cmp)(ctx, &rdec2, &rpka) == 0, "rand ell enc dec", i);
+        CHECK_T(BK_FN(ellswift_xdh)(ctx, rsec_a, rell_a, rell_b, rska, 0, BK_FN(ellswift_xdh_hash_function_bip324), NULL) == 1, "rand ell xdh a", i);
+        CHECK_T(BK_FN(ellswift_xdh)(ctx, rsec_b, rell_a, rell_b, rskb, 1, BK_FN(ellswift_xdh_hash_function_bip324), NULL) == 1, "rand ell xdh b", i);
+        CHECK_T(memcmp(rsec_a, rsec_b, 32) == 0, "rand ell xdh eq", i);
+    }
 
     BK_FN(context_destroy)(ctx);
 }
@@ -4418,6 +4903,99 @@ static void test_silentpayments_api(void) {
         CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 56, "arg sc off-curve sum pk", 0);
         sum_bad = sum; memset(&sum_bad.data[5 + 2 * BK_L], 0, BK_L);
         CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 57, "arg sc zero inhash", 0);
+
+        /* Deterministic zero-hash tests for the negligible-probability (< 2^-190)
+         * hash-to-scalar failure cleanup paths via a local mock SHA-256 context. */
+        {
+            BK_CONTEXT *ctx_mock = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+            BK_PUBKEY m_out[1];
+            BK_PUBKEY *m_out_p[1];
+            BK_SP_PREVOUTS_SUMMARY m_sum;
+            BK_SP_LABEL m_lbl;
+            BK_SP_FOUND_OUTPUT m_f, m_f_zero;
+            BK_SP_FOUND_OUTPUT *m_fp[1];
+            unsigned char m_lt[BK_L];
+            uint32_t m_nf = 99;
+
+            memset(&m_f_zero, 0, sizeof(m_f_zero));
+            m_out_p[0] = &m_out[0];
+            m_fp[0] = &m_f;
+            ctx_mock->hash_ctx.fn_sha256_compression = test_sha256_zero_compression;
+
+            /* 1) label_create rejects zero hash_wide output. */
+            CHECK_T(BK_FN(silentpayments_recipient_label_create)(ctx_mock, &m_lbl, m_lt, b_scan, 1) == 0, "sp mock zero label fails", 0);
+            /* 2) prevouts_summary_create rejects zero input_hash. */
+            CHECK_T(BK_FN(silentpayments_recipient_prevouts_summary_create)(ctx_mock, &m_sum, outpoint36, prev_pks, 1) == 0, "sp mock zero summary fails", 0);
+            /* 3) sender_create_outputs rejects zero input_hash cleanly. */
+            memset(&m_out[0], 0xaa, sizeof(m_out[0]));
+            CHECK_T(BK_FN(silentpayments_sender_create_outputs)(ctx_mock, m_out_p, rp, 1, outpoint36, NULL, 0, sks, 1) == 0, "sp mock zero send inhash fails", 0);
+            CHECK_T(memcmp(&m_out[0], &pk_invalid, sizeof(pk_invalid)) == 0, "sp mock zero send clears out", 0);
+            /* 4) sender_create_outputs rejects zero output tweak t_k (passes inhash via skip counter). */
+            test_sha256_zero_skip = 8; /* allow input_hash (2 tagged hashes = 8 blocks), zero SharedSecret */
+            ctx_mock->hash_ctx.fn_sha256_compression = test_sha256_delayed_zero_compression;
+            memset(&m_out[0], 0xaa, sizeof(m_out[0]));
+            CHECK_T(BK_FN(silentpayments_sender_create_outputs)(ctx_mock, m_out_p, rp, 1, outpoint36, NULL, 0, sks, 1) == 0, "sp mock zero send tk fails", 0);
+            CHECK_T(memcmp(&m_out[0], &pk_invalid, sizeof(pk_invalid)) == 0, "sp mock zero send tk clears out", 0);
+            /* 5) scan_outputs rejects zero output tweak t_k cleanly and zeroes found_outputs. */
+            ctx_mock->hash_ctx.fn_sha256_compression = test_sha256_zero_compression;
+            memset(&m_f, 0xaa, sizeof(m_f));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx_mock, m_fp, &m_nf, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && m_nf == 0, "sp mock zero scan tk fails", 0);
+            CHECK_T(memcmp(&m_f, &m_f_zero, sizeof(m_f_zero)) == 0, "sp mock zero scan clears out", 0);
+
+            BK_FN(context_destroy)(ctx_mock);
+        }
+    }
+
+    /* 6. Seeded randomized Silent Payments sender + scanner + label + spend rounds. */
+    for (i = 0; i < (size_t)test_count; i++) {
+        unsigned char r_a[BK_L], r_bscan[BK_L], r_bspend[BK_L], r_op[36], r_lt[BK_L], r_lser[BK_L];
+        BK_PUBKEY r_pka, r_pkscan, r_pkspend, r_pkspend_lbl, r_outs[2], r_check;
+        BK_PUBKEY *r_out_p[2];
+        const BK_PUBKEY *r_prev[1], *r_tx[2];
+        const unsigned char *r_sks[1];
+        BK_SP_RECIPIENT r_rec[2];
+        const BK_SP_RECIPIENT *r_rec_p[2];
+        BK_SP_LABEL r_lbl;
+        BK_SP_PREVOUTS_SUMMARY r_sum;
+        BK_SP_FOUND_OUTPUT r_found[2];
+        BK_SP_FOUND_OUTPUT *r_found_p[2];
+        struct test_sp_label_cache r_cache;
+        uint32_t r_nf = 0, m_val = (uint32_t)bk_testrand_int(1000);
+        int j;
+
+        test_rand_seckey(r_a);
+        test_rand_seckey(r_bscan);
+        test_rand_seckey(r_bspend);
+        bk_testrand_bytes_test(r_op, 36);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &r_pka, r_a) == 1, "rand sp pka", i);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &r_pkscan, r_bscan) == 1, "rand sp pkscan", i);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &r_pkspend, r_bspend) == 1, "rand sp pkspend", i);
+        CHECK_T(BK_FN(silentpayments_recipient_label_create)(ctx, &r_lbl, r_lt, r_bscan, m_val) == 1, "rand sp lbl", i);
+        CHECK_T(BK_FN(silentpayments_recipient_label_serialize)(ctx, r_lser, &r_lbl) == 1, "rand sp lser", i);
+        CHECK_T(BK_FN(silentpayments_recipient_create_labeled_spend_pubkey)(ctx, &r_pkspend_lbl, &r_pkspend, &r_lbl) == 1, "rand sp lspend", i);
+
+        r_rec[0].scan_pubkey = r_pkscan; r_rec[0].spend_pubkey = r_pkspend;     r_rec[0].index = 0;
+        r_rec[1].scan_pubkey = r_pkscan; r_rec[1].spend_pubkey = r_pkspend_lbl; r_rec[1].index = 1;
+        r_rec_p[0] = &r_rec[0]; r_rec_p[1] = &r_rec[1];
+        r_out_p[0] = &r_outs[0]; r_out_p[1] = &r_outs[1];
+        r_sks[0] = r_a;
+        CHECK_T(BK_FN(silentpayments_sender_create_outputs)(ctx, r_out_p, r_rec_p, 2, r_op, NULL, 0, r_sks, 1) == 1, "rand sp send", i);
+
+        r_prev[0] = &r_pka;
+        CHECK_T(BK_FN(silentpayments_recipient_prevouts_summary_create)(ctx, &r_sum, r_op, r_prev, 1) == 1, "rand sp sum", i);
+        r_cache.count = 1;
+        memcpy(r_cache.entries[0].label, r_lser, BK_L);
+        memcpy(r_cache.entries[0].tweak, r_lt, BK_L);
+        r_tx[0] = &r_outs[1]; r_tx[1] = &r_outs[0];
+        r_found_p[0] = &r_found[0]; r_found_p[1] = &r_found[1];
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, r_found_p, &r_nf, r_tx, 2, r_bscan, &r_sum, &r_pkspend, test_sp_label_lookup, &r_cache) == 1 && r_nf == 2, "rand sp scan", i);
+        for (j = 0; j < 2; j++) {
+            unsigned char sp_sk[BK_L];
+            memcpy(sp_sk, r_bspend, BK_L);
+            CHECK_T(BK_FN(ec_seckey_tweak_add)(ctx, sp_sk, r_found[j].tweak) == 1, "rand sp spend tw", i * 2 + (size_t)j);
+            CHECK_T(BK_FN(ec_pubkey_create)(ctx, &r_check, sp_sk) == 1, "rand sp spend pk", i * 2 + (size_t)j);
+            CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &r_check, &r_found[j].output) == 0, "rand sp spend eq", i * 2 + (size_t)j);
+        }
     }
 
     BK_FN(context_destroy)(ctx);
@@ -4548,9 +5126,116 @@ static void test_glv_hgcd_stress(void) {
         }
     }
     CHECK_T(hgcd_ok > 500, "hgcd succeeded on almost all random scalars", hgcd_ok);
+
+    /* 4. Targeted 64-bit word-aligned zero-limb scalars and long-0/1-run random scalars
+     *    through GLV split, Eisenstein HGCD, and 4D verification (stresses pos += 64
+     *    word-shift carry branches in ecmult_impl.h and scalar_impl.h). */
+    {
+        secp256k1_gej gj, pj, rj;
+        secp256k1_ge pk_ge, r_ge;
+        secp256k1_scalar sk_d, s_val, e_sc, v_sc, w_sc;
+        uint64_t v1[3], v2[3], u1[3], u2[3];
+        int tc;
+
+        secp256k1_gej_set_ge(&gj, &secp256k1_ge_const_g);
+        test_rand_scalar_nonzero(&sk_d);
+        secp256k1_ecmult(&pj, &gj, &secp256k1_scalar_zero, &sk_d);
+        secp256k1_ge_set_gej_var(&pk_ge, &pj);
+
+        for (tc = 0; tc < 16 + test_count * 4; tc++) {
+            secp256k1_scalar k_nonce, r1, r2, check_k;
+            uint64_t ma[BK_SC_HALF_WORDS], mb[BK_SC_HALF_WORDS];
+            int sa = 0, sb = 0;
+
+            memset(&e_sc, 0, sizeof(e_sc));
+            if (tc == 0) {
+                e_sc.d[1] = 1; /* 2^64 */
+            } else if (tc == 1) {
+                e_sc.d[2] = 1; /* 2^128 */
+            } else if (tc == 2) {
+                e_sc.d[3] = 1; /* 2^192 */
+            } else if (tc == 3) {
+                e_sc.d[1] = 1; e_sc.d[0] = 1; /* 2^64 + 1 */
+            } else if (tc == 4) {
+                e_sc.d[1] = UINT64_MAX; e_sc.d[0] = UINT64_MAX; /* 2^128 - 1 */
+            } else if (tc == 5) {
+                e_sc.d[1] = 1;
+                secp256k1_scalar_mul(&e_sc, &e_sc, &lam); /* lambda * 2^64 */
+            } else if (tc == 6) {
+                e_sc.d[2] = 1;
+                secp256k1_scalar_mul(&e_sc, &e_sc, &lam); /* lambda * 2^128 */
+            } else if (tc == 7) {
+                /* 2^64 * small odd -> guarantees 64 trailing zeros in signed GLV half */
+                e_sc.d[1] = 3;
+            } else if (tc == 8) {
+                /* Negation of 2^64 * 3 -> exercises negative 64-bit zero-limb carry */
+                e_sc.d[1] = 3;
+                secp256k1_scalar_negate(&e_sc, &e_sc);
+            } else if (tc == 9) {
+                e_sc.d[2] = 5;
+                secp256k1_scalar_negate(&e_sc, &e_sc);
+            } else if (tc == 10) {
+                /* Small scalar 1: huge quotient in HGCD (triggers single-step / fallback paths) */
+                secp256k1_scalar_set_int(&e_sc, 1);
+            } else if (tc == 11) {
+                secp256k1_scalar_set_int(&e_sc, 2);
+            } else if (tc == 12) {
+                secp256k1_scalar_set_int(&e_sc, 1);
+                secp256k1_scalar_negate(&e_sc, &e_sc);
+            } else if (tc == 13) {
+                e_sc = lam;
+            } else if (tc == 14) {
+                secp256k1_scalar_negate(&e_sc, &lam);
+            } else if (tc == 15) {
+                /* Exact 2^64-aligned random scalar (low word == 0) */
+                test_rand_scalar_nonzero(&e_sc);
+                e_sc.d[0] = 0;
+                if (secp256k1_scalar_is_zero(&e_sc)) e_sc.d[1] = 1;
+            } else {
+                test_rand_scalar_nonzero(&e_sc);
+                if ((tc & 7) == 0) {
+                    e_sc.d[0] = 0;
+                    if (secp256k1_scalar_is_zero(&e_sc)) e_sc.d[1] = 1;
+                }
+            }
+
+            /* Verify GLV split and signed magnitudes. */
+            secp256k1_scalar_split_lambda(&r1, &r2, &e_sc);
+            secp256k1_scalar_mul(&check_k, &r2, &lam);
+            secp256k1_scalar_add(&check_k, &check_k, &r1);
+            CHECK_T(secp256k1_scalar_eq(&check_k, &e_sc), "glv word-aligned split eq", tc);
+            bk_scalar_split_lambda_mag(ma, &sa, mb, &sb, &e_sc);
+
+            /* Construct valid Schnorr-like equation R = k*G, s = k + e*d, and verify 4D == 1. */
+            test_rand_scalar_nonzero(&k_nonce);
+            if ((tc & 3) == 1) {
+                /* Force w = -v*s to also exercise 64-bit zero-limb word shifts in 4D verify. */
+                k_nonce.d[0] = 0;
+                if (secp256k1_scalar_is_zero(&k_nonce)) k_nonce.d[1] = 1;
+            }
+            secp256k1_ecmult(&rj, &gj, &secp256k1_scalar_zero, &k_nonce);
+            secp256k1_ge_set_gej_var(&r_ge, &rj);
+            secp256k1_scalar_mul(&s_val, &e_sc, &sk_d);
+            secp256k1_scalar_add(&s_val, &s_val, &k_nonce);
+
+            if (bk_scalar_eisenstein_hgcd(v1, v2, u1, u2, &v_sc, &e_sc)) {
+                secp256k1_scalar_mul(&w_sc, &v_sc, &s_val);
+                secp256k1_scalar_negate(&w_sc, &w_sc);
+                CHECK_T(bk_ecmult_verify_4d(&r_ge, &pk_ge, v1, v2, u1, u2, &w_sc) == 1, "verify_4d word-aligned ok", tc);
+            }
+        }
+    }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        test_count = (int)strtol(argv[1], NULL, 0);
+        if (test_count < 1) {
+            test_count = 1;
+        }
+    }
+    bk_testrand_init(argc > 2 ? argv[2] : NULL);
+
     BK_FN(selftest)();
     test_hash_wide();
     test_group();
