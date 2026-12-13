@@ -138,7 +138,7 @@ jobs:
         with:
           dockerfile: ./ci/linux-debian.Dockerfile
           scope: ${{ runner.arch }}-${{ needs.docker_cache.outputs.cache_scope }}
-          command: ./ci/ci.sh
+          command: ./ci/ci.sh && ./bk/ci/ci.sh
 
       - &PRINT_LOGS
         name: Print logs
@@ -482,7 +482,7 @@ jobs:
       - &CI_SCRIPT_ON_HOST
         name: CI script
         env: ${{ matrix.env_vars }}
-        run: ./ci/ci.sh
+        run: ./ci/ci.sh && ./bk/ci/ci.sh
 
       - &SYMBOL_CHECK_MACOS
         name: Symbol check
@@ -543,26 +543,35 @@ jobs:
         configuration:
           - job_name: 'x64 (MSVC): Windows (VS 2022, shared)'
             cmake_options: '-A x64 -DBUILD_SHARED_LIBS=ON'
+            bk_win_args: 'x64 cl'
             symbol_check: 'true'
           - job_name: 'x64 (MSVC): Windows (VS 2022, static)'
             cmake_options: '-A x64 -DBUILD_SHARED_LIBS=OFF'
+            bk_win_args: 'x64 cl'
           - job_name: 'x64 (MSVC): Windows (VS 2022, int128_struct)'
             cmake_options: '-A x64 -DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128_struct'
+            bk_win_args: 'x64 cl /DUSE_FORCE_WIDEMUL_INT128_STRUCT'
           - job_name: 'x64 (MSVC): Windows (VS 2022, int128_struct with __(u)mulh)'
             cmake_options: '-A x64 -DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128_struct'
             cpp_flags: '/DSECP256K1_MSVC_MULH_TEST_OVERRIDE'
+            bk_win_args: 'x64 cl /DUSE_FORCE_WIDEMUL_INT128_STRUCT /DSECP256K1_MSVC_MULH_TEST_OVERRIDE'
           - job_name: 'x86 (MSVC): Windows (VS 2022)'
             cmake_options: '-A Win32'
+            bk_win_args: 'x86 cl'
           - job_name: 'x64 (clang-cl): Windows (VS 2022, shared)'
             cmake_options: '-T ClangCL -DBUILD_SHARED_LIBS=ON'
+            bk_win_args: 'x64 clang-cl'
             symbol_check: 'true'
           - job_name: 'x64 (clang-cl): Windows (VS 2022, static)'
             cmake_options: '-T ClangCL -DBUILD_SHARED_LIBS=OFF'
+            bk_win_args: 'x64 clang-cl'
           - job_name: 'x64 (clang-cl): Windows (VS 2022, int128_struct)'
             cmake_options: '-T ClangCL -DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128_struct'
+            bk_win_args: 'x64 clang-cl /DUSE_FORCE_WIDEMUL_INT128_STRUCT'
           - job_name: 'x64 (clang-cl): Windows (VS 2022, int128_struct with __(u)mulh)'
             cmake_options: '-T ClangCL -DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128_struct'
             cpp_flags: '/DSECP256K1_MSVC_MULH_TEST_OVERRIDE'
+            bk_win_args: 'x64 clang-cl /DUSE_FORCE_WIDEMUL_INT128_STRUCT /DSECP256K1_MSVC_MULH_TEST_OVERRIDE'
 
     steps:
       - *CHECKOUT
@@ -594,6 +603,10 @@ jobs:
           build\bin\RelWithDebInfo\bench_internal.exe
           build\bin\RelWithDebInfo\bench.exe
 
+      - name: Check bk383/bk511
+        shell: cmd
+        run: bk\ci\ci_win.bat ${{ matrix.configuration.bk_win_args }}
+
   win64-native-headers:
     name: "x64 (MSVC): C++ (public headers)"
     # See: https://github.com/actions/runner-images#available-images.
@@ -607,6 +620,7 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           cl.exe -c -WX -TP include/*.h
+          cl.exe -c -WX -TP -Iinclude -Ibk/include bk/include/*.h
 
   cxx_fpermissive_debian:
     name: "C++ -fpermissive (entire project)"
@@ -645,6 +659,8 @@ jobs:
           command: |
             g++ -Werror include/*.h
             clang -Werror -x c++-header include/*.h
+            g++ -Werror -Iinclude -Ibk/include bk/include/*.h
+            clang -Werror -x c++-header -Iinclude -Ibk/include bk/include/*.h
 
   sage:
     name: "SageMath prover"
