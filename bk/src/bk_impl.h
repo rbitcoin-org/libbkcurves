@@ -90,6 +90,10 @@
 #include "selftest.h"
 #include "hsort_impl.h"
 
+#if !defined(BK_FIELD_H) || !defined(BK_SCALAR_H) || !defined(BK_GROUP_H) || !defined(BK_ECMULT_H)
+#error "bk/src must precede ../src in the include search path (-Isrc -I../src)"
+#endif
+
 #define BK_L BK_FE_BYTES
 
 /* SEC1 section 4.1.3 / FIPS 186 / RFC 6979 section 2.3.2 bits2int for

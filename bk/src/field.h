@@ -6,6 +6,7 @@
 
 #ifndef SECP256K1_FIELD_H
 #define SECP256K1_FIELD_H
+#define BK_FIELD_H
 
 #include "util.h"
 #include "bk_curve.h"

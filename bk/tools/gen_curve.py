@@ -1846,6 +1846,8 @@ def gen(name, C, lay, lay32, glv):
     w("#define BK_FE_K %d" % K)
     w("#define BK_FE_C 0x%xULL" % c)
     w("#define BK_FE_BYTES %d" % fe_bytes)
+    p_bytes = p.to_bytes(fe_bytes, "big")
+    w("#define BK_FE_P_BYTES { " + ", ".join("0x%02x" % b for b in p_bytes) + " }")
     w("")
     # Proven upper bound on half-delta divsteps for 0 <= g <= f <= 2^K:
     # floor((45907 * K + 26313) / 19929) from sipa/safegcd-bounds/genproofhd.md

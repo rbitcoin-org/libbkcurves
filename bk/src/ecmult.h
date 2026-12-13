@@ -6,6 +6,7 @@
 
 #ifndef SECP256K1_ECMULT_H
 #define SECP256K1_ECMULT_H
+#define BK_ECMULT_H
 
 #include "group.h"
 #include "scalar.h"

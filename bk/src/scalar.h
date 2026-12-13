@@ -6,6 +6,7 @@
 
 #ifndef SECP256K1_SCALAR_H
 #define SECP256K1_SCALAR_H
+#define BK_SCALAR_H
 
 #include "util.h"
 #include "bk_curve.h"
