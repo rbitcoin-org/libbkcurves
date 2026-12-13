@@ -43,6 +43,27 @@ SECP256K1_INLINE static uint64_t bk_umul128(uint64_t a, uint64_t b, uint64_t *hi
 #endif
 }
 
+#if defined(__has_feature)
+#  if __has_feature(memory_sanitizer)
+#    define BK_MSAN_ENABLED 1
+#  endif
+#endif
+
+/* Constant-time value barrier: prevents compilers (notably Clang at -O1 and
+ * on 32-bit targets) from proving a mask is {0, ~0} and turning bitwise
+ * selects into branches or secret-dependent pointers. Uses a zero-instruction
+ * register barrier on 64-bit GCC/Clang (except under MSan, where inline asm
+ * triggers shadow checks on secret inputs) and volatile elsewhere. */
+static SECP256K1_INLINE uint64_t bk_ct_barrier_u64(uint64_t x) {
+#if defined(SECP256K1_WIDEMUL_INT128) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && !defined(BK_MSAN_ENABLED)
+    __asm__ __volatile__("" : "+r"(x));
+    return x;
+#else
+    volatile uint64_t vx = x;
+    return vx;
+#endif
+}
+
 /* Constant-time 64-bit carry/borrow/zero helpers: on 64-bit targets use native
  * comparisons (single adc/sbb/cmp); on 32-bit targets use purely bitwise ops so
  * GCC/Clang never emit conditional jumps on 64-bit secret comparisons. */
@@ -129,13 +150,12 @@ static uint64_t bk_sc_sub(uint64_t *r, const uint64_t *a, const uint64_t *b) {
 
 /* Constant time: if a >= n, a -= n. Returns 1 if it subtracted. */
 static int bk_sc_reduce_once(uint64_t *a) {
-    uint64_t t[BK_SC_WORDS], mask;
-    volatile uint64_t vmask;
+    uint64_t t[BK_SC_WORDS], sub, mask;
     int i;
-    vmask = 0ULL - bk_sc_sub(t, a, bk_sc_n);
-    mask = vmask;
+    sub = bk_sc_sub(t, a, bk_sc_n);
+    mask = bk_ct_barrier_u64(0ULL - sub);
     for (i = 0; i < BK_SC_WORDS; i++) a[i] = (t[i] & mask) | (a[i] & ~mask);
-    return (int)(mask & 1);
+    return (int)sub;
 }
 
 SECP256K1_INLINE static void secp256k1_scalar_clear(secp256k1_scalar *r) {
@@ -361,12 +381,10 @@ static void secp256k1_scalar_mul(secp256k1_scalar *r, const secp256k1_scalar *a,
 
 static void secp256k1_scalar_negate(secp256k1_scalar *r, const secp256k1_scalar *a) {
     uint64_t t[BK_SC_WORDS], nonzero = 0;
-    volatile uint64_t vnonzero;
     int i;
     SECP256K1_SCALAR_VERIFY(a);
     for (i = 0; i < BK_SC_WORDS; i++) nonzero |= a->d[i];
-    vnonzero = bk_u64_nonzero_mask(nonzero);
-    nonzero = vnonzero;
+    nonzero = bk_ct_barrier_u64(bk_u64_nonzero_mask(nonzero));
     bk_sc_sub(t, bk_sc_n, a->d);
     for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = t[i] & nonzero;
     SECP256K1_SCALAR_VERIFY(r);
@@ -523,14 +541,19 @@ static int secp256k1_scalar_is_high(const secp256k1_scalar *a) {
 
 static int secp256k1_scalar_cond_negate(secp256k1_scalar *r, int flag) {
     secp256k1_scalar neg;
-    volatile int vflag = flag;
-    uint32_t f, nz;
     SECP256K1_SCALAR_VERIFY(r);
     secp256k1_scalar_negate(&neg, r);
     secp256k1_scalar_cmov(r, &neg, flag);
-    f = (uint32_t)vflag;
-    nz = (f | (0U - f)) >> 31;
-    return 1 - 2 * (int)nz;
+#if defined(SECP256K1_WIDEMUL_INT128)
+    return 2 * (flag == 0) - 1;
+#else
+    {
+        volatile int vflag = flag;
+        uint32_t f = (uint32_t)vflag;
+        uint32_t nz = (f | (0U - f)) >> 31;
+        return 1 - 2 * (int)nz;
+    }
+#endif
 }
 
 SECP256K1_INLINE static int secp256k1_scalar_eq(const secp256k1_scalar *a, const secp256k1_scalar *b) {
