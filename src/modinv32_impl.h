@@ -64,7 +64,8 @@ static void secp256k1_modinv32_normalize_30(secp256k1_modinv32_signed30 *r, int3
     const int32_t M30 = (int32_t)(UINT32_MAX >> 2);
     int32_t r0 = r->v[0], r1 = r->v[1], r2 = r->v[2], r3 = r->v[3], r4 = r->v[4],
             r5 = r->v[5], r6 = r->v[6], r7 = r->v[7], r8 = r->v[8];
-    volatile int32_t cond_add, cond_negate;
+    int32_t cond_negate;
+    volatile int32_t cond_add, vcond_negate;
 
 #ifdef VERIFY
     /* Verify that all limbs are in range (-2^30,2^30). */
@@ -92,7 +93,9 @@ static void secp256k1_modinv32_normalize_30(secp256k1_modinv32_signed30 *r, int3
     r6 += modinfo->modulus.v[6] & cond_add;
     r7 += modinfo->modulus.v[7] & cond_add;
     r8 += modinfo->modulus.v[8] & cond_add;
-    cond_negate = sign >> 31;
+    vcond_negate = sign >> 31;
+    /* Unsequenced reads to volatile variables are UB, so copy to a non-volatile variable first. */
+    cond_negate = vcond_negate;
     r0 = (r0 ^ cond_negate) - cond_negate;
     r1 = (r1 ^ cond_negate) - cond_negate;
     r2 = (r2 ^ cond_negate) - cond_negate;

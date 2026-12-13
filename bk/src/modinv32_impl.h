@@ -59,7 +59,8 @@ static int secp256k1_modinv32_mul_cmp_30(const secp256k1_modinv32_signed30 *a, i
 static void secp256k1_modinv32_normalize_30(secp256k1_modinv32_signed30 *r, int32_t sign, const secp256k1_modinv32_modinfo *modinfo) {
     const int32_t M30 = (int32_t)(UINT32_MAX >> 2);
     int32_t v[BK_MODINV32_LIMBS];
-    volatile int32_t cond_add, cond_negate;
+    int32_t cond_negate;
+    volatile int32_t cond_add, vcond_negate;
     int i;
 
 #ifdef VERIFY
@@ -76,7 +77,9 @@ static void secp256k1_modinv32_normalize_30(secp256k1_modinv32_signed30 *r, int3
     cond_add = v[BK_MODINV32_LIMBS - 1] >> 31;
     for (i = 0; i < BK_MODINV32_LIMBS; ++i) v[i] += modinfo->modulus.v[i] & cond_add;
 
-    cond_negate = sign >> 31;
+    vcond_negate = sign >> 31;
+    /* Unsequenced reads to volatile variables are UB, so copy to a non-volatile variable first. */
+    cond_negate = vcond_negate;
     for (i = 0; i < BK_MODINV32_LIMBS; ++i) v[i] = (v[i] ^ cond_negate) - cond_negate;
 
     for (i = 0; i < BK_MODINV32_LIMBS - 1; ++i) {
