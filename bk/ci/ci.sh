@@ -119,6 +119,34 @@ bk_compile() {
     fi
 }
 
+# 1. Build static libraries (bk383 and bk511) and verify symbol hygiene.
+for c in 383 511; do
+    bk_compile $BK_ALL_CFLAGS $BK_DEFS $BK_INC -c "src/bk${c}.c" -o "$B/bk${c}.o"
+    bk_compile $BK_ALL_CFLAGS $BK_DEFS $BK_INC -c "src/precomputed_ecmult_bk${c}.c" -o "$B/precomputed_ecmult_bk${c}.o"
+    bk_compile $BK_ALL_CFLAGS $BK_DEFS $BK_INC -c "src/precomputed_ecmult_gen_bk${c}.c" -o "$B/precomputed_ecmult_gen_bk${c}.o"
+    "$BK_AR" rcs "$B/libbk${c}.a" "$B/bk${c}.o" "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o"
+done
+
+if [ "$SYMBOL_CHECK" = "yes" ] && [ "$CXX_MODE" = "no" ]; then
+    for c in 383 511; do
+        # Check globally defined strong symbols in the static archive.
+        # Allow optional leading '_' (Mach-O / 32-bit COFF), MinGW PE-COFF
+        # .refptr.<sym> data stubs, and i686 PIC thunks.
+        BAD=$("$BK_NM" -g --defined-only "$B/libbk${c}.a" \
+            | awk '$2 ~ /^[ABDRST]$/ { print $3 }' \
+            | grep -v -E "^(\.refptr\.)?_?bk${c}_|^_?__x86\.get_pc_thunk\." || true)
+        if [ -n "$BAD" ]; then
+            echo "Unexpected exported symbols in libbk${c}.a: $BAD" >&2
+            exit 1
+        fi
+    done
+fi
+
+# Verify static archives link together cleanly against public headers only.
+bk_compile $BK_ALL_CFLAGS -DBK383_STATIC -DBK511_STATIC -Iinclude -I../include \
+    src/test_link.c "$B/libbk383.a" "$B/libbk511.a" -o "$B/test_link${EXE}"
+$WRAPPER_CMD "./$B/test_link${EXE}"
+
 # Helper to run bk383 and bk511 test commands in parallel (sequential under Wine
 # to avoid concurrent wineboot/wineserver races on first prefix creation).
 bk_run_pair() {
