@@ -54,11 +54,12 @@ the `L`-byte compressed point encoding (y-parity in bit 7 of byte 0), let
     `rand = hash_wide(NAME "/MuSig/aux", session_secrand) XOR seckey`
     (`L` bytes). Otherwise `rand = session_secrand` (`L` bytes).
   - Input message `M(i)` for `i in {0, 1}`:
-    `len1(rand) || rand || len1(ser(pk)) || ser(pk) || len1(aggpk) || aggpk || msg_flag || [be64(32) || msg32 if msg_flag==1] || be32(len(extra)) || extra || byte(i)`
-    where `len1(x)` is the 1-byte length of `x` (`L` for `rand`, `L` for
-    `ser(pk)`, `L` or `0` for `aggpk`), `aggpk` is `ser(Q)` (`L` bytes) if
-    `keyagg_cache != NULL` else empty, `msg_flag` is `1` if `msg32 != NULL`
-    else `0`, and `extra` is `extra_input32` (32 bytes) if non-NULL else empty.
+    `rand || len1(ser(pk)) || ser(pk) || len1(aggpk) || aggpk || msg_flag || [be64(32) || msg32 if msg_flag==1] || be32(len(extra)) || extra || byte(i)`
+    where `rand` is `L` bytes raw (matching BIP 327), `len1(x)` is the 1-byte
+    length of `x` (`L` for `ser(pk)`, `L` or `0` for `aggpk`), `aggpk` is
+    `ser(Q)` (`L` bytes) if `keyagg_cache != NULL` else empty, `msg_flag` is
+    `1` if `msg32 != NULL` else `0`, and `extra` is `extra_input32` (32 bytes)
+    if non-NULL else empty.
   - `k[i] = hash_to_scalar(NAME "/MuSig/nonce", M(i))`.
 - `noncecoef` `b`:
   `hash_to_scalar(NAME "/MuSig/noncecoef", ser_ext(R_agg[0]) || ser_ext(R_agg[1]) || ser(Q) || msg32)`.

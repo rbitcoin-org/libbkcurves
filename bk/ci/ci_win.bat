@@ -47,11 +47,16 @@ mkdir %B% || exit /b 1
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /c src\bk383.c /Fo%B%\bk383.obj || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /c src\bk511.c /Fo%B%\bk511.obj || goto fail
 
+lib.exe /nologo /OUT:%B%\bk383.lib %B%\bk383.obj %B%\precomputed_ecmult_bk383.obj %B%\precomputed_ecmult_gen_bk383.obj || goto fail
+lib.exe /nologo /OUT:%B%\bk511.lib %B%\bk511.obj %B%\precomputed_ecmult_bk511.obj %B%\precomputed_ecmult_gen_bk511.obj || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DBK383_STATIC /DBK511_STATIC /Iinclude /I..\include src\test_link.c %B%\bk383.lib %B%\bk511.lib /Fe%B%\test_link.exe /Fo%B%\ || goto fail
+
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DBK_CURVE=383 src\test_verify.c %B%\precomputed_ecmult_bk383.obj %B%\precomputed_ecmult_gen_bk383.obj /Fe%B%\test_verify_383.exe /Fo%B%\ || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DBK_CURVE=511 src\test_verify.c %B%\precomputed_ecmult_bk511.obj %B%\precomputed_ecmult_gen_bk511.obj /Fe%B%\test_verify_511.exe /Fo%B%\ || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DBK_CURVE=383 src\tests_exhaustive.c %B%\precomputed_ecmult_bk383.obj %B%\precomputed_ecmult_gen_bk383.obj /Fe%B%\test_exhaustive_383.exe /Fo%B%\ || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DBK_CURVE=511 src\tests_exhaustive.c %B%\precomputed_ecmult_bk511.obj %B%\precomputed_ecmult_gen_bk511.obj /Fe%B%\test_exhaustive_511.exe /Fo%B%\ || goto fail
 
+%B%\test_link.exe || goto fail
 %B%\test_field_383.exe || goto fail
 %B%\test_field_511.exe || goto fail
 %B%\test_field_256.exe || goto fail

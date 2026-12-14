@@ -95,7 +95,7 @@ static int nonce_function_bkschnorr_impl(
     piece[2] = msg;        len[2] = msglen;
     bk_hash_wide(hash_ctx, nonce, algo, algolen, piece, len, msglen ? 3 : 2);
     /* Clear top bit to match bip-bk-schnorr hash_to_scalar (8*BK_L - 1 bits).
-     * Both curve orders satisfy 2^(8*BK_L - 1) - n < 2^192 (bk383) / 2^256 (bk511),
+     * Both curve orders satisfy 2^(8*BK_L - 1) - n < 2^193 (bk383) / 2^256 (bk511),
      * so reducing mod n has statistical bias < 2^-190 / < 2^-254 (far below 2^-128). */
     nonce[0] &= 0x7f;
 
@@ -186,27 +186,21 @@ static int bk_schnorrsig_sign_internal(
         );
     } else {
         /* Fill with a non-zero sentinel before invoking a custom noncefp so we
-         * catch (in constant time) a 32-byte BIP340-style callback that leaves
-         * bytes [32, BK_L) untouched, or a callback that leaves either 32-byte
-         * half [0, 32) or [BK_L - 32, BK_L) all zero. */
+         * catch (in constant time) a 32-byte callback that leaves either
+         * [0, BK_L - 32) or [32, BK_L) untouched, or a callback that leaves
+         * either 32-byte half [0, 32) or [BK_L - 32, BK_L) all zero. */
         const unsigned char sentinel = 0xA5;
-        unsigned char tail_diff = 0;
-        int tail_ok, hi_ok, lo_ok;
-        size_t i;
+        int sentinel_ok, hi_ok, lo_ok;
 
         memset(nonce, sentinel, sizeof(nonce));
         ret &= !!noncefp(
             nonce, msg, msglen, seckey, pk_buf,
             bkschnorr_nonce_algo, sizeof(bkschnorr_nonce_algo) - 1, ndata
         );
-        for (i = 32; i < BK_L; i++) {
-            tail_diff |= (unsigned char)(nonce[i] ^ sentinel);
-        }
-        tail_ok = (tail_diff != 0);
-        secp256k1_memclear_explicit(&tail_diff, sizeof(tail_diff));
+        sentinel_ok = bk_custom_nonce_sentinel_ok_ct(nonce, sentinel);
         hi_ok = !secp256k1_is_zero_array(nonce, 32);
         lo_ok = !secp256k1_is_zero_array(nonce + BK_L - 32, 32);
-        ret &= tail_ok & hi_ok & lo_ok;
+        ret &= sentinel_ok & hi_ok & lo_ok;
     }
 
     secp256k1_scalar_set_bytes(&k, nonce, NULL);

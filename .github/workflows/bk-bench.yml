@@ -76,8 +76,9 @@ jobs:
           make B=build-pre CFLAGS="-O2" precompute-ecmult precompute-ecmult-gen
           python3 tools/gen_curve.py
           python3 tools/gen_testdata.py
+          python3 tools/gen_sigdata.py
           python3 tools/check_headers.py
-          git diff --exit-code src/curves/ src/testdata/bk383.h src/testdata/bk511.h src/testdata/secp256k1.h src/precomputed_ecmult_bk383.c src/precomputed_ecmult_bk511.c src/precomputed_ecmult_gen_bk383.c src/precomputed_ecmult_gen_bk511.c
+          git diff --exit-code src/curves/ src/testdata/bk383.h src/testdata/bk511.h src/testdata/secp256k1.h src/testdata/bk383_sigs.h src/testdata/bk511_sigs.h src/precomputed_ecmult_bk383.c src/precomputed_ecmult_bk511.c src/precomputed_ecmult_gen_bk383.c src/precomputed_ecmult_gen_bk511.c
           dirty=$(git status --porcelain src/)
           test -z "$dirty" || { printf 'Unexpected dirty/untracked files under bk/src/:\n%s\n' "$dirty"; exit 1; }
       - name: Check header co-inclusion (C89 & C++), archives, and symbol hygiene

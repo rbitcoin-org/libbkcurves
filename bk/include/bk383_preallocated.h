@@ -32,10 +32,22 @@ BK383_API size_t bk383_context_preallocated_size(
 
 /** Create a bk383 context object in caller-provided memory.
  *
+ *  The caller must provide a pointer to a rewritable contiguous block of
+ *  memory of size at least bk383_context_preallocated_size(flags) bytes,
+ *  suitably aligned to hold an object of any type.
+ *
+ *  The block of memory is exclusively owned by the created context object
+ *  during the lifetime of this context object, which begins with the call to
+ *  this function and ends when a call to bk383_context_preallocated_destroy
+ *  returns. During the lifetime of the context object, the caller is obligated
+ *  not to access this block of memory, i.e., the caller may not read or write
+ *  the memory, e.g., by copying the memory contents to a different location or
+ *  trying to create a second context object in the memory.
+ *
  *  Returns: pointer to newly created context object.
  *  In:      prealloc: pointer to a rewritable contiguous block of memory of
  *                     size at least bk383_context_preallocated_size(flags)
- *                     bytes, suitably aligned to hold an object of any type.
+ *                     bytes, as detailed above.
  *           flags:    which parts of the context to initialize.
  */
 BK383_API bk383_context *bk383_context_preallocated_create(
@@ -55,7 +67,12 @@ BK383_API size_t bk383_context_preallocated_clone_size(
 
 /** Copy a bk383 context object into caller-provided memory.
  *
- *  Cloning bk383_context_static is not possible.
+ *  The block of memory is exclusively owned by the created context object
+ *  during the lifetime of this context object; see
+ *  bk383_context_preallocated_create for details.
+ *
+ *  Cloning bk383_context_static is not possible, and should not be emulated by
+ *  the caller (e.g., using memcpy). Create a new context instead.
  *
  *  Returns: pointer to a newly created context object.
  *  Args:    ctx:      pointer to a context to copy (not bk383_context_static).
@@ -77,6 +94,11 @@ BK383_API bk383_context *bk383_context_preallocated_clone(
  *  bk383_context_preallocated_create or bk383_context_preallocated_clone.
  *  Passing a context created with bk383_context_create or bk383_context_clone
  *  results in undefined behavior; use bk383_context_destroy instead.
+ *
+ *  If required, it is the responsibility of the caller to deallocate the block
+ *  of memory properly after this function returns, e.g., by calling free on
+ *  the preallocated pointer given to bk383_context_preallocated_create or
+ *  bk383_context_preallocated_clone.
  *
  *  Args: ctx: pointer to a context to destroy, constructed using
  *             bk383_context_preallocated_create or

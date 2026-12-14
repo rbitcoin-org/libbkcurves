@@ -30,8 +30,8 @@ extern "C" {
  *  Out: nonce64: pointer to a 64-byte array to be filled by the function.
  *                Custom nonce functions MUST write the full 64 bytes with
  *                full-width entropy; bk511_schnorrsig_sign_custom rejects
- *                callbacks that leave bytes [32, 64) untouched or leave either
- *                32-byte half ([0, 32) or [32, 64)) all zero.
+ *                callbacks that leave bytes [0, 32) or [32, 64) untouched or
+ *                leave either 32-byte half ([0, 32) or [32, 64)) all zero.
  *  In:      msg: the message being signed. May be NULL only if msglen is 0.
  *        msglen: the length of the message.
  *         key64: pointer to a 64-byte secret key (will not be NULL).

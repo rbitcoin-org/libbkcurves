@@ -149,6 +149,11 @@ if [ "$SYMBOL_CHECK" = "yes" ] && [ "$CXX_MODE" = "no" ]; then
     done
 fi
 
+# Verify static archives link together cleanly against public headers only.
+bk_compile $BK_ALL_CFLAGS -DBK383_STATIC -DBK511_STATIC -Iinclude -I../include \
+    src/test_link.c "$B/libbk383.a" "$B/libbk511.a" -o "$B/test_link${EXE}"
+$WRAPPER_CMD "./$B/test_link${EXE}"
+
 # 2. Build and run unit tests (field, verify/API, exhaustive).
 for c in 383 511 256; do
     bk_compile $BK_ALL_CFLAGS $BK_INC -DBK_CURVE=${c} src/tests.c -o "$B/test_field_${c}${EXE}"

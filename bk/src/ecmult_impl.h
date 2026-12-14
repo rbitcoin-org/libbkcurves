@@ -579,6 +579,7 @@ static int bk_eisenstein_wnaf3_ops(uint16_t *ops, int *max_bit, const uint64_t a
             unsigned int idx = (unsigned int)(((a[0] & 7) << 3) | (b[0] & 7));
             bk_si3_sub_i8(a, bk_eis_wnaf3_lut[idx].d0);
             bk_si3_sub_i8(b, bk_eis_wnaf3_lut[idx].d1);
+            VERIFY_CHECK(cnt < 64 && pos < 256);
             ops[cnt++] = (uint16_t)((pos << 8) | bk_eis_wnaf3_lut[idx].code);
             pos += 3;
             a[0] = (a[0] >> 3) | (a[1] << 61);
@@ -610,6 +611,7 @@ static int bk_eisenstein_wnaf3_ops(uint16_t *ops, int *max_bit, const uint64_t a
                 }
             }
             idx = (unsigned int)((((uint64_t)A & 7) << 3) | ((uint64_t)B & 7));
+            VERIFY_CHECK(cnt < 64 && pos < 256);
             ops[cnt++] = (uint16_t)((pos << 8) | bk_eis_wnaf3_lut[idx].code);
             A = (A - bk_eis_wnaf3_lut[idx].d0) >> 3;
             B = (B - bk_eis_wnaf3_lut[idx].d1) >> 3;
@@ -639,6 +641,7 @@ static int bk_eisenstein_wnaf3_ops(uint16_t *ops, int *max_bit, const uint64_t a
             unsigned int idx = (unsigned int)(((a[0] & 7) << 3) | (b[0] & 7));
             bk_si3_sub_i8(a, bk_eis_wnaf3_lut[idx].d0);
             bk_si3_sub_i8(b, bk_eis_wnaf3_lut[idx].d1);
+            VERIFY_CHECK(cnt < 64 && pos < 256);
             ops[cnt++] = (uint16_t)((pos << 8) | bk_eis_wnaf3_lut[idx].code);
             pos += 3;
             a[0] = (a[0] >> 3) | (a[1] << 61);
@@ -971,6 +974,10 @@ static int bk_ecmult_verify_4d(
     int b_R, b_P, b_g, r_pos, p_pos, g_cnt = 0, g_pos = 0;
     uint64_t ma[BK_SC_HALF_WORDS], mb[BK_SC_HALF_WORDS];
     int sa, sb, bits, i, j;
+    /* bk_scalar_eisenstein_hgcd bounds inputs to BK_SC_SPLIT_G4 + 3 bits; each
+     * w=3 op advances pos by >= 3, so <= 180 bits guarantees cnt <= 60 < 64
+     * and pos < 256 (fits in uint16_t high byte). */
+    STATIC_ASSERT(BK_SC_SPLIT_G4 + 3 <= 180);
 
     /* 1. Build sparse 2D Eisenstein w=3 ops for R and P, and sparse sorted G ops. */
     r_pos = bk_eisenstein_wnaf3_ops(r_ops, &b_R, v1, v2) - 1;

@@ -28,8 +28,9 @@ All scalar hashes use paired BIP340 tagged SHA-256 hashes (matching
 `bip-bk-schnorr`): take the first `L` bytes of
 `TaggedSHA256(tag "/0", msg) || TaggedSHA256(tag "/1", msg)`, clear bit 7 of
 byte 0 (so the integer lies in `[0, 2^(8*L - 1))`), and reject `0` or values
-`>= n` for strict BIP 352 compliance (rejection probability `< 2^-190` for
-`bk383` and `< 2^-254` for `bk511`):
+`>= n` (same rejection rule as BIP 352, adapted to full xy keys and `L`-byte
+paired tagged hashes; rejection probability `< 2^-190` for `bk383` and
+`< 2^-254` for `bk511`):
 
 - **Inputs hash**: base tag `BK_NAME "/SilentPayments/Inputs"`, message
   `outpoint_smallest36 || ser_compressed(A_sum)`.

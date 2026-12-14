@@ -77,6 +77,10 @@ typedef struct bk511_ecdsa_signature {
  * Returns: 1 if a nonce was successfully generated. 0 will cause signing to
  *          fail.
  * Out:     nonce64:   pointer to a 64-byte array to be filled by the function.
+ *                     Custom nonce functions MUST write the full 64 bytes;
+ *                     32-byte callbacks such as upstream
+ *                     secp256k1_nonce_function_rfc6979 are NOT compatible and
+ *                     will be rejected if they leave either half untouched.
  * In:      msg64:     the 64-byte message hash being signed (will not be NULL).
  *          key64:     pointer to a 64-byte secret key (will not be NULL).
  *          algo16:    pointer to a 16-byte array describing the signature
@@ -256,12 +260,29 @@ BK511_API void bk511_context_destroy(
 ) BK511_ARG_NONNULL(1);
 
 /** Set a callback function to be called when an illegal argument is passed to
- *  an API call.
+ *  an API call. It will only trigger for violations that are mentioned
+ *  explicitly in the header.
+ *
+ *  The philosophy is that these shouldn't be dealt with through a specific
+ *  return value, as calling code should not have branches to deal with the case
+ *  that this code itself is broken.
+ *
+ *  On the other hand, during debug stage, one would want to be informed about
+ *  such mistakes, and the default (crashing) may be inadvisable. Should this
+ *  callback return instead of crashing, the return value and output arguments
+ *  of the API function call are undefined. Moreover, the same API call may
+ *  trigger the callback again in this case.
+ *
+ *  When this function has not been called (or called with fun==NULL), then the
+ *  default callback will be used. The library provides a default callback which
+ *  writes the message to stderr and calls abort.
  *
  *  Args: ctx:  pointer to a context object (not bk511_context_static).
  *  In:   fun:  pointer to a function to call when an illegal argument is
  *              passed to the API (NULL restores the default callback).
  *        data: opaque pointer to pass to fun, must be NULL for default.
+ *
+ *  See also bk511_context_set_error_callback.
  */
 BK511_API void bk511_context_set_illegal_callback(
     bk511_context *ctx,
@@ -272,10 +293,21 @@ BK511_API void bk511_context_set_illegal_callback(
 /** Set a callback function to be called when an internal consistency check
  *  fails.
  *
+ *  The default callback writes an error message to stderr and calls abort
+ *  to abort the program.
+ *
+ *  This can only trigger in case of a hardware failure, miscompilation,
+ *  memory corruption, serious bug in the library, or other error that would
+ *  result in undefined behaviour. It will not trigger due to mere incorrect
+ *  usage of the API (see bk511_context_set_illegal_callback for that). After
+ *  this callback returns, anything may happen, including crashing.
+ *
  *  Args: ctx:  pointer to a context object (not bk511_context_static).
  *  In:   fun:  pointer to a function to call when an internal error occurs
  *              (NULL restores the default callback).
  *        data: opaque pointer to pass to fun, must be NULL for default.
+ *
+ *  See also bk511_context_set_illegal_callback.
  */
 BK511_API void bk511_context_set_error_callback(
     bk511_context *ctx,
@@ -283,7 +315,13 @@ BK511_API void bk511_context_set_error_callback(
     const void *data
 ) BK511_ARG_NONNULL(1);
 
-/** A pointer to a function implementing SHA256's internal compression function.
+/** A pointer to a function implementing SHA256's internal compression
+ *  function.
+ *
+ *  This function processes one or more contiguous 64-byte message blocks and
+ *  updates the internal SHA256 state accordingly. The function is not
+ *  responsible for counting consumed blocks or bytes, nor for performing
+ *  padding.
  *
  * In/Out: state:    pointer to eight 32-bit words representing the current
  *                   internal state; updated in place.
@@ -300,8 +338,32 @@ typedef void (*bk511_sha256_compression_function)(
 /** Set a callback function to override the internal SHA256 compression
  *  function.
  *
- *  The provided function is tested against known SHA256 digests; invokes the
- *  context's illegal callback on any mismatch.
+ *  This installs a callback to replace the built-in block-compression step
+ *  used by the library's internal SHA256 implementation. The provided callback
+ *  must exactly implement the effect of n_blocks repeated applications of the
+ *  SHA256 compression function.
+ *
+ *  The callback processes secrets such as secret keys, so it must run in
+ *  constant time with respect to its input and must not keep or log it.
+ *
+ *  This API exists to support environments that wish to route the SHA256
+ *  compression step through a hardware-accelerated or otherwise specialized
+ *  implementation. It is NOT meant for replacing SHA256 with a different hash
+ *  function.
+ *
+ *  Since auxiliary functions exposed by the library via a function pointer
+ *  such as bk511_nonce_function_default do not take a context object, they
+ *  will not use the callback when called directly from user code. (But they
+ *  will use the callback when called from other library functions that do take
+ *  a context object, e.g., when noncefp==NULL or
+ *  noncefp==bk511_nonce_function_default is passed as an argument to
+ *  bk511_ecdsa_sign.)
+ *
+ *  Note: The provided function is tested against a set of known SHA256
+ *  digests; invokes the context's illegal callback on any mismatch (which
+ *  aborts by default), in order to catch basic misbehavior early. This is NOT
+ *  a substitute for having proper test coverage of the supplied function
+ *  outside this library.
  *
  *  Args: ctx:            pointer to a context object (not
  *                        bk511_context_static).
@@ -461,6 +523,11 @@ BK511_API int bk511_ecdsa_signature_serialize_compact(
  *  Args:    ctx:       pointer to a context object.
  *  In:      sig:       the signature being verified.
  *           msghash64: the 64-byte message hash being verified.
+ *                      The verifier must make sure to apply a cryptographic
+ *                      hash function to the message by itself and not accept
+ *                      an msghash64 value directly. Otherwise, it would be
+ *                      easy to create a "valid" signature without knowledge of
+ *                      the secret key.
  *           pubkey:    pointer to an initialized public key to verify with.
  *
  *  Per SEC1 section 4.1.3 / FIPS 186, msghash64 is truncated to its leftmost
@@ -647,6 +714,30 @@ BK511_API BK511_WARN_UNUSED_RESULT int bk511_ec_pubkey_tweak_mul(
  *  Args: ctx:    pointer to a context object (not bk511_context_static).
  *  In:   seed32: pointer to a 32-byte random seed (NULL resets to initial
  *                state).
+ *
+ *  While bk511 code is written and tested to be constant-time no matter what
+ *  secret values are, it is possible that a compiler may output code which is
+ *  not, and also that the CPU may not emit the same radio frequencies or draw
+ *  the same amount of power for all values. Randomization of the context
+ *  shields against side-channel observations which aim to exploit
+ *  secret-dependent behaviour in certain computations which involve secret
+ *  keys.
+ *
+ *  It is highly recommended to call this function on contexts returned from
+ *  bk511_context_create or bk511_context_clone (or from the corresponding
+ *  functions in bk511_preallocated.h) before using these contexts to call API
+ *  functions that perform computations involving secret keys, e.g., signing
+ *  and public key generation. It is possible to call this function more than
+ *  once on the same context, and doing so before every few computations
+ *  involving secret keys is recommended as a defense-in-depth measure.
+ *  Randomization of the static context bk511_context_static is not supported.
+ *
+ *  Currently, the random seed is mainly used for blinding multiplications of a
+ *  secret scalar with the elliptic curve base point. Multiplications of this
+ *  kind are performed by those API functions which are documented to require a
+ *  context that is not bk511_context_static (as a rule of thumb, functions
+ *  taking a secret key or keypair, except ECDH which multiplies a caller
+ *  point rather than the base point).
  */
 BK511_API BK511_WARN_UNUSED_RESULT int bk511_context_randomize(
     bk511_context *ctx,
