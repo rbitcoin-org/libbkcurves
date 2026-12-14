@@ -1,0 +1,157 @@
+#!/bin/sh
+# CI driver for bk383/bk511 mirroring upstream ci/ci.sh environment variables.
+set -eux
+
+export LC_ALL=C
+
+BK_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$BK_DIR"
+
+B="build-ci"
+cleanup() {
+    rm -rf "$BK_DIR/$B" "$BK_DIR/bk-make.log"
+}
+trap cleanup EXIT
+rm -rf "$B"
+mkdir -p "$B"
+
+HOST="${HOST:-}"
+WRAPPER_CMD="${WRAPPER_CMD:-}"
+WERROR_CFLAGS="${WERROR_CFLAGS:-}"
+ECMULTWINDOW="${ECMULTWINDOW:-15}"
+WIDEMUL="${WIDEMUL:-auto}"
+WITH_VALGRIND="${WITH_VALGRIND:-no}"
+CTIMETESTS="${CTIMETESTS:-no}"
+SYMBOL_CHECK="${SYMBOL_CHECK:-no}"
+BUILD="${BUILD:-check}"
+CFLAGS_IN="${CFLAGS:-}"
+CPPFLAGS_IN="${CPPFLAGS:-}"
+
+# Select compiler, archiver, and nm (respecting HOST cross-compilers).
+if [ -n "${CC:-}" ]; then
+    BK_CC="$CC"
+elif [ -n "$HOST" ]; then
+    BK_CC="${HOST}-gcc"
+else
+    BK_CC="cc"
+fi
+
+if [ -n "${AR:-}" ]; then
+    BK_AR="$AR"
+elif [ -n "$HOST" ] && command -v "${HOST}-ar" >/dev/null 2>&1; then
+    BK_AR="${HOST}-ar"
+else
+    BK_AR="ar"
+fi
+
+if [ -n "${NM:-}" ]; then
+    BK_NM="$NM"
+elif [ -n "$HOST" ] && command -v "${HOST}-nm" >/dev/null 2>&1; then
+    BK_NM="${HOST}-nm"
+else
+    BK_NM="nm"
+fi
+
+EXE=""
+case "$HOST" in
+    *mingw*) EXE=".exe" ;;
+esac
+
+# Detect C++ -fpermissive mode vs strict C89 mode.
+CXX_MODE="no"
+case "$BK_CC $CFLAGS_IN $CPPFLAGS_IN" in
+    *g++*|*clang++*|*-fpermissive*|*SECP256K1_CPLUSPLUS_TEST_OVERRIDE*)
+        CXX_MODE="yes"
+        ;;
+esac
+
+# Default optimization level if CFLAGS doesn't specify one.
+OPT_FLAG=""
+case " $CFLAGS_IN " in
+    *" -O"*) ;;
+    *) OPT_FLAG="-O2" ;;
+esac
+
+if [ "$CXX_MODE" = "yes" ]; then
+    BK_WARN="-Wall -Wextra -Wno-long-long -Wno-unused-function"
+else
+    BK_WARN="-std=c89 -pedantic -Wall -Wextra $WERROR_CFLAGS -Wno-long-long -Wno-unused-function"
+fi
+
+# Map WIDEMUL override.
+BK_WIDE=""
+case "$WIDEMUL" in
+    int64)         BK_WIDE="-DUSE_FORCE_WIDEMUL_INT64" ;;
+    int128_struct) BK_WIDE="-DUSE_FORCE_WIDEMUL_INT128_STRUCT" ;;
+    int128)        BK_WIDE="-DUSE_FORCE_WIDEMUL_INT128" ;;
+    auto|"")       BK_WIDE="" ;;
+    *)             echo "Unknown WIDEMUL=$WIDEMUL" >&2; exit 1 ;;
+esac
+
+# Map enabled modules.
+BK_MODS=""
+
+# Detect MSan.
+MSAN_ACTIVE="no"
+case "$CFLAGS_IN" in
+    *-fsanitize=memory*) MSAN_ACTIVE="yes" ;;
+esac
+
+BK_DEFS="-DECMULT_WINDOW_SIZE=${ECMULTWINDOW} $BK_MODS"
+BK_INC="-Isrc -I../src"
+BK_ALL_CFLAGS="$OPT_FLAG $CFLAGS_IN $CPPFLAGS_IN $BK_WIDE $BK_WARN"
+
+# Helper to compile and ignore known snapshot compiler ICEs (matching ci/ci.sh).
+bk_compile() {
+    rc=0
+    $BK_CC "$@" > "$BK_DIR/bk-make.log" 2>&1 || rc=$?
+    cat "$BK_DIR/bk-make.log"
+    if [ "$rc" -ne 0 ]; then
+        case "$BK_CC" in
+            *snapshot*)
+                if grep -q -e "internal compiler error:" -e "PLEASE submit a bug report" "$BK_DIR/bk-make.log"; then
+                    echo "Ignoring snapshot compiler ICE in bk/ci/ci.sh"
+                    exit 0
+                fi
+                ;;
+        esac
+        exit "$rc"
+    fi
+}
+
+# Helper to run bk383 and bk511 test commands in parallel (sequential under Wine
+# to avoid concurrent wineboot/wineserver races on first prefix creation).
+bk_run_pair() {
+    cmd383="$1"
+    cmd511="$2"
+    case "$WRAPPER_CMD" in
+        *wine*)
+            $cmd383
+            $cmd511
+            return 0
+            ;;
+    esac
+    log383="$B/run_383.log"
+    log511="$B/run_511.log"
+    $cmd383 >"$log383" 2>&1 &
+    pid383=$!
+    $cmd511 >"$log511" 2>&1 &
+    pid511=$!
+    rc383=0
+    wait "$pid383" || rc383=$?
+    rc511=0
+    wait "$pid511" || rc511=$?
+    cat "$log383"
+    cat "$log511"
+    rm -f "$log383" "$log511"
+    [ "$rc383" -eq 0 ] && [ "$rc511" -eq 0 ]
+}
+
+# Build and run field/modinv/Jacobi/scalar/group unit tests.
+for c in 383 511 256; do
+    bk_compile $BK_ALL_CFLAGS $BK_INC -DBK_CURVE=${c} src/tests.c -o "$B/test_field_${c}${EXE}"
+done
+bk_run_pair "$WRAPPER_CMD ./$B/test_field_383${EXE}" "$WRAPPER_CMD ./$B/test_field_511${EXE}"
+$WRAPPER_CMD "./$B/test_field_256${EXE}"
+
+echo "bk/ci/ci.sh: all checks passed"
