@@ -189,6 +189,10 @@ done
 bk_run_pair "$WRAPPER_CMD ./$B/test_field_383${EXE}" "$WRAPPER_CMD ./$B/test_field_511${EXE}"
 $WRAPPER_CMD "./$B/test_field_256${EXE}"
 
+EX_ORD=19
+if [ -n "$WRAPPER_CMD" ]; then
+    EX_ORD=7
+fi
 for c in 383 511; do
     bk_compile $BK_ALL_CFLAGS $BK_DEFS $BK_INC -DBK_CURVE=${c} src/test_verify.c \
         "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
@@ -198,9 +202,12 @@ for c in 383 511; do
         "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
         -o "$B/test_exhaustive_${c}${EXE}"
 
+    bk_compile $BK_ALL_CFLAGS $BK_DEFS $BK_INC -DBK_CURVE=${c} -DEXHAUSTIVE_TEST_ORDER=${EX_ORD} \
+        src/tests_exhaustive.c -o "$B/test_exhaustive_order_${c}${EXE}"
 done
 bk_run_pair "$WRAPPER_CMD ./$B/test_verify_383${EXE}" "$WRAPPER_CMD ./$B/test_verify_511${EXE}"
 bk_run_pair "$WRAPPER_CMD ./$B/test_exhaustive_383${EXE}" "$WRAPPER_CMD ./$B/test_exhaustive_511${EXE}"
+bk_run_pair "$WRAPPER_CMD ./$B/test_exhaustive_order_383${EXE}" "$WRAPPER_CMD ./$B/test_exhaustive_order_511${EXE}"
 
 # 3. Run constant-time tests (MSan or Valgrind) when requested.
 if [ "$CTIMETESTS" = "yes" ] && [ "$CXX_MODE" = "no" ]; then

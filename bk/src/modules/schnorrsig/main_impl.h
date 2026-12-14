@@ -301,10 +301,9 @@ int BK_FN(schnorrsig_verify)(
     size_t msglen,
     const BK_PUBKEY *pubkey
 ) {
-    secp256k1_scalar s, e, v, w;
+    secp256k1_scalar s, e;
     secp256k1_ge pk, rge;
     unsigned char pk_enc[BK_L];
-    uint64_t v1[3], v2[3], u1[3], u2[3];
     int over;
 
     VERIFY_CHECK(ctx != NULL);
@@ -326,14 +325,20 @@ int BK_FN(schnorrsig_verify)(
 
     bk_schnorrsig_challenge(secp256k1_get_hash_context(ctx), &e, sig, pk_enc, msg, msglen);
 
+#ifndef EXHAUSTIVE_TEST_ORDER
     /* Fast path: 4D Eisenstein-Antipa-GLV verification.
      * R == s*G - e*P  <=>  v*R + u*P + (-v*s)*G == O  for v != 0 (mod n), u = v*e. */
-    if (!secp256k1_scalar_is_zero(&e) &&
-        bk_scalar_eisenstein_hgcd(v1, v2, u1, u2, &v, &e)) {
-        secp256k1_scalar_mul(&w, &v, &s);
-        secp256k1_scalar_negate(&w, &w);
-        return bk_ecmult_verify_4d(&rge, &pk, v1, v2, u1, u2, &w);
+    {
+        secp256k1_scalar v, w;
+        uint64_t v1[3], v2[3], u1[3], u2[3];
+        if (!secp256k1_scalar_is_zero(&e) &&
+            bk_scalar_eisenstein_hgcd(v1, v2, u1, u2, &v, &e)) {
+            secp256k1_scalar_mul(&w, &v, &s);
+            secp256k1_scalar_negate(&w, &w);
+            return bk_ecmult_verify_4d(&rge, &pk, v1, v2, u1, u2, &w);
+        }
     }
+#endif
 
     return bk_schnorr_verify_2d(&rge, &pk, &e, &s);
 }

@@ -69,6 +69,7 @@ jobs:
           make B=build-sp BK_MODULES="-DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SILENTPAYMENTS" CFLAGS="-O2" check build-sp/bk383.o build-sp/bk511.o
           make B=build-pre CFLAGS="-O2" precompute-ecmult precompute-ecmult-gen
           python3 tools/gen_curve.py
+          python3 tools/gen_exhaustive_groups.py
           python3 tools/gen_testdata.py
           python3 tools/gen_sigdata.py
           python3 tools/check_headers.py
@@ -255,3 +256,25 @@ jobs:
           name: bench-windows-msvc
           path: bk/bench-windows-msvc.txt
           if-no-files-found: warn
+
+  fuzz-and-exhaustive:
+    name: ubuntu-24.04 EXHAUSTIVE_TEST_ORDER + libFuzzer smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check all EXHAUSTIVE_TEST_ORDER configs (-DVERIFY)
+        working-directory: bk
+        run: make B=build-ex-orders CFLAGS="-O2 -DVERIFY -Werror" check-exhaustive-orders
+      - name: Standalone ASan/UBSan smoke-fuzz (14 targets)
+        working-directory: bk
+        run: make B=build-fuzz-smoke CFLAGS="-O2 -fsanitize=address,undefined -Werror" check-fuzz
+      - name: Clang libFuzzer + ASan/UBSan smoke-fuzz (14 targets)
+        working-directory: bk
+        run: |
+          make B=build-fuzz-lf CC=clang fuzz-libfuzzer
+          for f in build-fuzz-lf/fuzz-lf/fuzz_*; do
+            case "$f" in *.o) continue ;; esac
+            echo "=== libFuzzer smoke: $f ==="
+            "./$f" -runs=1500 -max_total_time=5
+          done

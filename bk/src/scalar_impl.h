@@ -9,6 +9,11 @@
 
 #include "scalar.h"
 #include "util.h"
+
+#if defined(EXHAUSTIVE_TEST_ORDER)
+#include "scalar_low_impl.h"
+#else
+
 #if defined(SECP256K1_WIDEMUL_INT128)
 #include "int128.h"
 #include "int128_impl.h"
@@ -1122,5 +1127,7 @@ static int bk_scalar_eisenstein_hgcd(
     }
     return 1;
 }
+
+#endif /* !defined(EXHAUSTIVE_TEST_ORDER) */
 
 #endif /* SECP256K1_SCALAR_IMPL_H */

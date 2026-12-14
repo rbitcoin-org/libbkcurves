@@ -16,13 +16,25 @@
 #include "ecmult.h"
 #include "precomputed_ecmult.h"
 
+#if defined(EXHAUSTIVE_TEST_ORDER)
+/* We need to lower WINDOW_A for small-order groups so precomputed odd multiples
+ * [1*P, 3*P, ..., (2^(WINDOW_A-1)-1)*P] never hit infinity. */
+#  if EXHAUSTIVE_TEST_ORDER > 16
+#    define WINDOW_A 4
+#  elif EXHAUSTIVE_TEST_ORDER > 4
+#    define WINDOW_A 3
+#  else
+#    define WINDOW_A 2
+#  endif
+#else
 /* Window for the per-call tables of the non-generator point. With Co-Z table
  * generation (4M+2S per entry), window 6 pays off for bk511's 255-bit half
  * scalars; 5 remains optimal for bk383's 191-bit half scalars. */
-#if BK_CURVE == 511
-#define WINDOW_A 6
-#else
-#define WINDOW_A 5
+#  if BK_CURVE == 511
+#    define WINDOW_A 6
+#  else
+#    define WINDOW_A 5
+#  endif
 #endif
 
 #define WNAF_BITS BK_SC_HALF_BITS
@@ -953,6 +965,7 @@ static int bk_wnaf_half_emit(
     return max_bit;
 }
 
+#ifndef EXHAUSTIVE_TEST_ORDER
 /* 4D Eisenstein-Antipa-GLV verification with 2D w=3 Z[w]-wNAF: returns 1 iff
  *   (v1 + v2*lam)*R + (u1 + u2*lam)*P + w*G == infinity.
  * All scalar chunks are ~129 bits (bk511) / ~97 bits (bk383). */
@@ -1100,6 +1113,7 @@ static int bk_ecmult_verify_4d(
 
     return secp256k1_gej_is_infinity(&r);
 }
+#endif /* !defined(EXHAUSTIVE_TEST_ORDER) */
 
 static size_t secp256k1_strauss_scratch_size(size_t n_points) {
     static const size_t point_size = (sizeof(secp256k1_ge) + sizeof(secp256k1_fe)) * ECMULT_TABLE_SIZE(WINDOW_A) + sizeof(struct secp256k1_strauss_point_state) + sizeof(secp256k1_gej) + sizeof(secp256k1_scalar);

@@ -15,17 +15,24 @@
 #include "util.h"
 
 static void secp256k1_ecmult_gen_compute_table(secp256k1_ge_storage *table, const secp256k1_ge *gen, int blocks, int teeth, int spacing) {
-    size_t points = ((size_t)1) << (teeth - 1);
-    size_t points_total = points * (size_t)blocks;
-    secp256k1_ge *prec = (secp256k1_ge *)checked_malloc(&default_error_callback, points_total * sizeof(*prec));
-    secp256k1_gej *ds = (secp256k1_gej *)checked_malloc(&default_error_callback, (size_t)teeth * sizeof(*ds));
-    secp256k1_gej *vs = (secp256k1_gej *)checked_malloc(&default_error_callback, points_total * sizeof(*vs));
+    size_t points;
+    size_t points_total;
+    secp256k1_ge *prec;
+    secp256k1_gej *ds;
+    secp256k1_gej *vs;
     secp256k1_gej u;
     size_t vs_pos = 0;
     secp256k1_scalar half;
     int block, i;
 
-    VERIFY_CHECK(points_total > 0);
+    CHECK(blocks > 0);
+    CHECK(teeth > 0);
+    points = ((size_t)1) << (teeth - 1);
+    points_total = points * (size_t)blocks;
+    CHECK(points_total > 0);
+    prec = (secp256k1_ge *)checked_malloc(&default_error_callback, points_total * sizeof(*prec));
+    ds = (secp256k1_gej *)checked_malloc(&default_error_callback, (size_t)teeth * sizeof(*ds));
+    vs = (secp256k1_gej *)checked_malloc(&default_error_callback, points_total * sizeof(*vs));
 
     /* u is the running power of two times gen we're working with, initially gen/2. */
     secp256k1_scalar_half(&half, &secp256k1_scalar_one);
@@ -81,7 +88,7 @@ static void secp256k1_ecmult_gen_compute_table(secp256k1_ge_storage *table, cons
             }
         }
     }
-    VERIFY_CHECK(vs_pos == points_total);
+    CHECK(vs_pos == points_total);
 
     /* Convert all points simultaneously from secp256k1_gej to secp256k1_ge. */
     secp256k1_ge_set_all_gej_var(prec, vs, points_total);

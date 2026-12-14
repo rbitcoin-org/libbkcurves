@@ -23,6 +23,10 @@
  * ecmult_const_xonly, and ecmult on the real bk383/bk511 curve.
  */
 
+#ifdef EXHAUSTIVE_TEST_ORDER
+#include "tests_exhaustive_order_impl.h"
+#else
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -929,3 +933,5 @@ int main(void) {
     printf("%s: all exhaustive tests passed\n", BK_NAME);
     return EXIT_SUCCESS;
 }
+
+#endif /* !defined(EXHAUSTIVE_TEST_ORDER) */
