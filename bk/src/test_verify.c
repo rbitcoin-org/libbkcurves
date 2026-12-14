@@ -2487,6 +2487,55 @@ static void test_schnorrsig_api(void) {
     CHECK_T(test_sha256_count > 0, "custom sha256 verify used", 0);
     BK_FN(context_set_sha256_compression)(ctx, NULL);
 
+    /* Regression test for schoolbook fe_sqr top-limb carry > TOPM + 256 (M-2/F1):
+     * valid curve points whose Y^4 triggers a high top-limb carry in gej_double
+     * and bk_ecmult_eis8_raw must not abort -DVERIFY builds. */
+    {
+#if BK_CURVE == 383
+        static const unsigned char crafted_uncomp[1 + 2 * BK_L] = {
+            0x04, 0x40, 0x74, 0x70, 0xfd, 0x9d, 0xe7, 0xe3, 0xd2, 0xfe, 0x6c, 0xdd,
+            0x2c, 0x1e, 0x40, 0x97, 0x27, 0x52, 0x0b, 0x91, 0x3a, 0x4b, 0x20, 0x64,
+            0x01, 0x91, 0xfc, 0x0d, 0x8a, 0x4a, 0x07, 0xae, 0x33, 0xbe, 0xe9, 0xfe,
+            0xcf, 0x13, 0xbd, 0x68, 0x2f, 0x14, 0x2d, 0xb7, 0x7f, 0xa2, 0x11, 0xa9,
+            0x53, 0x47, 0xa3, 0x73, 0x7e, 0xe1, 0x3d, 0x43, 0x4e, 0x1f, 0x57, 0xe5,
+            0xaf, 0x35, 0x53, 0x12, 0x51, 0x14, 0xbc, 0xa0, 0x0d, 0xc8, 0x6b, 0x98,
+            0xc0, 0xf0, 0x46, 0xb5, 0x1a, 0x3d, 0x46, 0x20, 0x83, 0x4e, 0x6e, 0x0c,
+            0x8a, 0x52, 0x2f, 0x5f, 0xe9, 0x86, 0xab, 0xf9, 0x45, 0x9e, 0xc1, 0x9c,
+            0xf1
+        };
+#else
+        static const unsigned char crafted_uncomp[1 + 2 * BK_L] = {
+            0x04, 0x20, 0xf4, 0xb5, 0xa9, 0xb2, 0x0f, 0xc4, 0xfd, 0xb0, 0xca, 0x17,
+            0x87, 0xde, 0xbc, 0xad, 0x12, 0x2d, 0xd6, 0x91, 0x7c, 0xc7, 0xbf, 0xb8,
+            0xd6, 0xba, 0xb9, 0x2a, 0x86, 0x50, 0xc5, 0xb0, 0x1d, 0x9f, 0xca, 0x73,
+            0x3c, 0xe9, 0xc6, 0x86, 0xb3, 0xf9, 0x73, 0xea, 0xed, 0xf8, 0xe9, 0x09,
+            0xe2, 0xe2, 0xd6, 0x43, 0x39, 0x3a, 0xad, 0x52, 0x54, 0xba, 0x9b, 0x55,
+            0xde, 0xcc, 0xd3, 0x66, 0x9d, 0x58, 0x5f, 0xbb, 0x23, 0x43, 0x23, 0xfa,
+            0x64, 0xd5, 0xb9, 0x08, 0x47, 0x42, 0x0b, 0x39, 0x59, 0x29, 0xd1, 0xfa,
+            0x2a, 0x71, 0x47, 0x53, 0x52, 0xd6, 0x9a, 0x24, 0xc0, 0x59, 0x0e, 0x13,
+            0x2f, 0xdb, 0x71, 0xbe, 0x02, 0x6a, 0x1b, 0xe2, 0xaa, 0x4c, 0xe4, 0x25,
+            0x6f, 0x59, 0x43, 0xe2, 0xc6, 0xd9, 0x81, 0x05, 0x6c, 0x34, 0xf0, 0x39,
+            0x25, 0x29, 0xce, 0x6d, 0x53, 0xfa, 0xda, 0xaa, 0xe1
+        };
+#endif
+        BK_PUBKEY cpk;
+        secp256k1_ge cge;
+        secp256k1_gej cgej, cdbl;
+        unsigned char csig[2 * BK_L], cmsg[32];
+        size_t clen = BK_L;
+
+        CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &cpk, crafted_uncomp, sizeof(crafted_uncomp)) == 1, "crafted pt parse", 0);
+        CHECK_T(secp256k1_pubkey_load(ctx, &cge, &cpk) == 1, "crafted pt load", 0);
+        secp256k1_gej_set_ge(&cgej, &cge);
+        secp256k1_gej_double(&cdbl, &cgej);
+        CHECK_T(!secp256k1_gej_is_infinity(&cdbl), "crafted pt gej_double", 0);
+        memset(csig, 0, sizeof(csig));
+        CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, csig, &clen, &cpk, BK_EC_COMPRESSED) == 1 && clen == BK_L, "crafted pt ser", 0);
+        csig[2 * BK_L - 1] = 1;
+        memset(cmsg, 0x42, sizeof(cmsg));
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, csig, cmsg, sizeof(cmsg), &cpk) == 0, "crafted pt schnorr verify no VERIFY abort", 0);
+    }
+
     /* Direct check of bk_schnorr_verify_2d cold fallback (including e == 0 edge case)
      * using freshly parsed compressed R values WITHOUT normalizing r_ge.y afterward,
      * explicitly covering both principal-root and negated-root y parities. */
@@ -5131,6 +5180,76 @@ static void test_silentpayments_api(void) {
         CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc off-curve sum pk returns 0", 0);
         sum_bad = sum; memset(&sum_bad.data[5 + 2 * BK_L], 0, BK_L);
         CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc zero inhash returns 0", 0);
+        /* Non-canonical coordinates (>= p or top bit set) must return 0 without VERIFY abort. */
+        sum_bad = sum; memset(&sum_bad.data[5], 0xff, 2 * BK_L);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc 0xff sum pk returns 0", 0);
+        {
+            secp256k1_ge_storage s_orig, s_tamper;
+            secp256k1_ge pt_small;
+            secp256k1_fe fx;
+            int k;
+            memcpy(&s_orig, &sum.data[5], sizeof(s_orig));
+            s_tamper = s_orig;
+#if defined(SECP256K1_WIDEMUL_INT64)
+            s_tamper.x.n[BK_FE_WORDS - 1] |= ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1)));
+#else
+            s_tamper.x.n[BK_FE_WORDS - 1] |= ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1)));
+#endif
+            sum_bad = sum; memcpy(&sum_bad.data[5], &s_tamper, sizeof(s_tamper));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc x|2^K sum pk returns 0", 0);
+
+            s_tamper = s_orig;
+#if defined(SECP256K1_WIDEMUL_INT64)
+            s_tamper.y.n[BK_FE_WORDS - 1] |= ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1)));
+#else
+            s_tamper.y.n[BK_FE_WORDS - 1] |= ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1)));
+#endif
+            sum_bad = sum; memcpy(&sum_bad.data[5], &s_tamper, sizeof(s_tamper));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc y|2^K sum pk returns 0", 0);
+
+            /* Construct a real on-curve point with x < BK_FE_C, then store x + p < 2^K. */
+            for (k = 1; k < 64; k++) {
+                secp256k1_fe_set_int(&fx, k);
+                if (secp256k1_ge_set_xo_var(&pt_small, &fx, 0)) {
+                    secp256k1_fe_normalize_var(&pt_small.x);
+                    secp256k1_fe_normalize_var(&pt_small.y);
+                    break;
+                }
+            }
+            CHECK_T(k < 64, "sp small-x point found", 0);
+            secp256k1_ge_to_storage(&s_tamper, &pt_small);
+            {
+                unsigned int small_x = (unsigned int)s_tamper.x.n[0];
+#if defined(SECP256K1_WIDEMUL_INT64)
+                for (k = 0; k < BK_FE_WORDS - 1; k++) s_tamper.x.n[k] = 0xffffffffUL;
+                s_tamper.x.n[BK_FE_WORDS - 1] = ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1))) - 1;
+                s_tamper.x.n[0] -= (uint32_t)(BK_FE_C - 1 - small_x);
+#else
+                for (k = 0; k < BK_FE_WORDS - 1; k++) s_tamper.x.n[k] = UINT64_MAX;
+                s_tamper.x.n[BK_FE_WORDS - 1] = ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1))) - 1;
+                s_tamper.x.n[0] -= (uint64_t)(BK_FE_C - 1 - small_x);
+#endif
+            }
+            sum_bad = sum; memcpy(&sum_bad.data[5], &s_tamper, sizeof(s_tamper));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc x+p alias sum pk returns 0", 0);
+
+            /* Also test non-canonical y == p and y == p + 1 (< 2^K). */
+            s_tamper = s_orig;
+#if defined(SECP256K1_WIDEMUL_INT64)
+            for (k = 0; k < BK_FE_WORDS - 1; k++) s_tamper.y.n[k] = 0xffffffffUL;
+            s_tamper.y.n[BK_FE_WORDS - 1] = ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1))) - 1;
+            s_tamper.y.n[0] -= (uint32_t)(BK_FE_C - 1);
+#else
+            for (k = 0; k < BK_FE_WORDS - 1; k++) s_tamper.y.n[k] = UINT64_MAX;
+            s_tamper.y.n[BK_FE_WORDS - 1] = ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1))) - 1;
+            s_tamper.y.n[0] -= (uint64_t)(BK_FE_C - 1);
+#endif
+            sum_bad = sum; memcpy(&sum_bad.data[5], &s_tamper, sizeof(s_tamper));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc y==p sum pk returns 0", 0);
+            s_tamper.y.n[0] += 1;
+            sum_bad = sum; memcpy(&sum_bad.data[5], &s_tamper, sizeof(s_tamper));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc y==p+1 sum pk returns 0", 0);
+        }
 
         /* Deterministic zero-hash tests for the negligible-probability (< 2^-190)
          * hash-to-scalar failure cleanup paths via a local mock SHA-256 context. */

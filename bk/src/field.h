@@ -208,7 +208,7 @@ static void secp256k1_fe_get_bytes(unsigned char *r, const secp256k1_fe *a);
  */
 #define secp256k1_fe_negate(r, a, m) ASSERT_INT_CONST_AND_DO(m, secp256k1_fe_negate_unchecked(r, a, m))
 
-/** Like secp256k1_fe_negate_unchecked but m is not checked to be an integer constant expression.
+/** Like secp256k1_fe_negate but m is not checked to be an integer constant expression.
  *
  * Should not be called directly outside of tests.
  */
@@ -301,7 +301,8 @@ static void secp256k1_fe_sqr(secp256k1_fe *r, const secp256k1_fe *a);
  * On input, a must be a valid field element with magnitude<=8; r need not be initialized.
  * If sqrt(a) exists, performs {r = sqrt(a)} and returns 1.
  * Otherwise, sqrt(-a) exists. The function performs {r = sqrt(-a)} and returns 0.
- * The resulting value represented by r will be a square itself.
+ * Note: for bk383 and bk511 (p = 3 mod 8), (p+1)/4 is odd, so on return 0 the
+ * resulting value r need not itself be a square (unlike secp256k1).
  * Variables r and a must not point to the same object.
  * On output, r will have magnitude 1 but will not be normalized.
  */
@@ -387,5 +388,14 @@ static void bk_fe_mul_low(secp256k1_fe *r, const secp256k1_fe *a, const secp256k
 /** Fast squaring when a has limbs <= 3*M+256 (top <= 4*TOPM). Falls back to
  *  secp256k1_fe_sqr on layouts/backends without a specialized implementation. */
 static void bk_fe_sqr_low(secp256k1_fe *r, const secp256k1_fe *a);
+
+/** Repeated squaring r = r^(2^n) (n >= 1) for low-magnitude inputs (same limb
+ *  bounds as bk_fe_sqr_low). */
+static void bk_fe_sqr_n(secp256k1_fe *r, int n);
+
+/** Checked conversion from untrusted secp256k1_fe_storage. Returns 1 and sets
+ *  normalized r iff all padding bits above BK_FE_K are zero and the decoded
+ *  integer is strictly less than p; returns 0 otherwise without aborting. */
+static int bk_fe_from_storage_checked(secp256k1_fe *r, const secp256k1_fe_storage *a);
 
 #endif /* SECP256K1_FIELD_H */

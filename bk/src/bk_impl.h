@@ -73,6 +73,7 @@
 
 #include <string.h>
 
+#include "assumptions.h"
 #include "bk_curve.h"
 #include "checkmem.h"
 #include "util.h"
@@ -90,7 +91,7 @@
 #include "selftest.h"
 #include "hsort_impl.h"
 
-#if !defined(BK_FIELD_H) || !defined(BK_SCALAR_H) || !defined(BK_GROUP_H) || !defined(BK_ECMULT_H)
+#if !defined(BK_FIELD_H) || !defined(BK_SCALAR_H) || !defined(BK_GROUP_H) || !defined(BK_ECMULT_H) || !defined(BK_SCRATCH_H)
 #error "bk/src must precede ../src in the include search path (-Isrc -I../src)"
 #endif
 

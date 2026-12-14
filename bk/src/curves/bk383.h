@@ -11,6 +11,7 @@
 #define BK_FE_N 15
 #define BK_FE_R 26
 #define BK_FE_TOP 19
+#define BK_FE_FRESH_TOP_EXCESS 256UL
 #define BK_FE_FOLD 0xcedea80ULL /* 2^(R*N) mod p */
 #define BK_FE_WORDS 12
 #define BK_FE_NEG_BORROW 0
@@ -25,6 +26,7 @@
 #define BK_FE_N 7
 #define BK_FE_R 55
 #define BK_FE_TOP 53
+#define BK_FE_FRESH_TOP_EXCESS 867675904ULL
 #define BK_FE_FOLD 0x676f54ULL /* 2^(R*N) mod p */
 #define BK_FE_WORDS 6
 #define BK_FE_P_LIMBS {0x007fffffffe6242bULL, 0x007fffffffffffffULL, 0x007fffffffffffffULL, 0x007fffffffffffffULL, 0x007fffffffffffffULL, 0x007fffffffffffffULL, 0x001fffffffffffffULL}

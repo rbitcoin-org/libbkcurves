@@ -282,13 +282,13 @@ static void test_field(void) {
             CHECK_T(secp256k1_fe_equal(&ref, &got), "mul_low regime1 alias", 0);
 
             /* Regime 2 max: a[0..N-2] <= 5*M/2+256, a[N-1] <= 5*TOPM/2+256;
-             * b[0..N-2] <= 5*M+512, b[N-1] <= 5*TOPM+512. */
+             * b[0..N-2] <= 5*M+768, b[N-1] <= 5*TOPM+3*BK_FE_FRESH_TOP_EXCESS. */
             for (j = 0; j < BK_FE_N - 1; j++) {
                 a_hi.n[j] = (5 * BK_FE_M) / 2 + 256;
-                b_hi.n[j] = 5 * BK_FE_M + 512;
+                b_hi.n[j] = 5 * BK_FE_M + 768;
             }
             a_hi.n[BK_FE_N - 1] = (5 * BK_FE_TOPM) / 2 + 256;
-            b_hi.n[BK_FE_N - 1] = 5 * BK_FE_TOPM + 512;
+            b_hi.n[BK_FE_N - 1] = 5 * BK_FE_TOPM + 3 * BK_FE_FRESH_TOP_EXCESS;
 #ifdef VERIFY
             a_hi.magnitude = 2; a_hi.normalized = 0;
             b_hi.magnitude = 3; b_hi.normalized = 0;
@@ -941,6 +941,112 @@ static void test_group_bytes(void) {
         secp256k1_ge_to_bytes_ext(buf, &cur);
         secp256k1_ge_from_bytes_ext(&out, buf);
         CHECK_T(secp256k1_ge_eq_var(&cur, &out), "ge_to/from_bytes_ext pt", i);
+    }
+
+    /* Checked untrusted storage decoding: valid G succeeds; all-0xff, top-bit-set
+     * (x | 2^K, y | 2^K), and modular aliases (x + p, y + p < 2^K) must return 0
+     * cleanly in both release and VERIFY builds. */
+    {
+        secp256k1_ge_storage s_orig, s_bad;
+        secp256k1_ge pt_small, out_pt;
+        secp256k1_fe fx;
+        unsigned char raw[2 * BK_FE_BYTES];
+        int k;
+
+        secp256k1_ge_to_bytes(raw, &g);
+        CHECK_T(bk_ge_from_bytes_checked(&out_pt, raw) == 1 && secp256k1_ge_eq_var(&out_pt, &g), "ge_from_bytes_checked G", 0);
+
+        memset(raw, 0xff, sizeof(raw));
+        CHECK_T(bk_ge_from_bytes_checked(&out_pt, raw) == 0, "ge_from_bytes_checked 0xff", 0);
+
+        secp256k1_ge_to_storage(&s_orig, &g);
+        s_bad = s_orig;
+#if defined(SECP256K1_WIDEMUL_INT64)
+        s_bad.x.n[BK_FE_WORDS - 1] |= ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1)));
+#else
+        s_bad.x.n[BK_FE_WORDS - 1] |= ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1)));
+#endif
+        memcpy(raw, &s_bad, sizeof(raw));
+        CHECK_T(bk_ge_from_bytes_checked(&out_pt, raw) == 0, "ge_from_bytes_checked x|2^K", 0);
+
+        s_bad = s_orig;
+#if defined(SECP256K1_WIDEMUL_INT64)
+        s_bad.y.n[BK_FE_WORDS - 1] |= ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1)));
+#else
+        s_bad.y.n[BK_FE_WORDS - 1] |= ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1)));
+#endif
+        memcpy(raw, &s_bad, sizeof(raw));
+        CHECK_T(bk_ge_from_bytes_checked(&out_pt, raw) == 0, "ge_from_bytes_checked y|2^K", 0);
+
+        /* Find a valid on-curve point with tiny x < BK_FE_C so x + p < 2^K. */
+        for (k = 1; k < 64; k++) {
+            secp256k1_fe_set_int(&fx, k);
+            if (secp256k1_ge_set_xo_var(&pt_small, &fx, 0)) {
+                secp256k1_fe_normalize_var(&pt_small.x);
+                secp256k1_fe_normalize_var(&pt_small.y);
+                break;
+            }
+        }
+        CHECK_T(k < 64, "find small-x point", 0);
+        secp256k1_ge_to_storage(&s_orig, &pt_small);
+        /* Construct x + p in storage words: since p = 2^K - C, x + p = (2^K - 1) - (C - 1 - x). */
+        s_bad = s_orig;
+#if defined(SECP256K1_WIDEMUL_INT64)
+        for (k = 0; k < BK_FE_WORDS - 1; k++) s_bad.x.n[k] = 0xffffffffUL;
+        s_bad.x.n[BK_FE_WORDS - 1] = ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1))) - 1;
+        s_bad.x.n[0] -= (uint32_t)(BK_FE_C - 1 - s_orig.x.n[0]);
+#else
+        for (k = 0; k < BK_FE_WORDS - 1; k++) s_bad.x.n[k] = UINT64_MAX;
+        s_bad.x.n[BK_FE_WORDS - 1] = ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1))) - 1;
+        s_bad.x.n[0] -= (uint64_t)(BK_FE_C - 1 - s_orig.x.n[0]);
+#endif
+        memcpy(raw, &s_bad, sizeof(raw));
+        CHECK_T(bk_ge_from_bytes_checked(&out_pt, raw) == 0, "ge_from_bytes_checked x+p alias", 0);
+
+        /* Also test exact y == p and y == p + 1 (non-canonical y < 2^K). */
+        s_bad = s_orig;
+#if defined(SECP256K1_WIDEMUL_INT64)
+        for (k = 0; k < BK_FE_WORDS - 1; k++) s_bad.y.n[k] = 0xffffffffUL;
+        s_bad.y.n[BK_FE_WORDS - 1] = ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1))) - 1;
+        s_bad.y.n[0] -= (uint32_t)(BK_FE_C - 1);
+#else
+        for (k = 0; k < BK_FE_WORDS - 1; k++) s_bad.y.n[k] = UINT64_MAX;
+        s_bad.y.n[BK_FE_WORDS - 1] = ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1))) - 1;
+        s_bad.y.n[0] -= (uint64_t)(BK_FE_C - 1);
+#endif
+        memcpy(raw, &s_bad, sizeof(raw));
+        CHECK_T(bk_ge_from_bytes_checked(&out_pt, raw) == 0, "ge_from_bytes_checked y==p", 0);
+        s_bad.y.n[0] += 1;
+        memcpy(raw, &s_bad, sizeof(raw));
+        CHECK_T(bk_ge_from_bytes_checked(&out_pt, raw) == 0, "ge_from_bytes_checked y==p+1", 0);
+    }
+
+    /* secp256k1_gej_double must accept full group.h bounds: mag(z)=1 (limbs up to 2*M)
+     * and mag(y)=4 (limbs up to 8*M) without violating bk_fe_mul_low preconditions. */
+    {
+        secp256k1_gej a, d1, d2;
+        secp256k1_ge g1, g2;
+        secp256k1_fe z_hi, y_hi;
+        secp256k1_gej_set_ge(&a, &g);
+        secp256k1_gej_double_var(&d1, &a, NULL);
+        secp256k1_ge_set_gej_var(&g1, &d1);
+
+        /* Z = get_bounds(1) (non-zero, mag 1, limbs = 2*M), X = G.x * Z^2,
+         * Y = 8*p - (G.y * Z^3) -> rescale so (X, Y, Z) represents -G (so 2*(-G) == -(2*G)),
+         * or negate twice to represent +G with mag(y) == 4 and limbs ~ 8*M. */
+        secp256k1_fe_get_bounds(&z_hi, 1);
+        secp256k1_fe_sqr(&a.x, &z_hi);           /* Z^2 */
+        secp256k1_fe_mul(&y_hi, &a.x, &z_hi);    /* Z^3 */
+        secp256k1_fe_mul(&a.x, &a.x, &g.x);      /* G.x * Z^2 (mag 1) */
+        secp256k1_fe_mul(&y_hi, &y_hi, &g.y);    /* G.y * Z^3 (mag 1) */
+        secp256k1_fe_negate(&y_hi, &y_hi, 1);    /* -G.y * Z^3 (mag 2) */
+        secp256k1_fe_negate(&y_hi, &y_hi, 3);    /* +G.y * Z^3 (mag 4, limbs ~ 8*M) */
+        a.y = y_hi;
+        a.z = z_hi;
+        a.infinity = 0;
+        secp256k1_gej_double(&d2, &a);
+        secp256k1_ge_set_gej_var(&g2, &d2);
+        CHECK_T(secp256k1_ge_eq_var(&g1, &g2), "gej_double high-limb z(mag1) y(mag4)", 0);
     }
 }
 #endif

@@ -194,17 +194,20 @@ SECP256K1_INLINE static uint32_t secp256k1_scalar_get_bits_var(const secp256k1_s
     }
 }
 
-/* Reduce a 2*WORDS-word value below 2^(2*BITS) modulo n, in constant time.
- * Each round replaces hi*2^BITS + lo by lo + hi*NC. NC is below
- * 2^(BITS/2 + 2) for both curves, so three rounds leave a value below 2n
- * (gen_curve.py does not need to check this: tests.c covers the maximum
- * product (n-1)^2), and one conditional subtraction finishes. */
+/* Reduce a 2*WORDS-word value below 2^(2*BITS) = 2^(128*WORDS - 2) modulo n,
+ * in constant time. Each round replaces hi*2^BITS + lo by lo + hi*NC. NC is
+ * below 2^(BITS/2 + 2) for both curves, so three rounds leave a value below 2n
+ * (tests.c covers the maximum product (n-1)^2), and one conditional subtraction
+ * finishes. */
 static void secp256k1_scalar_reduce_wide(secp256k1_scalar *r, const uint64_t *w) {
     uint64_t v[2 * BK_SC_WORDS], hi[BK_SC_WORDS + 1];
     int round, i, j, hilen;
+    STATIC_ASSERT(BK_SC_BITS == 64 * BK_SC_WORDS - 1);
+    STATIC_ASSERT(BK_SC_BYTES == 8 * BK_SC_WORDS);
+    VERIFY_CHECK((w[2 * BK_SC_WORDS - 1] >> 62) == 0);
     for (i = 0; i < 2 * BK_SC_WORDS; i++) v[i] = w[i];
-    /* Round 0: hi has at most BK_SC_WORDS + 1 words (w < 2^(2*64*WORDS)).
-     * Round 1: hi has at most BK_SC_NC_WORDS + 2 words.
+    /* Round 0: hi has at most BK_SC_WORDS words (w < 2^(2*BITS) => w >> BITS < 2^BITS).
+     * Round 1: hi has at most BK_SC_NC_WORDS + 1 words.
      * Round 2: hi has at most 2 words. */
     for (round = 0; round < 3; round++) {
         if (round == 0) hilen = BK_SC_WORDS;
@@ -256,6 +259,7 @@ static void secp256k1_scalar_set_bytes(secp256k1_scalar *r, const unsigned char 
     over = bk_sc_reduce_once(w);
     bk_sc_reduce_once(w);
     for (i = 0; i < BK_SC_WORDS; i++) r->d[i] = w[i];
+    secp256k1_memclear_explicit(w, sizeof(w));
     if (overflow) *overflow = over;
     SECP256K1_SCALAR_VERIFY(r);
 }
@@ -662,9 +666,9 @@ static void bk_scalar_split_lambda_signed(uint64_t r1[BK_EIS_W], uint64_t r2[BK_
     cy = 0;
     for (i = 0; i < BK_EIS_W; i++) {
         uint64_t s1 = p1[i] + p2[i];
-        uint64_t c1 = bk_u64_add_carry(p1[i], p2[i], s1);
+        uint64_t carry1 = bk_u64_add_carry(p1[i], p2[i], s1);
         uint64_t s2 = s1 + cy;
-        cy = c1 | bk_u64_add_carry(s1, cy, s2);
+        cy = carry1 | bk_u64_add_carry(s1, cy, s2);
         p1[i] = s2;
     }
     bw = 0;
@@ -947,6 +951,27 @@ SECP256K1_INLINE static int bk_si3_to_mag(uint64_t mag[3], const uint64_t x[3]) 
     }
 }
 
+/* Reconstruct scalar (x0 + x1*lambda) mod n from two signed 3-word two's-complement integers. */
+static void bk_scalar_from_eis3(secp256k1_scalar *r, const uint64_t x0[3], const uint64_t x1[3]) {
+    static const uint64_t c_lambda[BK_SC_WORDS] = BK_SC_LAMBDA;
+    uint64_t m0[3], m1[3], prod[2 * BK_SC_WORDS];
+    secp256k1_scalar s0, s1lam;
+    int sgn0, sgn1, k;
+    sgn0 = bk_si3_to_mag(m0, x0);
+    sgn1 = bk_si3_to_mag(m1, x1);
+
+    bk_sc_mul_wide(prod, m1, 3, c_lambda, BK_SC_WORDS);
+    for (k = BK_SC_WORDS + 3; k < 2 * BK_SC_WORDS; k++) prod[k] = 0;
+    secp256k1_scalar_reduce_wide(&s1lam, prod);
+    if (sgn1 < 0) secp256k1_scalar_negate(&s1lam, &s1lam);
+
+    for (k = 0; k < 3; k++) s0.d[k] = m0[k];
+    for (; k < BK_SC_WORDS; k++) s0.d[k] = 0;
+    if (sgn0 < 0) secp256k1_scalar_negate(&s0, &s0);
+
+    secp256k1_scalar_add(r, &s0, &s1lam);
+}
+
 /* Given scalar e != 0, compute quarter-width signed 3-word two's-complement
  * integers v1, v2, u1, u2 (all |.| < 2^(BK_SC_SPLIT_G4 + 3)) and
  * v_out = (v1 + v2*lambda) mod n != 0 such that:
@@ -960,7 +985,6 @@ static int bk_scalar_eisenstein_hgcd(
 {
     static const uint64_t c_a1[BK_SC_HALF_WORDS] = BK_SC_A1;
     static const uint64_t c_neg_b1[BK_SC_HALF_WORDS] = BK_SC_NEG_B1;
-    static const uint64_t c_lambda[BK_SC_WORDS] = BK_SC_LAMBDA;
     uint64_t buf_a0[2][BK_EIS_W], buf_a1[2][BK_EIS_W], buf_b0[2][BK_EIS_W], buf_b1[2][BK_EIS_W];
     uint64_t buf_ta0[2][BK_EIS_TW], buf_ta1[2][BK_EIS_TW], buf_tb0[2][BK_EIS_TW], buf_tb1[2][BK_EIS_TW];
     uint64_t *a0 = buf_a0[0], *a1 = buf_a1[0], *b0 = buf_b0[0], *b1 = buf_b1[0];
@@ -1044,6 +1068,13 @@ static int bk_scalar_eisenstein_hgcd(
             q0 = bk_dround(qf0);
             q1 = bk_dround(qf1);
             if (q0 == 0 && q1 == 0) break;
+            /* Guard signed 64-bit multiplies before computing nu*:
+             * |q| <= 2^20 and |u| <= cur_mu < 2^48 could otherwise exceed INT64_MAX. */
+            if (steps > 0) {
+                int64_t qmax = bk_i64abs(q0);
+                if (bk_i64abs(q1) > qmax) qmax = bk_i64abs(q1);
+                if ((double)qmax * (double)cur_mu >= 562949953421312.0) break; /* 2^49 */
+            }
             nu10r = u00r - (q0 * u10r - q1 * u10i);
             nu10i = u00i - (q0 * u10i + q1 * (u10r - u10i));
             nu11r = u01r - (q0 * u11r - q1 * u11i);
@@ -1101,29 +1132,20 @@ static int bk_scalar_eisenstein_hgcd(
     if ((tb0[0] | tb0[1] | tb0[2] | tb1[0] | tb1[1] | tb1[2]) == 0) return 0;
 
     {
-        uint64_t v1_mag[3], v2_mag[3];
-        uint64_t prod[2 * BK_SC_WORDS];
-        secp256k1_scalar v1s, v2lam;
-        int sv1, sv2;
+        secp256k1_scalar u_sc, ve;
         for (k = 0; k < 3; k++) {
             u1[k] = b0[k]; u2[k] = b1[k];
             v1[k] = tb0[k]; v2[k] = tb1[k];
         }
-        sv1 = bk_si3_to_mag(v1_mag, tb0);
-        sv2 = bk_si3_to_mag(v2_mag, tb1);
-
-        /* Compute v_out = (sv1*v1_mag + sv2*v2_mag*lambda) mod n using 3-word multiply. */
-        bk_sc_mul_wide(prod, v2_mag, 3, c_lambda, BK_SC_WORDS);
-        for (k = BK_SC_WORDS + 3; k < 2 * BK_SC_WORDS; k++) prod[k] = 0;
-        secp256k1_scalar_reduce_wide(&v2lam, prod);
-        if (sv2 < 0) secp256k1_scalar_negate(&v2lam, &v2lam);
-
-        for (k = 0; k < 3; k++) v1s.d[k] = v1_mag[k];
-        for (; k < BK_SC_WORDS; k++) v1s.d[k] = 0;
-        if (sv1 < 0) secp256k1_scalar_negate(&v1s, &v1s);
-
-        secp256k1_scalar_add(v_out, &v1s, &v2lam);
+        bk_scalar_from_eis3(v_out, tb0, tb1);
         if (secp256k1_scalar_is_zero(v_out)) return 0;
+
+        /* Exact algebraic post-check: verify (v1 + v2*lambda)*e == (u1 + u2*lambda) (mod n)
+         * so 4D verification soundness does not depend on floating-point rounding or
+         * intermediate truncation invariants. */
+        bk_scalar_from_eis3(&u_sc, b0, b1);
+        secp256k1_scalar_mul(&ve, v_out, e);
+        if (!secp256k1_scalar_eq(&ve, &u_sc)) return 0;
     }
     return 1;
 }

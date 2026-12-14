@@ -6,6 +6,7 @@
 
 #ifndef SECP256K1_SCRATCH_H
 #define SECP256K1_SCRATCH_H
+#define BK_SCRATCH_H 1
 
 #include "bk_curve.h"
 #include "util.h"

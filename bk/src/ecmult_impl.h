@@ -105,6 +105,7 @@ static void secp256k1_ecmult_odd_multiples_table(size_t n, secp256k1_ge *pre_a, 
     for (i = 1; i < n; i++) {
         secp256k1_fe h, dy12, c, d, w1, w2, a2, wsum;
         secp256k1_fe_sub(&h, &px, &dx, 1);       /* H = X1 - X2 (<= 6) */
+        VERIFY_CHECK(!secp256k1_fe_normalizes_to_zero_var(&h));
         secp256k1_fe_sub(&dy12, &py, &dy, 1);    /* Y1 - Y2 (<= 5) */
         secp256k1_fe_sqr(&c, &h);                /* C = H^2 (1) */
         secp256k1_fe_mul(&w1, &px, &c);          /* W1 = X1*C (1) */
@@ -678,6 +679,7 @@ static void bk_zaddc(
 {
     secp256k1_fe h, f, g, c, w1, w2, d, e, h3, a2, wsum, u, x3, y3, x4, y4;
     bk_fe_sub_m1_reduce_par(&h, ax, bx);    /* H = X1 - X2 (1) */
+    VERIFY_CHECK(!secp256k1_fe_normalizes_to_zero_var(&h));
     bk_fe_sub_m1_reduce_par(&f, ay, by);    /* F = Y1 - Y2 (1) */
     bk_fe_add_reduce_par(&g, ay, by);       /* G = Y1 + Y2 (1) */
     bk_fe_sqr_low(&c, &h);                  /* C = H^2 (1) */
@@ -732,6 +734,7 @@ static BK_NOINLINE void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4
 
     /* 2. ZADDU_BOTH(P, 2P) (5M + 2S): P'=(w1,y1), 2P'=(w2,y2), 3P=(x3,y3) at Z_1 = Z_0 * h1. */
     bk_fe_sub_m1_tight(&h1, &p0x, &d2x);
+    VERIFY_CHECK(!secp256k1_fe_normalizes_to_zero_var(&h1));
     bk_fe_sub_m1_reduce_par(&f, &p0y, &d2y);
     bk_fe_sqr_low(&c, &h1);
     bk_fe_mul_low(&w1, &c, &p0x);
@@ -767,6 +770,7 @@ static BK_NOINLINE void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4
     {
         secp256k1_fe px, py, a1;
         bk_fe_sub_m1_reduce_par(&h[2], &w1, &wPx);
+        VERIFY_CHECK(!secp256k1_fe_normalizes_to_zero_var(&h[2]));
         bk_fe_add_reduce_par(&f, &y1, &y1);
         bk_fe_sqr_low(&c, &h[2]);
         bk_fe_mul_low(&d2x, &c, &w1);
@@ -786,6 +790,7 @@ static BK_NOINLINE void bk_ecmult_eis8_raw(secp256k1_ge pts[8], secp256k1_fe h[4
     {
         secp256k1_fe px, py, a2;
         bk_fe_sub_m1_reduce_par(&h[3], &x3, &twPx);
+        VERIFY_CHECK(!secp256k1_fe_normalizes_to_zero_var(&h[3]));
         bk_fe_add_reduce_par(&f, &y3, &y2);
         bk_fe_sqr_low(&c, &h[3]);
         bk_fe_mul_low(&d2x, &c, &x3);
