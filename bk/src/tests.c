@@ -582,6 +582,166 @@ static void test_field(void) {
 #endif
 }
 
+/* Independent Euler's criterion reference: a^((p - 1) / 2) in {0, 1} mod p. */
+static int fe_is_square_euler_ref(const secp256k1_fe *x) {
+    secp256k1_fe xn = *x, t;
+    secp256k1_fe_normalize_weak(&xn);
+    bk_fe_pow_schedule(&t, &xn, BK_FE_POW_LEGENDRE_ONES, BK_FE_POW_LEGENDRE_LOWBITS, BK_FE_POW_LEGENDRE_LOW);
+    secp256k1_fe_normalize_var(&t);
+    {
+        unsigned char b[BK_FE_BYTES];
+        int i;
+        secp256k1_fe_get_bytes(b, &t);
+        for (i = 0; i < BK_FE_BYTES - 1; i++) {
+            if (b[i] != 0) return 0;
+        }
+        return b[BK_FE_BYTES - 1] <= 1;
+    }
+}
+
+static void check_is_square_all(const secp256k1_fe *x, const char *label, int idx) {
+    secp256k1_fe xn = *x, root;
+    int got_jac = secp256k1_fe_is_square_var(x);
+    int ref_euler = fe_is_square_euler_ref(x);
+    int ref_sqrt;
+    secp256k1_fe_normalize_weak(&xn);
+    ref_sqrt = secp256k1_fe_sqrt(&root, &xn);
+    CHECK_T(got_jac == ref_euler, label, idx);
+    CHECK_T(got_jac == ref_sqrt, label, idx);
+}
+
+static void test_fe_is_square_jacobi(int count) {
+    int i;
+    secp256k1_fe a, b, sq, neg, prod;
+
+    /* Zero (normalized and unnormalized non-zero multiple of p). */
+    secp256k1_fe_set_int(&a, 0);
+    check_is_square_all(&a, "jacobi is_square(0)", 0);
+    secp256k1_fe_negate(&a, &a, 0);
+    check_is_square_all(&a, "jacobi is_square(0+2p)", 0);
+
+    /* Small integers and their negatives. */
+    for (i = 1; i <= 16; i++) {
+        secp256k1_fe_set_int(&a, i);
+        check_is_square_all(&a, "jacobi is_square(small)", i);
+        secp256k1_fe_negate(&neg, &a, 1);
+        check_is_square_all(&neg, "jacobi is_square(-small)", i);
+        /* Since p = 3 mod 4, exactly one of {a, -a} is a square for a != 0. */
+        CHECK_T(secp256k1_fe_is_square_var(&a) != secp256k1_fe_is_square_var(&neg),
+                "jacobi -1 non-square", i);
+    }
+
+    /* All table test vectors (including high-magnitude unnormalized forms). */
+    for (i = 0; i < TD_FE_COUNT; i++) {
+        load(&a, td_fe_a[i]);
+        check_is_square_all(&a, "jacobi is_square(td)", i);
+        secp256k1_fe_negate(&neg, &a, 1);
+        secp256k1_fe_negate(&neg, &neg, 2);
+        CHECK_T(secp256k1_fe_is_square_var(&neg) == secp256k1_fe_is_square_var(&a),
+                "jacobi is_square(td unnorm)", i);
+    }
+
+    /* Powers of 2 and -2^j across boundary and strided bit positions. */
+    secp256k1_fe_set_int(&a, 1);
+    for (i = 0; i < BK_FE_K; i++) {
+        if (i <= 2 || i >= BK_FE_K - 2 || (i % 13) == 0) {
+            check_is_square_all(&a, "jacobi is_square(2^j)", i);
+            secp256k1_fe_negate(&neg, &a, 1);
+            check_is_square_all(&neg, "jacobi is_square(-2^j)", i);
+        }
+        secp256k1_fe_add(&a, &a);
+        secp256k1_fe_normalize_weak(&a);
+    }
+
+    /* Alternating / Fibonacci sequence (high divstep counts). */
+    {
+        unsigned char pat[BK_FE_BYTES];
+        secp256k1_fe cur, prev, next;
+        memset(pat, 0x55, BK_FE_BYTES);
+        pat[0] &= 0x7f;
+        load(&cur, pat);
+        memset(pat, 0xAA, BK_FE_BYTES);
+        pat[0] &= 0x3f;
+        load(&prev, pat);
+        for (i = 0; i < 16; i++) {
+            check_is_square_all(&cur, "jacobi is_square(fib)", i);
+            next = cur;
+            secp256k1_fe_add(&next, &prev);
+            secp256k1_fe_normalize_weak(&next);
+            prev = cur;
+            cur = next;
+        }
+    }
+
+    /* Random differential checks + square/neg-square + Legendre multiplicativity. */
+    for (i = 0; i < count; i++) {
+        unsigned char buf[BK_FE_BYTES];
+        int sa, sb, sab;
+        bk_testrand_bytes_test(buf, BK_FE_BYTES);
+        secp256k1_fe_set_bytes_mod(&a, buf);
+        bk_testrand_bytes_test(buf, BK_FE_BYTES);
+        secp256k1_fe_set_bytes_mod(&b, buf);
+
+        if (i < 16) {
+            check_is_square_all(&a, "jacobi is_square(rand a)", i);
+        }
+        secp256k1_fe_sqr(&sq, &a);
+        CHECK_T(secp256k1_fe_is_square_var(&sq) == 1, "jacobi is_square(a^2)", i);
+        if (!secp256k1_fe_normalizes_to_zero_var(&sq)) {
+            secp256k1_fe_negate(&neg, &sq, 1);
+            CHECK_T(secp256k1_fe_is_square_var(&neg) == 0, "jacobi is_square(-a^2)", i);
+        }
+
+        if (!secp256k1_fe_normalizes_to_zero_var(&a) &&
+            !secp256k1_fe_normalizes_to_zero_var(&b)) {
+            sa = secp256k1_fe_is_square_var(&a);
+            sb = secp256k1_fe_is_square_var(&b);
+            secp256k1_fe_mul(&prod, &a, &b);
+            sab = secp256k1_fe_is_square_var(&prod);
+            CHECK_T(sab == (sa == sb), "jacobi multiplicativity", i);
+        }
+    }
+
+#if BK_CURVE != 256
+    /* Direct jacobi{64,32}_maybe_var checks against the dense group order n. */
+    {
+#if defined(SECP256K1_WIDEMUL_INT128)
+        static const secp256k1_modinv64_modinfo modinfo_n = {
+            {BK_MODINV64_N},
+            BK_MODINV64_N_INV62
+        };
+        int n_mod4_sign = 1 - (int)(modinfo_n.modulus.v[0] & 2);
+        secp256k1_modinv64_signed62 x;
+        int jac;
+        memset(&x, 0, sizeof(x));
+        x.v[0] = 1;
+        jac = secp256k1_jacobi64_maybe_var(&x, &modinfo_n);
+        CHECK_T(jac == 0 || jac == 1, "jacobi64(1|n)", 0);
+        x = modinfo_n.modulus;
+        x.v[0] -= 1;
+        jac = secp256k1_jacobi64_maybe_var(&x, &modinfo_n);
+        CHECK_T(jac == 0 || jac == n_mod4_sign, "jacobi64(-1|n)", 0);
+#elif defined(SECP256K1_WIDEMUL_INT64)
+        static const secp256k1_modinv32_modinfo modinfo_n = {
+            {BK_MODINV32_N},
+            BK_MODINV32_N_INV30
+        };
+        int n_mod4_sign = 1 - (int)(modinfo_n.modulus.v[0] & 2);
+        secp256k1_modinv32_signed30 x;
+        int jac;
+        memset(&x, 0, sizeof(x));
+        x.v[0] = 1;
+        jac = secp256k1_jacobi32_maybe_var(&x, &modinfo_n);
+        CHECK_T(jac == 0 || jac == 1, "jacobi32(1|n)", 0);
+        x = modinfo_n.modulus;
+        x.v[0] -= 1;
+        jac = secp256k1_jacobi32_maybe_var(&x, &modinfo_n);
+        CHECK_T(jac == 0 || jac == n_mod4_sign, "jacobi32(-1|n)", 0);
+#endif
+    }
+#endif
+}
+
 #if BK_CURVE != 256
 static void sc_load(secp256k1_scalar *r, const unsigned char *b) {
     int over;
@@ -991,6 +1151,7 @@ int main(int argc, char **argv) {
     bk_testrand_init(argc > 2 ? argv[2] : NULL);
 
     test_field();
+    test_fe_is_square_jacobi(count);
     test_field_random(count);
 #if BK_CURVE != 256
     test_scalar();
