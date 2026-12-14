@@ -11,12 +11,18 @@
 #include "bk383_recovery.h"
 #include "bk383_extrakeys.h"
 #include "bk383_schnorrsig.h"
+#include "bk383_musig.h"
+#include "bk383_ellswift.h"
+#include "bk383_silentpayments.h"
 #include "bk511.h"
 #include "bk511_preallocated.h"
 #include "bk511_ecdh.h"
 #include "bk511_recovery.h"
 #include "bk511_extrakeys.h"
 #include "bk511_schnorrsig.h"
+#include "bk511_musig.h"
+#include "bk511_ellswift.h"
+#include "bk511_silentpayments.h"
 
 int main(void) {
     static const unsigned char sk383[48] = {

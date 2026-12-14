@@ -90,10 +90,13 @@ esac
 
 # Map enabled modules.
 BK_MODS=""
-[ "${ECDH:-no}" = "yes" ]       && BK_MODS="$BK_MODS -DENABLE_MODULE_ECDH"
-[ "${RECOVERY:-no}" = "yes" ]   && BK_MODS="$BK_MODS -DENABLE_MODULE_RECOVERY"
-[ "${EXTRAKEYS:-no}" = "yes" ]  && BK_MODS="$BK_MODS -DENABLE_MODULE_EXTRAKEYS"
-[ "${SCHNORRSIG:-no}" = "yes" ] && BK_MODS="$BK_MODS -DENABLE_MODULE_SCHNORRSIG"
+[ "${ECDH:-no}" = "yes" ]           && BK_MODS="$BK_MODS -DENABLE_MODULE_ECDH"
+[ "${RECOVERY:-no}" = "yes" ]       && BK_MODS="$BK_MODS -DENABLE_MODULE_RECOVERY"
+[ "${EXTRAKEYS:-no}" = "yes" ]      && BK_MODS="$BK_MODS -DENABLE_MODULE_EXTRAKEYS"
+[ "${SCHNORRSIG:-no}" = "yes" ]     && BK_MODS="$BK_MODS -DENABLE_MODULE_SCHNORRSIG"
+[ "${MUSIG:-no}" = "yes" ]          && BK_MODS="$BK_MODS -DENABLE_MODULE_MUSIG"
+[ "${ELLSWIFT:-no}" = "yes" ]       && BK_MODS="$BK_MODS -DENABLE_MODULE_ELLSWIFT"
+[ "${SILENTPAYMENTS:-no}" = "yes" ] && BK_MODS="$BK_MODS -DENABLE_MODULE_SILENTPAYMENTS"
 
 # Detect MSan.
 MSAN_ACTIVE="no"
@@ -185,5 +188,12 @@ for c in 383 511 256; do
 done
 bk_run_pair "$WRAPPER_CMD ./$B/test_field_383${EXE}" "$WRAPPER_CMD ./$B/test_field_511${EXE}"
 $WRAPPER_CMD "./$B/test_field_256${EXE}"
+
+# Header parity check on native host builds.
+if [ -z "$HOST" ] && [ -z "$WRAPPER_CMD" ] && [ "$BUILD" != "distcheck" ] && [ "$MSAN_ACTIVE" = "no" ] && [ "$CXX_MODE" = "no" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        python3 tools/check_headers.py
+    fi
+fi
 
 echo "bk/ci/ci.sh: all checks passed"
