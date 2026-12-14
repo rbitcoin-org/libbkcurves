@@ -6,12 +6,6 @@ name: bk bench
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths: ['bk/**', '.github/workflows/bk-bench.yml']
-  push:
-    branches: [main]
-    paths: ['bk/**', '.github/workflows/bk-bench.yml']
 
 permissions:
   contents: read

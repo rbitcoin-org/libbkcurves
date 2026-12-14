@@ -154,23 +154,52 @@ bk_compile $BK_ALL_CFLAGS -DBK383_STATIC -DBK511_STATIC -Iinclude -I../include \
     src/test_link.c "$B/libbk383.a" "$B/libbk511.a" -o "$B/test_link${EXE}"
 $WRAPPER_CMD "./$B/test_link${EXE}"
 
+# Helper to run bk383 and bk511 test commands in parallel (sequential under Wine
+# to avoid concurrent wineboot/wineserver races on first prefix creation).
+bk_run_pair() {
+    cmd383="$1"
+    cmd511="$2"
+    case "$WRAPPER_CMD" in
+        *wine*)
+            $cmd383
+            $cmd511
+            return 0
+            ;;
+    esac
+    log383="$B/run_383.log"
+    log511="$B/run_511.log"
+    $cmd383 >"$log383" 2>&1 &
+    pid383=$!
+    $cmd511 >"$log511" 2>&1 &
+    pid511=$!
+    rc383=0
+    wait "$pid383" || rc383=$?
+    rc511=0
+    wait "$pid511" || rc511=$?
+    cat "$log383"
+    cat "$log511"
+    rm -f "$log383" "$log511"
+    [ "$rc383" -eq 0 ] && [ "$rc511" -eq 0 ]
+}
+
 # 2. Build and run unit tests (field, verify/API, exhaustive).
 for c in 383 511 256; do
     bk_compile $BK_ALL_CFLAGS $BK_INC -DBK_CURVE=${c} src/tests.c -o "$B/test_field_${c}${EXE}"
-    $WRAPPER_CMD "./$B/test_field_${c}${EXE}"
 done
+bk_run_pair "$WRAPPER_CMD ./$B/test_field_383${EXE}" "$WRAPPER_CMD ./$B/test_field_511${EXE}"
+$WRAPPER_CMD "./$B/test_field_256${EXE}"
 
 for c in 383 511; do
     bk_compile $BK_ALL_CFLAGS $BK_DEFS $BK_INC -DBK_CURVE=${c} src/test_verify.c \
         "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
         -o "$B/test_verify_${c}${EXE}"
-    $WRAPPER_CMD "./$B/test_verify_${c}${EXE}"
 
     bk_compile $BK_ALL_CFLAGS $BK_DEFS $BK_INC -DBK_CURVE=${c} src/tests_exhaustive.c \
         "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
         -o "$B/test_exhaustive_${c}${EXE}"
-    $WRAPPER_CMD "./$B/test_exhaustive_${c}${EXE}"
 done
+bk_run_pair "$WRAPPER_CMD ./$B/test_verify_383${EXE}" "$WRAPPER_CMD ./$B/test_verify_511${EXE}"
+bk_run_pair "$WRAPPER_CMD ./$B/test_exhaustive_383${EXE}" "$WRAPPER_CMD ./$B/test_exhaustive_511${EXE}"
 
 # 3. Run constant-time tests (MSan or Valgrind) when requested.
 if [ "$CTIMETESTS" = "yes" ] && [ "$CXX_MODE" = "no" ]; then
@@ -194,8 +223,8 @@ if [ "$CTIMETESTS" = "yes" ] && [ "$CXX_MODE" = "no" ]; then
             bk_compile $BK_ALL_CFLAGS $CT_EXTRA $BK_DEFS $BK_INC -DBK_CURVE=${c} src/ctime_tests.c \
                 "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
                 -o "$B/ctime_tests_${c}${EXE}"
-            $CT_EXEC "./$B/ctime_tests_${c}${EXE}"
         done
+        bk_run_pair "$CT_EXEC ./$B/ctime_tests_383${EXE}" "$CT_EXEC ./$B/ctime_tests_511${EXE}"
     fi
 fi
 
