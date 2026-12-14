@@ -179,6 +179,7 @@ static void bk_testrand_init(const char *hexseed) {
            seed16[4], seed16[5], seed16[6], seed16[7],
            seed16[8], seed16[9], seed16[10], seed16[11],
            seed16[12], seed16[13], seed16[14], seed16[15]);
+    fflush(stdout);
     bk_testrand_seed(seed16);
 }
 

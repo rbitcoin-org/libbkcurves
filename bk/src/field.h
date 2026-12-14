@@ -353,9 +353,9 @@ static void secp256k1_fe_cmov(secp256k1_fe *r, const secp256k1_fe *a, int flag);
 
 /** Halve the value of a field element modulo the field prime in constant-time.
  *
- * On input, r must be a valid field element.
- * On output, r will be normalized and have magnitude floor(m/2) + 1 where m is
- * the magnitude of r on input.
+ * On input, r must be a valid field element with magnitude not exceeding 31.
+ * On output, r will not be normalized and will have magnitude floor(m/2) + 1
+ * where m is the magnitude of r on input.
  */
 static void secp256k1_fe_half(secp256k1_fe *r);
 
@@ -379,10 +379,13 @@ static void secp256k1_fe_verify_magnitude(const secp256k1_fe *a, int m);
 #define SECP256K1_FE_VERIFY_MAGNITUDE(a, m) secp256k1_fe_verify_magnitude(a, m)
 
 /** Fast multiplication when a has limbs <= M+256 (top <= 2*TOPM) and b has
- *  limbs <= 15*M+256 (top <= 15*TOPM+256). r must not alias b. */
+ *  limbs <= 15*M+256 (top <= 15*TOPM+256), or regime 2 in field_impl.h.
+ *  Falls back to secp256k1_fe_mul on layouts/backends without a specialized
+ *  implementation. r must not alias b. */
 static void bk_fe_mul_low(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b);
 
-/** Fast squaring when a has limbs <= 3*M+256 (top <= 4*TOPM). */
+/** Fast squaring when a has limbs <= 3*M+256 (top <= 4*TOPM). Falls back to
+ *  secp256k1_fe_sqr on layouts/backends without a specialized implementation. */
 static void bk_fe_sqr_low(secp256k1_fe *r, const secp256k1_fe *a);
 
 #endif /* SECP256K1_FIELD_H */

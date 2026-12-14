@@ -30,8 +30,8 @@ extern "C" {
  *  Out: nonce48: pointer to a 48-byte array to be filled by the function.
  *                Custom nonce functions MUST write the full 48 bytes with
  *                full-width entropy; bk383_schnorrsig_sign_custom rejects
- *                callbacks that leave bytes [32, 48) untouched or leave either
- *                32-byte half ([0, 32) or [16, 48)) all zero.
+ *                callbacks that leave bytes [0, 16) or [32, 48) untouched or
+ *                leave either 32-byte half ([0, 32) or [16, 48)) all zero.
  *  In:      msg: the message being signed. May be NULL only if msglen is 0.
  *        msglen: the length of the message.
  *         key48: pointer to a 48-byte secret key (will not be NULL).
@@ -65,7 +65,7 @@ typedef int (*bk383_nonce_function_hardened)(
  *  of byte 0 cleared. The algo argument must be non-NULL with algolen >= 1,
  *  otherwise the function fails and returns 0. To create bip-bk-schnorr
  *  compliant signatures, algo must be set to "BK383/nonce" and algolen to 11.
- *  Because 2^383 - n < 2^192, reducing the 383-bit hash output modulo n has
+ *  Because 2^383 - n < 2^193, reducing the 383-bit hash output modulo n has
  *  statistical bias below 2^-190.
  */
 BK383_API const bk383_nonce_function_hardened bk383_nonce_function_bkschnorr;

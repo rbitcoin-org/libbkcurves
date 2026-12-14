@@ -240,7 +240,7 @@ SECP256K1_INLINE static void bk_fe_limbs_from_words(uint64_t *l, const uint64_t 
     l[5] = ((w[4] >> 29) | (w[5] << 35)) & BK_FE_M;
     l[6] = ((w[5] >> 22) | (w[6] << 42)) & BK_FE_M;
     l[7] = ((w[6] >> 15) | (w[7] << 49)) & BK_FE_M;
-    l[8] =   w[7] >>  8;
+    l[8] =  w[7] >>  8;
 #elif BK_FE_N == 7 && BK_FE_R == 55
     l[0] =  w[0] & BK_FE_M;
     l[1] = ((w[0] >> 55) | (w[1] <<  9)) & BK_FE_M;
@@ -248,7 +248,7 @@ SECP256K1_INLINE static void bk_fe_limbs_from_words(uint64_t *l, const uint64_t 
     l[3] = ((w[2] >> 37) | (w[3] << 27)) & BK_FE_M;
     l[4] = ((w[3] >> 28) | (w[4] << 36)) & BK_FE_M;
     l[5] = ((w[4] >> 19) | (w[5] << 45)) & BK_FE_M;
-    l[6] =   w[5] >> 10;
+    l[6] =  w[5] >> 10;
 #else
     int i;
     for (i = 0; i < BK_FE_N; i++) {
@@ -256,7 +256,7 @@ SECP256K1_INLINE static void bk_fe_limbs_from_words(uint64_t *l, const uint64_t 
         uint64_t v = 0;
         if (j < BK_FE_WORDS) v = w[j] >> sh;
         if (sh != 0 && j + 1 < BK_FE_WORDS) v |= w[j + 1] << (64 - sh);
-        l[i] = v & (i == BK_FE_N - 1 ? (uint64_t)-1 : BK_FE_M);
+        l[i] = v & BK_FE_M;
     }
 #endif
 }
@@ -559,6 +559,7 @@ static void secp256k1_fe_impl_to_storage(secp256k1_fe_storage *r, const secp256k
 
 static SECP256K1_INLINE void secp256k1_fe_impl_from_storage(secp256k1_fe *r, const secp256k1_fe_storage *a) {
     bk_fe_limbs_from_words(r->n, a->n);
+    r->n[BK_FE_N - 1] &= BK_FE_TOPM;
 }
 
 /* a^e for e = (2^ones - 1) * 2^lowbits + low. The exponent is public. */

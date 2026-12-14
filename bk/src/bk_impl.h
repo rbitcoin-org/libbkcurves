@@ -596,6 +596,29 @@ static int nonce_function_rfc6979(unsigned char *nonce, const unsigned char *msg
 const BK_NONCE_FUNCTION BK_FN(nonce_function_rfc6979) = nonce_function_rfc6979;
 const BK_NONCE_FUNCTION BK_FN(nonce_function_default) = nonce_function_rfc6979;
 
+/* Verify in constant time that a custom nonce callback overwrote both
+ * non-overlapping ends of the BK_L-byte buffer (catching both leading 32-byte
+ * callbacks that leave [32, BK_L) untouched and trailing 32-byte callbacks
+ * that leave [0, BK_L - 32) untouched). */
+static int bk_custom_nonce_sentinel_ok_ct(const unsigned char *nonce, unsigned char sentinel) {
+    unsigned char head_diff = 0;
+    unsigned char tail_diff = 0;
+    int head_ok, tail_ok;
+    size_t i;
+
+    for (i = 0; i < BK_L - 32; i++) {
+        head_diff |= (unsigned char)(nonce[i] ^ sentinel);
+    }
+    for (i = 32; i < BK_L; i++) {
+        tail_diff |= (unsigned char)(nonce[i] ^ sentinel);
+    }
+    head_ok = (head_diff != 0);
+    tail_ok = (tail_diff != 0);
+    secp256k1_memclear_explicit(&head_diff, sizeof(head_diff));
+    secp256k1_memclear_explicit(&tail_diff, sizeof(tail_diff));
+    return head_ok & tail_ok;
+}
+
 static int secp256k1_ecdsa_sign_inner(const BK_CONTEXT *ctx, secp256k1_scalar *r, secp256k1_scalar *s, int *recid, const unsigned char *msg_bytes, const unsigned char *seckey, BK_NONCE_FUNCTION noncefp, const void *noncedata) {
     secp256k1_scalar sec, non, msg;
     int ret = 0;
@@ -623,7 +646,13 @@ static int secp256k1_ecdsa_sign_inner(const BK_CONTEXT *ctx, secp256k1_scalar *r
             /* Use ctx-aware function by default */
             ret = nonce_function_rfc6979_impl(secp256k1_get_hash_context(ctx), nonce, msg_bytes, seckey, NULL, (void *)noncedata, count);
         } else {
+            const unsigned char sentinel = 0xA5;
+            memset(nonce, sentinel, sizeof(nonce));
             ret = !!noncefp(nonce, msg_bytes, seckey, NULL, (void *)noncedata, count);
+            ret &= bk_custom_nonce_sentinel_ok_ct(nonce, sentinel);
+            /* Whether the custom nonce callback failed or left a region untouched
+             * (probability < 2^-128 for a full-width nonce) is public. */
+            secp256k1_declassify(ctx, &ret, sizeof(ret));
         }
 
         if (!ret) {

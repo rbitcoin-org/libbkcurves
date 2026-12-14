@@ -103,11 +103,12 @@ typedef struct bk511_silentpayments_recipient {
  *       outpoint_smallest36: serialized 36-byte lexicographically smallest
  *                            outpoint from the transaction inputs.
  *                  keypairs: pointer to an array of pointers to keypair inputs
- *                            (can be NULL if n_keypairs == 0).
+ *                            (ignored if n_keypairs == 0; may be NULL).
  *                n_keypairs: the size of the keypairs array.
  *                   seckeys: pointer to an array of pointers to 64-byte secret
- *                            keys (can be NULL if n_seckeys == 0).
- *                 n_seckeys: the size of the seckeys array.
+ *                            keys (ignored if n_seckeys == 0; may be NULL).
+ *                 n_seckeys: the size of the seckeys array (at least one of
+ *                            n_keypairs or n_seckeys must be > 0).
  */
 BK511_API BK511_WARN_UNUSED_RESULT int bk511_silentpayments_sender_create_outputs(
     const bk511_context *ctx,
@@ -232,8 +233,9 @@ typedef struct bk511_silentpayments_prevouts_summary {
  *  `prevouts_summary` object summarizing the prevout data needed for scanning.
  *
  *  Returns: 1 if prevouts summary creation was successful.
- *           0 if the public keys sum to infinity or the input hash is not a
- *             valid scalar (not a valid Silent Payments transaction).
+ *           0 if n_pubkeys == 0, the public keys sum to infinity, or the input
+ *             hash is not a valid scalar (not a valid Silent Payments
+ *             transaction).
  *
  *  Args:                 ctx: pointer to a context object.
  *  Out:     prevouts_summary: pointer to prevouts_summary object containing
@@ -241,8 +243,9 @@ typedef struct bk511_silentpayments_prevouts_summary {
  *  In:   outpoint_smallest36: serialized 36-byte lexicographically smallest
  *                             outpoint from the transaction inputs.
  *                    pubkeys: pointer to an array of pointers to eligible
- *                             input public keys.
- *                  n_pubkeys: the size of the pubkeys array (must be > 0).
+ *                             input public keys (may be NULL if
+ *                             n_pubkeys == 0).
+ *                  n_pubkeys: the size of the pubkeys array.
  */
 BK511_API BK511_WARN_UNUSED_RESULT int bk511_silentpayments_recipient_prevouts_summary_create(
     const bk511_context *ctx,
@@ -250,7 +253,7 @@ BK511_API BK511_WARN_UNUSED_RESULT int bk511_silentpayments_recipient_prevouts_s
     const unsigned char *outpoint_smallest36,
     const bk511_pubkey * const *pubkeys,
     size_t n_pubkeys
-) BK511_ARG_NONNULL(1) BK511_ARG_NONNULL(2) BK511_ARG_NONNULL(3) BK511_ARG_NONNULL(4);
+) BK511_ARG_NONNULL(1) BK511_ARG_NONNULL(2) BK511_ARG_NONNULL(3);
 
 /** Type of callback function for label lookups.
  *
@@ -297,19 +300,22 @@ typedef struct bk511_silentpayments_found_output {
  *  Scanning is bounded by BK511_SILENTPAYMENTS_RECIPIENT_GROUP_LIMIT.
  *
  *  Returns: 1 if output scanning was successful.
- *           0 if scan_key64 is invalid, a derived tweak/output or callback
- *             label tweak is invalid, or arguments are invalid.
+ *           0 if n_tx_outputs == 0, prevouts_summary is invalid/corrupted,
+ *             scan_key64 is invalid, a derived tweak/output or callback label
+ *             tweak is invalid, or arguments are invalid.
  *
  *  Args:                   ctx: pointer to a context object.
  *  Out:          found_outputs: pointer to an array of pointers to found
  *                               output objects (must have length >=
- *                               n_tx_outputs).
+ *                               n_tx_outputs; may be NULL if
+ *                               n_tx_outputs == 0).
  *              n_found_outputs: pointer to uint32_t receiving the number of
  *                               outputs found (0 if none; at most
  *                               BK511_SILENTPAYMENTS_RECIPIENT_GROUP_LIMIT).
  *  In:              tx_outputs: pointer to the transaction's output public
- *                               keys in transaction (vout) order.
- *                 n_tx_outputs: the size of the tx_outputs array (> 0).
+ *                               keys in transaction (vout) order (may be NULL
+ *                               if n_tx_outputs == 0).
+ *                 n_tx_outputs: the size of the tx_outputs array.
  *                   scan_key64: pointer to the recipient's 64-byte scan secret
  *                               key.
  *             prevouts_summary: pointer to the transaction prevouts summary.
@@ -330,7 +336,7 @@ BK511_API BK511_WARN_UNUSED_RESULT int bk511_silentpayments_recipient_scan_outpu
     const bk511_pubkey *unlabeled_spend_pubkey,
     bk511_silentpayments_label_lookup label_lookup,
     const void *label_context
-) BK511_ARG_NONNULL(1) BK511_ARG_NONNULL(2) BK511_ARG_NONNULL(3) BK511_ARG_NONNULL(4) BK511_ARG_NONNULL(6) BK511_ARG_NONNULL(7) BK511_ARG_NONNULL(8);
+) BK511_ARG_NONNULL(1) BK511_ARG_NONNULL(3) BK511_ARG_NONNULL(6) BK511_ARG_NONNULL(7) BK511_ARG_NONNULL(8);
 
 #ifdef __cplusplus
 }

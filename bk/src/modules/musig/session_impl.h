@@ -322,9 +322,9 @@ static void bk_nonce_function_musig(
     const unsigned char *extra_input32
 ) {
     /* Max input length:
-     * (1 + BK_L) rand + (1 + BK_L) pk + (1 + BK_L) aggpk
-     * + (1 + 8 + 32) msg + (4 + 32) extra + 1 idx = 3*BK_L + 81. */
-    unsigned char input[3 * BK_L + 81];
+     * BK_L rand + (1 + BK_L) pk + (1 + BK_L) aggpk
+     * + (1 + 8 + 32) msg + (4 + 32) extra + 1 idx = 3*BK_L + 80. */
+    unsigned char input[3 * BK_L + 80];
     unsigned char rand_buf[BK_L];
     unsigned char buf[BK_L];
     const unsigned char *in_ptr;
@@ -342,9 +342,11 @@ static void bk_nonce_function_musig(
         for (j = 0; j < BK_L; j++) {
             rand_buf[j] = (unsigned char)(rand_buf[j] ^ seckey[j]);
         }
-        bk_musig_buf_append_prefixed(input, &offset, 1, rand_buf, (unsigned char)BK_L);
+        memcpy(input + offset, rand_buf, BK_L);
+        offset += BK_L;
     } else {
-        bk_musig_buf_append_prefixed(input, &offset, 1, session_secrand, (unsigned char)BK_L);
+        memcpy(input + offset, session_secrand, BK_L);
+        offset += BK_L;
     }
 
     bk_musig_buf_append_prefixed(input, &offset, 1, pk_ser, (unsigned char)BK_L);

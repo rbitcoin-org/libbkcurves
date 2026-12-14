@@ -294,8 +294,8 @@ static int secp256k1_ge_set_xo_var(secp256k1_ge *r, const secp256k1_fe *x, int o
     SECP256K1_FE_VERIFY(x);
 
     r->x = *x;
-    bk_fe_sqr_low(&x2, x);
-    bk_fe_mul_low(&x3, &x2, x);
+    secp256k1_fe_sqr(&x2, x);
+    secp256k1_fe_mul(&x3, &x2, x);
     r->infinity = 0;
     secp256k1_fe_add_int(&x3, SECP256K1_B);
     ret = secp256k1_fe_sqrt(&r->y, &x3);

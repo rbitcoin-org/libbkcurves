@@ -86,7 +86,8 @@ static int bk_sp_calculate_input_hash_scalar(const secp256k1_hash_ctx *hash_ctx,
                  piece, len, 2);
     input_hash[0] &= 0x7f;
 
-    /* Reject 0 or >= n for strict BIP 352 compliance.
+    /* Reject 0 or >= n (same rejection rule as BIP 352, adapted to full xy keys
+     * and L-byte paired tagged hashes).
      * Both curves have n = 2^(8*BK_L - 1) - O(2^(4*BK_L)), so the rejection
      * probability (2^(8*BK_L - 1) - n) / 2^(8*BK_L - 1) is < 2^-190 (bk383)
      * and < 2^-254 (bk511). */
@@ -217,22 +218,18 @@ int BK_FN(silentpayments_sender_create_outputs)(
         memset(generated_outputs[i], 0, sizeof(*generated_outputs[i]));
     }
     ARG_CHECK(outpoint_smallest36 != NULL);
-    ARG_CHECK((seckeys != NULL) || (keypairs != NULL));
-    if (keypairs != NULL) {
-        ARG_CHECK(n_keypairs > 0);
+    ARG_CHECK((n_seckeys > 0) || (n_keypairs > 0));
+    if (n_keypairs > 0) {
+        ARG_CHECK(keypairs != NULL);
         for (i = 0; i < n_keypairs; i++) {
             ARG_CHECK(keypairs[i] != NULL);
         }
-    } else {
-        ARG_CHECK(n_keypairs == 0);
     }
-    if (seckeys != NULL) {
-        ARG_CHECK(n_seckeys > 0);
+    if (n_seckeys > 0) {
+        ARG_CHECK(seckeys != NULL);
         for (i = 0; i < n_seckeys; i++) {
             ARG_CHECK(seckeys[i] != NULL);
         }
-    } else {
-        ARG_CHECK(n_seckeys == 0);
     }
     /* Validate all recipient entries and their scan/spend pubkeys up front
      * before sorting so invalid pubkeys trigger illegal_callback exactly once
@@ -472,10 +469,11 @@ int BK_FN(silentpayments_recipient_prevouts_summary_create)(
     ARG_CHECK(prevouts_summary != NULL);
     memset(prevouts_summary, 0, sizeof(*prevouts_summary));
     ARG_CHECK(outpoint_smallest36 != NULL);
-    ARG_CHECK(pubkeys != NULL);
-    ARG_CHECK(n_pubkeys > 0);
-    for (i = 0; i < n_pubkeys; i++) {
-        ARG_CHECK(pubkeys[i] != NULL);
+    if (n_pubkeys > 0) {
+        ARG_CHECK(pubkeys != NULL);
+        for (i = 0; i < n_pubkeys; i++) {
+            ARG_CHECK(pubkeys[i] != NULL);
+        }
     }
 
     secp256k1_gej_set_infinity(&prevouts_pubkey_sum_gej);
@@ -566,37 +564,52 @@ int BK_FN(silentpayments_recipient_scan_outputs)(
     STATIC_ASSERT(sizeof(prevouts_summary->data) == 4 + 1 + 2 * BK_L + BK_L);
 
     VERIFY_CHECK(ctx != NULL);
-    ARG_CHECK(found_outputs != NULL);
     ARG_CHECK(n_found_outputs != NULL);
     *n_found_outputs = 0;
-    ARG_CHECK(tx_outputs != NULL);
-    ARG_CHECK(n_tx_outputs > 0);
-    for (i = 0; i < n_tx_outputs; i++) {
-        ARG_CHECK(found_outputs[i] != NULL);
-        memset(found_outputs[i], 0, sizeof(*found_outputs[i]));
-    }
-    for (i = 0; i < n_tx_outputs; i++) {
-        ARG_CHECK(tx_outputs[i] != NULL);
-        if (!secp256k1_pubkey_load(ctx, &tx_output_ge, tx_outputs[i])) {
-            return 0;
+    if (n_tx_outputs > 0) {
+        ARG_CHECK(found_outputs != NULL);
+        ARG_CHECK(tx_outputs != NULL);
+        for (i = 0; i < n_tx_outputs; i++) {
+            ARG_CHECK(found_outputs[i] != NULL);
+            memset(found_outputs[i], 0, sizeof(*found_outputs[i]));
+        }
+        for (i = 0; i < n_tx_outputs; i++) {
+            ARG_CHECK(tx_outputs[i] != NULL);
+            if (!secp256k1_pubkey_load(ctx, &tx_output_ge, tx_outputs[i])) {
+                return 0;
+            }
         }
     }
     ARG_CHECK(scan_key != NULL);
     ARG_CHECK(prevouts_summary != NULL);
-    ARG_CHECK(memcmp(&prevouts_summary->data[0], bk_sp_prevouts_summary_magic, 4) == 0);
-    ARG_CHECK(prevouts_summary->data[4] == 0);
-    secp256k1_ge_from_bytes(&prevouts_pubkey_sum_ge, &prevouts_summary->data[5]);
-    /* b is a non-residue mod p for both bk383 (b=14) and bk511 (b=3), so x == 0
-     * is never on the curve; both curves also have cofactor 1, so verifying the
-     * point is on-curve guarantees membership in the prime-order group and
-     * blocks invalid-curve attacks on tampered prevouts_summary bytes. */
-    ARG_CHECK(!secp256k1_fe_is_zero(&prevouts_pubkey_sum_ge.x));
-    ARG_CHECK(secp256k1_ge_is_valid_var(&prevouts_pubkey_sum_ge));
-    valid_input_hash = secp256k1_scalar_set_bytes_seckey(&input_hash_scalar, &prevouts_summary->data[5 + 2 * BK_L]);
-    ARG_CHECK(valid_input_hash);
     ARG_CHECK(unlabeled_spend_pubkey != NULL);
     if (label_context != NULL) {
         ARG_CHECK(label_lookup != NULL);
+    }
+    /* A transaction without any outputs is not a Silent Payments transaction. */
+    if (n_tx_outputs == 0) {
+        return 0;
+    }
+    /* Validate serialized prevouts_summary bytes as untrusted data (return 0
+     * rather than aborting via illegal_callback so light clients / rescans
+     * survive corrupted or tampered summaries).
+     * b is a non-residue mod p for both bk383 (b=14) and bk511 (b=3), so x == 0
+     * is never on the curve; both curves also have cofactor 1, so verifying the
+     * point is on-curve guarantees membership in the prime-order group and
+     * blocks invalid-curve attacks on tampered prevouts_summary bytes. */
+    if (memcmp(&prevouts_summary->data[0], bk_sp_prevouts_summary_magic, 4) != 0) {
+        return 0;
+    }
+    if (prevouts_summary->data[4] != 0) {
+        return 0;
+    }
+    secp256k1_ge_from_bytes(&prevouts_pubkey_sum_ge, &prevouts_summary->data[5]);
+    if (secp256k1_fe_is_zero(&prevouts_pubkey_sum_ge.x) || !secp256k1_ge_is_valid_var(&prevouts_pubkey_sum_ge)) {
+        return 0;
+    }
+    valid_input_hash = secp256k1_scalar_set_bytes_seckey(&input_hash_scalar, &prevouts_summary->data[5 + 2 * BK_L]);
+    if (!valid_input_hash) {
+        return 0;
     }
 
     valid_scan_key = secp256k1_scalar_set_bytes_seckey(&scan_key_scalar, scan_key);
