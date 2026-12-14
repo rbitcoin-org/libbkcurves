@@ -7,8 +7,16 @@
 #include "secp256k1.h"
 #include "bk383.h"
 #include "bk383_preallocated.h"
+#include "bk383_ecdh.h"
+#include "bk383_recovery.h"
+#include "bk383_extrakeys.h"
+#include "bk383_schnorrsig.h"
 #include "bk511.h"
 #include "bk511_preallocated.h"
+#include "bk511_ecdh.h"
+#include "bk511_recovery.h"
+#include "bk511_extrakeys.h"
+#include "bk511_schnorrsig.h"
 
 int main(void) {
     static const unsigned char sk383[48] = {

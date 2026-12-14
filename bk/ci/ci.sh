@@ -90,6 +90,10 @@ esac
 
 # Map enabled modules.
 BK_MODS=""
+[ "${ECDH:-no}" = "yes" ]       && BK_MODS="$BK_MODS -DENABLE_MODULE_ECDH"
+[ "${RECOVERY:-no}" = "yes" ]   && BK_MODS="$BK_MODS -DENABLE_MODULE_RECOVERY"
+[ "${EXTRAKEYS:-no}" = "yes" ]  && BK_MODS="$BK_MODS -DENABLE_MODULE_EXTRAKEYS"
+[ "${SCHNORRSIG:-no}" = "yes" ] && BK_MODS="$BK_MODS -DENABLE_MODULE_SCHNORRSIG"
 
 # Detect MSan.
 MSAN_ACTIVE="no"
