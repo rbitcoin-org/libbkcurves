@@ -170,6 +170,15 @@ for c in 383 511; do
         "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
         -o "$B/test_exhaustive_${c}${EXE}"
     $WRAPPER_CMD "./$B/test_exhaustive_${c}${EXE}"
+
+    # True small-order EXHAUSTIVE_TEST_ORDER build (order 7 under emulation/Valgrind, 19 native).
+    EX_ORD=19
+    if [ -n "$WRAPPER_CMD" ]; then
+        EX_ORD=7
+    fi
+    bk_compile $BK_ALL_CFLAGS $BK_DEFS $BK_INC -DBK_CURVE=${c} -DEXHAUSTIVE_TEST_ORDER=${EX_ORD} \
+        src/tests_exhaustive.c -o "$B/test_exhaustive_order_${c}${EXE}"
+    $WRAPPER_CMD "./$B/test_exhaustive_order_${c}${EXE}"
 done
 
 # 3. Run constant-time tests (MSan or Valgrind) when requested.

@@ -12,14 +12,28 @@
 #include "ecmult_const.h"
 #include "ecmult_impl.h"
 
+#if defined(EXHAUSTIVE_TEST_ORDER)
+/* We need 2^ECMULT_CONST_GROUP_SIZE - 1 < EXHAUSTIVE_TEST_ORDER so tables never hit infinity. */
+#  undef ECMULT_CONST_GROUP_SIZE
+#  if EXHAUSTIVE_TEST_ORDER >= 19
+#    define ECMULT_CONST_GROUP_SIZE 4
+#  elif EXHAUSTIVE_TEST_ORDER == 7
+#    define ECMULT_CONST_GROUP_SIZE 2
+#  else
+#    error "Unknown EXHAUSTIVE_TEST_ORDER"
+#  endif
+#  define ECMULT_CONST_TABLE_SIZE (1L << (ECMULT_CONST_GROUP_SIZE - 1))
+#  define ECMULT_CONST_GROUPS (8 / ECMULT_CONST_GROUP_SIZE)
+#  define ECMULT_CONST_BITS (ECMULT_CONST_GROUPS * ECMULT_CONST_GROUP_SIZE)
+#else
 /* Group size 4 or 5 appears optimal. */
-#ifndef ECMULT_CONST_GROUP_SIZE
-#  define ECMULT_CONST_GROUP_SIZE 5
+#  ifndef ECMULT_CONST_GROUP_SIZE
+#    define ECMULT_CONST_GROUP_SIZE 5
+#  endif
+#  define ECMULT_CONST_TABLE_SIZE (1L << (ECMULT_CONST_GROUP_SIZE - 1))
+#  define ECMULT_CONST_GROUPS (((BK_SC_HALF_BITS + 1) + ECMULT_CONST_GROUP_SIZE - 1) / ECMULT_CONST_GROUP_SIZE)
+#  define ECMULT_CONST_BITS (ECMULT_CONST_GROUPS * ECMULT_CONST_GROUP_SIZE)
 #endif
-
-#define ECMULT_CONST_TABLE_SIZE (1L << (ECMULT_CONST_GROUP_SIZE - 1))
-#define ECMULT_CONST_GROUPS (((BK_SC_HALF_BITS + 1) + ECMULT_CONST_GROUP_SIZE - 1) / ECMULT_CONST_GROUP_SIZE)
-#define ECMULT_CONST_BITS (ECMULT_CONST_GROUPS * ECMULT_CONST_GROUP_SIZE)
 
 /** Fill a table 'pre' with precomputed odd multiples of a.
  *
@@ -61,7 +75,11 @@ static void secp256k1_ecmult_const_odd_multiples_table_globalz(secp256k1_ge *pre
 } while (0)
 
 /* Precomputed K = (2^ECMULT_CONST_BITS - 2^(BK_SC_HALF_BITS + 1) - 1) * (1 + lambda) (mod n). */
-#if BK_CURVE == 383
+#if defined(EXHAUSTIVE_TEST_ORDER)
+/* With S_OFFSET = 0, K = (2^ECMULT_CONST_BITS - 1) * (1 + lambda) (mod EXHAUSTIVE_TEST_ORDER). */
+static const secp256k1_scalar secp256k1_ecmult_const_K =
+    ((((1U << ECMULT_CONST_BITS) - 1U) * (1U + EXHAUSTIVE_TEST_LAMBDA)) % EXHAUSTIVE_TEST_ORDER);
+#elif BK_CURVE == 383
 #  if ECMULT_CONST_BITS == 192
 static const secp256k1_scalar secp256k1_ecmult_const_K = {BK_ECMULT_CONST_K_192};
 #  elif ECMULT_CONST_BITS == 195
@@ -91,8 +109,12 @@ static void secp256k1_ecmult_const(secp256k1_gej *r, const secp256k1_ge *a, cons
      *   - v1 = s1 + 2^H, v2 = s2 + 2^H in [0, 2^(H+1) - 1]
      *   - R = C_l(v1, A) + C_l(v2, lambda*A) = q * A. */
 
-    /* The offset to add to s1 and s2 to make them non-negative: 2^BK_SC_HALF_BITS. */
+    /* The offset to add to s1 and s2 to make them non-negative: 2^BK_SC_HALF_BITS (0 in exhaustive mode). */
+#if defined(EXHAUSTIVE_TEST_ORDER)
+    static const secp256k1_scalar S_OFFSET = 0;
+#else
     static const secp256k1_scalar S_OFFSET = {BK_ECMULT_CONST_OFFSET};
+#endif
     secp256k1_scalar s, v1, v2;
     secp256k1_ge pre_a[ECMULT_CONST_TABLE_SIZE];
     secp256k1_ge pre_a_lam[ECMULT_CONST_TABLE_SIZE];

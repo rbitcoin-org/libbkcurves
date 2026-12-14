@@ -11,10 +11,14 @@
 #include "util.h"
 #include "bk_curve.h"
 
+#if defined(EXHAUSTIVE_TEST_ORDER)
+#include "scalar_low.h"
+#else
 /* A scalar modulo the group order n, as BK_SC_WORDS little-endian 64-bit words. */
 typedef struct {
     uint64_t d[BK_SC_WORDS];
 } secp256k1_scalar;
+#endif
 
 /** Clear a scalar to prevent the leak of sensitive data. */
 static void secp256k1_scalar_clear(secp256k1_scalar *r);

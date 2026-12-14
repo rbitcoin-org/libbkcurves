@@ -16,15 +16,18 @@ extern "C" {
 #include "ecmult_gen.h"
 #include "util_local_visibility.h"
 
-#if BK_CURVE == 383
-#  define bk_ecmult_gen_prec_table bk383_ecmult_gen_prec_table
-#elif BK_CURVE == 511
-#  define bk_ecmult_gen_prec_table bk511_ecmult_gen_prec_table
+#if defined(EXHAUSTIVE_TEST_ORDER)
+static secp256k1_ge_storage bk_ecmult_gen_prec_table[COMB_BLOCKS][COMB_POINTS];
 #else
-#  error "precomputed_ecmult_gen.h needs BK_CURVE 383 or 511"
-#endif
-
+#  if BK_CURVE == 383
+#    define bk_ecmult_gen_prec_table bk383_ecmult_gen_prec_table
+#  elif BK_CURVE == 511
+#    define bk_ecmult_gen_prec_table bk511_ecmult_gen_prec_table
+#  else
+#    error "precomputed_ecmult_gen.h needs BK_CURVE 383 or 511"
+#  endif
 SECP256K1_LOCAL_VAR const secp256k1_ge_storage bk_ecmult_gen_prec_table[COMB_BLOCKS][COMB_POINTS];
+#endif /* defined(EXHAUSTIVE_TEST_ORDER) */
 
 #ifdef __cplusplus
 }

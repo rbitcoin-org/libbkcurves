@@ -32,32 +32,59 @@
  *
  * The number of point doublings is COMB_SPACING - 1. */
 
-#define COMB_RANGE BK_SC_BITS
-
+#if defined(EXHAUSTIVE_TEST_ORDER)
+/* In exhaustive test mode, use small comb parameters matching the small order. */
+#  undef COMB_BLOCKS
+#  undef COMB_TEETH
+#  if EXHAUSTIVE_TEST_ORDER == 7
+#    define COMB_RANGE 3
+#    define COMB_BLOCKS 1
+#    define COMB_TEETH 2
+#  elif EXHAUSTIVE_TEST_ORDER == 19
+#    define COMB_RANGE 5
+#    define COMB_BLOCKS 2
+#    define COMB_TEETH 2
+#  elif EXHAUSTIVE_TEST_ORDER == 43
+#    define COMB_RANGE 6
+#    define COMB_BLOCKS 2
+#    define COMB_TEETH 3
+#  elif EXHAUSTIVE_TEST_ORDER == 97
+#    define COMB_RANGE 7
+#    define COMB_BLOCKS 1
+#    define COMB_TEETH 4
+#  else
+#    error "Unknown EXHAUSTIVE_TEST_ORDER"
+#  endif
+#  if (COMB_RANGE >= 32) || ((EXHAUSTIVE_TEST_ORDER >> (COMB_RANGE - 1)) != 1)
+#    error "COMB_RANGE != ceil(log2(EXHAUSTIVE_TEST_ORDER+1))"
+#  endif
+#else
+#  define COMB_RANGE BK_SC_BITS
 /* Defaults give COMB_SPACING = 4 (3 doublings):
  * - bk383: (16, 6) -> 512 points (~48 KiB table)
  * - bk511: (22, 6) -> 704 points (~88 KiB table)
  * Only these default configs are committed in src/precomputed_ecmult_gen_bk*.c;
  * overriding COMB_BLOCKS/COMB_TEETH requires running `make precompute-ecmult-gen`
  * with matching CFLAGS. */
-#ifndef COMB_BLOCKS
-#  if BK_CURVE == 383
-#    define COMB_BLOCKS 16
-#  elif BK_CURVE == 511
-#    define COMB_BLOCKS 22
-#  else
-#    error "ecmult_gen.h needs BK_CURVE 383 or 511"
+#  ifndef COMB_BLOCKS
+#    if BK_CURVE == 383
+#      define COMB_BLOCKS 16
+#    elif BK_CURVE == 511
+#      define COMB_BLOCKS 22
+#    else
+#      error "ecmult_gen.h needs BK_CURVE 383 or 511"
+#    endif
+#    ifdef DEBUG_CONFIG
+#      pragma message DEBUG_CONFIG_MSG("COMB_BLOCKS undefined, assuming default value")
+#    endif
 #  endif
-#  ifdef DEBUG_CONFIG
-#    pragma message DEBUG_CONFIG_MSG("COMB_BLOCKS undefined, assuming default value")
+#  ifndef COMB_TEETH
+#    define COMB_TEETH 6
+#    ifdef DEBUG_CONFIG
+#      pragma message DEBUG_CONFIG_MSG("COMB_TEETH undefined, assuming default value")
+#    endif
 #  endif
-#endif
-#ifndef COMB_TEETH
-#  define COMB_TEETH 6
-#  ifdef DEBUG_CONFIG
-#    pragma message DEBUG_CONFIG_MSG("COMB_TEETH undefined, assuming default value")
-#  endif
-#endif
+#endif /* defined(EXHAUSTIVE_TEST_ORDER) */
 /* Use ceil(COMB_RANGE / (COMB_BLOCKS * COMB_TEETH)) as COMB_SPACING. */
 #define COMB_SPACING CEIL_DIV(COMB_RANGE, COMB_BLOCKS * COMB_TEETH)
 
@@ -79,10 +106,10 @@
 #endif
 
 /* Prevent gratuitously inefficient configurations. */
-#if (COMB_BLOCKS - 1) * COMB_TEETH * COMB_SPACING >= BK_SC_BITS
+#if (COMB_BLOCKS - 1) * COMB_TEETH * COMB_SPACING >= COMB_RANGE
 #  error "COMB_BLOCKS can be reduced"
 #endif
-#if COMB_BLOCKS * (COMB_TEETH - 1) * COMB_SPACING >= BK_SC_BITS
+#if COMB_BLOCKS * (COMB_TEETH - 1) * COMB_SPACING >= COMB_RANGE
 #  error "COMB_TEETH can be reduced"
 #endif
 

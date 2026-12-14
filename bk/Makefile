@@ -40,6 +40,8 @@ TESTS = $(B)/test_field_383 $(B)/test_field_511 $(B)/test_field_256 \
         $(B)/test_verify_383_verify $(B)/test_verify_511_verify \
         $(B)/test_exhaustive_383 $(B)/test_exhaustive_511 \
         $(B)/test_exhaustive_383_verify $(B)/test_exhaustive_511_verify \
+        $(B)/test_exhaustive_order_383 $(B)/test_exhaustive_order_511 \
+        $(B)/test_exhaustive_order_383_verify $(B)/test_exhaustive_order_511_verify \
         $(B)/test_link
 
 all: $(B)/libbk383.a $(B)/libbk511.a $(TESTS) $(B)/verify_bench $(B)/fe_bench
@@ -140,6 +142,57 @@ $(B)/test_exhaustive_383_verify: src/tests_exhaustive.c $(BK383_PRE_OBJS) $(BK_D
 $(B)/test_exhaustive_511_verify: src/tests_exhaustive.c $(BK511_PRE_OBJS) $(BK_DEPS) $(B)/.flags
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=511 $(BKINC) src/tests_exhaustive.c $(BK511_PRE_OBJS) -o $@
 
+$(B)/test_exhaustive_order_383: src/tests_exhaustive.c $(BK_DEPS) $(B)/.flags
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DBK_CURVE=383 -DEXHAUSTIVE_TEST_ORDER=19 $(BKINC) src/tests_exhaustive.c -o $@
+$(B)/test_exhaustive_order_511: src/tests_exhaustive.c $(BK_DEPS) $(B)/.flags
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DBK_CURVE=511 -DEXHAUSTIVE_TEST_ORDER=19 $(BKINC) src/tests_exhaustive.c -o $@
+$(B)/test_exhaustive_order_383_verify: src/tests_exhaustive.c $(BK_DEPS) $(B)/.flags
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=383 -DEXHAUSTIVE_TEST_ORDER=19 $(BKINC) src/tests_exhaustive.c -o $@
+$(B)/test_exhaustive_order_511_verify: src/tests_exhaustive.c $(BK_DEPS) $(B)/.flags
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DVERIFY -DBK_CURVE=511 -DEXHAUSTIVE_TEST_ORDER=19 $(BKINC) src/tests_exhaustive.c -o $@
+
+check-exhaustive-orders: $(B)/.flags
+	@for spec in 383:7 383:19 383:97 511:7 511:19 511:43; do \
+	  c=$${spec%:*}; o=$${spec#*:}; \
+	  $(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DBK_CURVE=$$c -DEXHAUSTIVE_TEST_ORDER=$$o $(BKINC) src/tests_exhaustive.c -o $(B)/test_ex_ord_$${c}_$${o} || exit 1; \
+	  ./$(B)/test_ex_ord_$${c}_$${o} || exit 1; \
+	done
+	@echo "check-exhaustive-orders: all small-order exhaustive tests passed"
+
+# ---- Differential fuzzing harnesses (standalone smoke & libFuzzer) ---------
+
+FUZZ_PROTO_TARGETS = fuzz_ecdsa_der fuzz_pubkey fuzz_schnorr_diff fuzz_musig fuzz_silentpayments fuzz_ellswift
+FUZZ_CFLAGS ?= -O2 -g -fsanitize=fuzzer,address,undefined
+
+check-fuzz: $(BK383_PRE_OBJS) $(BK511_PRE_OBJS) $(B)/.flags
+	@mkdir -p $(B)/fuzz
+	@for c in 383 511; do \
+	  pre="$(B)/precomputed_ecmult_bk$$c.o $(B)/precomputed_ecmult_gen_bk$$c.o"; \
+	  for t in $(FUZZ_PROTO_TARGETS); do \
+	    echo "check-fuzz: $${t}_$${c}"; \
+	    $(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(DEFS) -DBK_CURVE=$$c $(BKINC) fuzz/$$t.c fuzz/fuzz_standalone_main.c $$pre -o $(B)/fuzz/$${t}_$${c} || exit 1; \
+	    ./$(B)/fuzz/$${t}_$${c} || exit 1; \
+	  done; \
+	  echo "check-fuzz: fuzz_arith_diff_$${c}"; \
+	  $(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) -DBK_CURVE=$$c $(BKINC) -c fuzz/arith_ref_int128.c -o $(B)/fuzz/arith_ref_int128_$$c.o || exit 1; \
+	  $(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) -DBK_CURVE=$$c $(BKINC) -c fuzz/arith_ref_int64.c -o $(B)/fuzz/arith_ref_int64_$$c.o || exit 1; \
+	  $(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) -DBK_CURVE=$$c fuzz/fuzz_arith_diff.c fuzz/fuzz_standalone_main.c $(B)/fuzz/arith_ref_int128_$$c.o $(B)/fuzz/arith_ref_int64_$$c.o -o $(B)/fuzz/fuzz_arith_diff_$$c || exit 1; \
+	  ./$(B)/fuzz/fuzz_arith_diff_$$c || exit 1; \
+	done
+	@echo "check-fuzz: all 14 standalone fuzz targets passed"
+
+fuzz-libfuzzer: $(B)/.dir
+	@mkdir -p $(B)/fuzz-lf
+	@for c in 383 511; do \
+	  for t in $(FUZZ_PROTO_TARGETS); do \
+	    $(CC) $(FUZZ_CFLAGS) $(WARN) $(DEFS) -DBK_CURVE=$$c $(BKINC) fuzz/$$t.c src/precomputed_ecmult_bk$$c.c src/precomputed_ecmult_gen_bk$$c.c -o $(B)/fuzz-lf/$${t}_$${c} || exit 1; \
+	  done; \
+	  $(CC) $(FUZZ_CFLAGS) $(WARN) -DBK_CURVE=$$c $(BKINC) -c fuzz/arith_ref_int128.c -o $(B)/fuzz-lf/arith_ref_int128_$$c.o || exit 1; \
+	  $(CC) $(FUZZ_CFLAGS) $(WARN) -DBK_CURVE=$$c $(BKINC) -c fuzz/arith_ref_int64.c -o $(B)/fuzz-lf/arith_ref_int64_$$c.o || exit 1; \
+	  $(CC) $(FUZZ_CFLAGS) $(WARN) -DBK_CURVE=$$c fuzz/fuzz_arith_diff.c $(B)/fuzz-lf/arith_ref_int128_$$c.o $(B)/fuzz-lf/arith_ref_int64_$$c.o -o $(B)/fuzz-lf/fuzz_arith_diff_$$c || exit 1; \
+	done
+	@echo "fuzz-libfuzzer: built 14 libFuzzer targets in $(B)/fuzz-lf/"
+
 $(B)/test_link: src/test_link.c include/*.h ../include/secp256k1.h $(B)/libbk383.a $(B)/libbk511.a $(B)/.flags
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) -DBK383_STATIC -DBK511_STATIC -Iinclude -I../include src/test_link.c $(B)/libbk383.a $(B)/libbk511.a -o $@
 
@@ -189,4 +242,4 @@ bench: check $(B)/verify_bench $(B)/fe_bench
 clean:
 	rm -rf $(B)
 
-.PHONY: all check check-ctime bench precompute-ecmult precompute-ecmult-gen clean FORCE
+.PHONY: all check check-exhaustive-orders check-fuzz fuzz-libfuzzer check-ctime bench precompute-ecmult precompute-ecmult-gen clean FORCE

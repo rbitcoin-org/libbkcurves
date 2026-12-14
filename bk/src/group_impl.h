@@ -13,11 +13,20 @@
 #include "group.h"
 #include "util.h"
 
-/** The generator, from the curve header (bk/tools/gen_curve.py). */
+/** The generator, from the curve header (bk/tools/gen_curve.py), or a small-order
+ *  twist generator when compiled with EXHAUSTIVE_TEST_ORDER. */
+#if defined(EXHAUSTIVE_TEST_ORDER)
+#include "curves/bk_exhaustive_groups.h"
+static const secp256k1_ge secp256k1_ge_const_g = {
+    {BK_EX_GX_LIMBS BK_FE_VERIFY_CONST}, {BK_EX_GY_LIMBS BK_FE_VERIFY_CONST}, 0
+};
+#define SECP256K1_B EXHAUSTIVE_B
+#else
 static const secp256k1_ge secp256k1_ge_const_g = {
     {BK_FE_GX_INIT BK_FE_VERIFY_CONST}, {BK_FE_GY_INIT BK_FE_VERIFY_CONST}, 0
 };
 #define SECP256K1_B BK_B
+#endif
 
 static void secp256k1_ge_verify(const secp256k1_ge *a) {
     SECP256K1_FE_VERIFY(&a->x);
@@ -993,9 +1002,25 @@ static void secp256k1_ge_mul_lambda(secp256k1_ge *r, const secp256k1_ge *a) {
 static int secp256k1_ge_is_in_correct_subgroup(const secp256k1_ge *ge) {
     SECP256K1_GE_VERIFY(ge);
 
+#ifdef EXHAUSTIVE_TEST_ORDER
+    {
+        secp256k1_gej out;
+        int i;
+        /* Simple EC ladder checking EXHAUSTIVE_TEST_ORDER * ge == infinity. */
+        secp256k1_gej_set_infinity(&out);
+        for (i = 0; i < 32; ++i) {
+            secp256k1_gej_double_var(&out, &out, NULL);
+            if ((((uint32_t)EXHAUSTIVE_TEST_ORDER) >> (31 - i)) & 1U) {
+                secp256k1_gej_add_ge_var(&out, &out, ge, NULL);
+            }
+        }
+        return secp256k1_gej_is_infinity(&out);
+    }
+#else
     (void)ge;
     /* Both bk383 and bk511 have cofactor 1, so the subgroup is the entire curve. */
     return 1;
+#endif
 }
 
 static int secp256k1_ge_x_on_curve_var(const secp256k1_fe *x) {

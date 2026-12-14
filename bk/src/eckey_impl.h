@@ -22,7 +22,7 @@ static int secp256k1_eckey_pubkey_parse(secp256k1_ge *elem, const unsigned char 
         int odd = pub[0] >> 7;
         memcpy(buf, pub, BK_FE_BYTES);
         buf[0] &= 0x7f;
-        return secp256k1_fe_set_bytes_limit(&x, buf) && secp256k1_ge_set_xo_var(elem, &x, odd);
+        return secp256k1_fe_set_bytes_limit(&x, buf) && secp256k1_ge_set_xo_var(elem, &x, odd) && secp256k1_ge_is_in_correct_subgroup(elem);
     } else if (size == 2 * BK_FE_BYTES + 1 &&
                (pub[0] == 0x04 || pub[0] == 0x06 || pub[0] == 0x07)) {
         secp256k1_fe x, y;
@@ -35,7 +35,7 @@ static int secp256k1_eckey_pubkey_parse(secp256k1_ge *elem, const unsigned char 
             secp256k1_fe_is_odd(&y) != (pub[0] == 0x07)) {
             return 0;
         }
-        return secp256k1_ge_is_valid_var(elem);
+        return secp256k1_ge_is_valid_var(elem) && secp256k1_ge_is_in_correct_subgroup(elem);
     } else {
         return 0;
     }
