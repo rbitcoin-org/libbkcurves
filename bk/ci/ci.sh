@@ -182,14 +182,54 @@ bk_run_pair() {
     [ "$rc383" -eq 0 ] && [ "$rc511" -eq 0 ]
 }
 
-# Build and run field/modinv/Jacobi/scalar/group unit tests.
+# 2. Build and run unit tests (field, verify/API, exhaustive, small-order).
 for c in 383 511 256; do
     bk_compile $BK_ALL_CFLAGS $BK_INC -DBK_CURVE=${c} src/tests.c -o "$B/test_field_${c}${EXE}"
 done
 bk_run_pair "$WRAPPER_CMD ./$B/test_field_383${EXE}" "$WRAPPER_CMD ./$B/test_field_511${EXE}"
 $WRAPPER_CMD "./$B/test_field_256${EXE}"
 
-# Header parity check on native host builds.
+for c in 383 511; do
+    bk_compile $BK_ALL_CFLAGS $BK_DEFS $BK_INC -DBK_CURVE=${c} src/test_verify.c \
+        "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
+        -o "$B/test_verify_${c}${EXE}"
+
+    bk_compile $BK_ALL_CFLAGS $BK_DEFS $BK_INC -DBK_CURVE=${c} src/tests_exhaustive.c \
+        "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
+        -o "$B/test_exhaustive_${c}${EXE}"
+
+done
+bk_run_pair "$WRAPPER_CMD ./$B/test_verify_383${EXE}" "$WRAPPER_CMD ./$B/test_verify_511${EXE}"
+bk_run_pair "$WRAPPER_CMD ./$B/test_exhaustive_383${EXE}" "$WRAPPER_CMD ./$B/test_exhaustive_511${EXE}"
+
+# 3. Run constant-time tests (MSan or Valgrind) when requested.
+if [ "$CTIMETESTS" = "yes" ] && [ "$CXX_MODE" = "no" ]; then
+    if [ "$MSAN_ACTIVE" = "yes" ]; then
+        # Match configure.ac: disable eager param/retval checks for MSan ctime_tests.
+        CT_EXTRA="-fno-sanitize-memory-param-retval"
+        CT_EXEC=""
+    elif [ "$WITH_VALGRIND" = "yes" ]; then
+        CT_EXTRA="-g -DVALGRIND"
+        if [ -d /usr/local/include/valgrind ]; then
+            CT_EXTRA="$CT_EXTRA -I/usr/local/include"
+        fi
+        CT_EXEC="valgrind --error-exitcode=42"
+    else
+        CT_EXTRA=""
+        CT_EXEC=""
+    fi
+
+    if [ -n "$CT_EXTRA" ]; then
+        for c in 383 511; do
+            bk_compile $BK_ALL_CFLAGS $CT_EXTRA $BK_DEFS $BK_INC -DBK_CURVE=${c} src/ctime_tests.c \
+                "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
+                -o "$B/ctime_tests_${c}${EXE}"
+        done
+        bk_run_pair "$CT_EXEC ./$B/ctime_tests_383${EXE}" "$CT_EXEC ./$B/ctime_tests_511${EXE}"
+    fi
+fi
+
+# 4. Header parity check on native host builds.
 if [ -z "$HOST" ] && [ -z "$WRAPPER_CMD" ] && [ "$BUILD" != "distcheck" ] && [ "$MSAN_ACTIVE" = "no" ] && [ "$CXX_MODE" = "no" ]; then
     if command -v python3 >/dev/null 2>&1; then
         python3 tools/check_headers.py
