@@ -7,9 +7,8 @@
  * and schnorrsig_verify, built from this repository's src/ with the same
  * compiler and flags. Signatures are made at startup with deterministic keys. */
 
-#include <string.h>
-
 #include "bench_timer.h"
+#include <string.h>
 #include "secp256k1.h"
 #include "secp256k1_extrakeys.h"
 #include "secp256k1_schnorrsig.h"

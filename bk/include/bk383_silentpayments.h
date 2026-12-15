@@ -99,7 +99,7 @@ typedef struct bk383_silentpayments_recipient {
  *                            original order before returning. Multiple
  *                            recipients may share scan and/or spend pubkeys if
  *                            they carry distinct indices 0..n_recipients-1.
- *              n_recipients: the size of the recipients array.
+ *              n_recipients: the size of the recipients array (must be > 0).
  *       outpoint_smallest36: serialized 36-byte lexicographically smallest
  *                            outpoint from the transaction inputs.
  *                  keypairs: pointer to an array of pointers to keypair inputs

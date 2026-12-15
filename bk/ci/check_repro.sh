@@ -11,11 +11,25 @@ BK_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$BK_DIR"
 
 cleanup() {
-    rm -rf "$BK_DIR/build-pre" "$BK_DIR/build-hdr" \
+    rm -rf "$BK_DIR/build-pre" "$BK_DIR/build-hdr" "$BK_DIR/build-core" "$BK_DIR/build-bench" \
            "$BK_DIR/build-ctime64" "$BK_DIR/build-ctime-struct" "$BK_DIR/build-ctime32"
 }
 trap cleanup EXIT
 cleanup
+
+# 0. Verify vendored vector/reference SHA-256 checksums and upstream blob ledger.
+python3 -c '
+import hashlib, re
+with open("vectors/SOURCE") as f:
+    text = f.read()
+pairs = re.findall(r"(?m)^([0-9a-f]{64})\s+(\S+)$", text)
+assert len(pairs) >= 2, "missing sha256 entries in vectors/SOURCE"
+for want, rel in pairs:
+    got = hashlib.sha256(open(rel, "rb").read()).hexdigest()
+    assert got == want, "sha256 mismatch for %s: got %s want %s" % (rel, got, want)
+print("vectors/SOURCE: %d sha256 checksums verified" % len(pairs))
+'
+python3 tools/check_upstream_sync.py
 
 # 1. Precomputed table & generator reproducibility.
 make B=build-pre CFLAGS="-O2" precompute-ecmult precompute-ecmult-gen
@@ -34,13 +48,16 @@ if [ -n "$dirty" ]; then
     exit 1
 fi
 
-# 2. Static archive symbol hygiene and C89/C++ header co-inclusion with secp256k1.
+# 2. Static archive symbol hygiene, exported-API completeness, and C89/C++
+#    3-library co-inclusion / full-module link tests with libsecp256k1.
 make B=build-hdr CFLAGS="-O2" \
     build-hdr/libbk383.a build-hdr/libbk511.a \
     build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o
 
-BAD383="$(nm -g --defined-only build-hdr/libbk383.a | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk383_' || true)"
-BAD511="$(nm -g --defined-only build-hdr/libbk511.a | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk511_' || true)"
+NM383="$(nm -g --defined-only build-hdr/libbk383.a)"
+NM511="$(nm -g --defined-only build-hdr/libbk511.a)"
+BAD383="$(printf '%s\n' "$NM383" | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk383_' || true)"
+BAD511="$(printf '%s\n' "$NM511" | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk511_' || true)"
 if [ -n "$BAD383" ]; then
     echo "Unexpected libbk383.a symbols: $BAD383" >&2
     exit 1
@@ -49,6 +66,27 @@ if [ -n "$BAD511" ]; then
     echo "Unexpected libbk511.a symbols: $BAD511" >&2
     exit 1
 fi
+python3 tools/check_headers.py --check-exports nm build-hdr/libbk383.a build-hdr/libbk511.a
+
+ALL_MODS="-DENABLE_MODULE_ECDH -DENABLE_MODULE_RECOVERY -DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_SCHNORRSIG -DENABLE_MODULE_MUSIG -DENABLE_MODULE_ELLSWIFT -DENABLE_MODULE_SILENTPAYMENTS"
+gcc -std=c89 -pedantic -Wall -Wextra -Werror $ALL_MODS -DTEST_LINK_SECP256K1 -DBK383_STATIC -DBK511_STATIC \
+    -I../include -Iinclude src/test_link.c \
+    build-hdr/libbk383.a build-hdr/libbk511.a \
+    build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o \
+    -o build-hdr/test_link_3lib_c89
+./build-hdr/test_link_3lib_c89
+
+g++ -Wall -Wextra -Werror $ALL_MODS -DTEST_LINK_SECP256K1 -DBK383_STATIC -DBK511_STATIC \
+    -I../include -Iinclude -x c++ src/test_link.c -x none \
+    build-hdr/libbk383.a build-hdr/libbk511.a \
+    build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o \
+    -o build-hdr/test_link_3lib_cpp
+./build-hdr/test_link_3lib_cpp
+
+# Core-only (BK_MODULES="") archive + link check and benchmark compile-only check.
+make B=build-core BK_MODULES="" CFLAGS="-O2" build-core/libbk383.a build-core/libbk511.a build-core/test_link
+./build-core/test_link
+make B=build-bench CFLAGS="-O2" build-bench/verify_bench build-bench/fe_bench
 
 cat > build-hdr/coinclusion.c << 'EOF'
 #include "secp256k1.h"

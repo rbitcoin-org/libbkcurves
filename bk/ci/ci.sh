@@ -136,12 +136,13 @@ done
 
 if [ "$SYMBOL_CHECK" = "yes" ] && [ "$CXX_MODE" = "no" ]; then
     for c in 383 511; do
-        # Check globally defined strong symbols in the static archive.
+        # Check ALL globally defined symbols in the static archive (fail if nm fails).
         # Allow optional leading '_' (Mach-O / 32-bit COFF), MinGW PE-COFF
         # .refptr.<sym> data stubs, and i686 PIC thunks.
-        BAD=$("$BK_NM" -g --defined-only "$B/libbk${c}.a" \
-            | awk '$2 ~ /^[ABDRST]$/ { print $3 }' \
-            | grep -v -E "^(\.refptr\.)?_?bk${c}_|^_?__x86\.get_pc_thunk\." || true)
+        NM_OUT="$("$BK_NM" -g --defined-only "$B/libbk${c}.a")"
+        BAD="$(printf '%s\n' "$NM_OUT" \
+            | awk '$2 ~ /^[A-Z]$/ { print $3 }' \
+            | grep -v -E "^(\.refptr\.)?_?bk${c}_|^_?__x86\.get_pc_thunk\." || true)"
         if [ -n "$BAD" ]; then
             echo "Unexpected exported symbols in libbk${c}.a: $BAD" >&2
             exit 1
@@ -149,8 +150,9 @@ if [ "$SYMBOL_CHECK" = "yes" ] && [ "$CXX_MODE" = "no" ]; then
     done
 fi
 
-# Verify static archives link together cleanly against public headers only.
-bk_compile $BK_ALL_CFLAGS -DBK383_STATIC -DBK511_STATIC -Iinclude -I../include \
+# Verify static archives link together cleanly against public headers only
+# (exercising core + all enabled optional modules).
+bk_compile $BK_ALL_CFLAGS $BK_MODS -DBK383_STATIC -DBK511_STATIC -Iinclude -I../include \
     src/test_link.c "$B/libbk383.a" "$B/libbk511.a" -o "$B/test_link${EXE}"
 $WRAPPER_CMD "./$B/test_link${EXE}"
 
@@ -208,6 +210,40 @@ done
 bk_run_pair "$WRAPPER_CMD ./$B/test_verify_383${EXE}" "$WRAPPER_CMD ./$B/test_verify_511${EXE}"
 bk_run_pair "$WRAPPER_CMD ./$B/test_exhaustive_383${EXE}" "$WRAPPER_CMD ./$B/test_exhaustive_511${EXE}"
 bk_run_pair "$WRAPPER_CMD ./$B/test_exhaustive_order_383${EXE}" "$WRAPPER_CMD ./$B/test_exhaustive_order_511${EXE}"
+
+# 2b. Also run -DVERIFY builds on all non-Valgrind, non-MSan targets when not
+# already enabled by caller CPPFLAGS/CFLAGS (ensuring every arch/compiler/widemul
+# checks all internal limb/magnitude/coordinate invariants).
+RUN_VERIFY="yes"
+case " $CFLAGS_IN $CPPFLAGS_IN " in
+    *" -DVERIFY "*) RUN_VERIFY="no" ;;
+esac
+case "$WRAPPER_CMD" in
+    *valgrind*) RUN_VERIFY="no" ;;
+esac
+if [ "$MSAN_ACTIVE" = "yes" ]; then
+    RUN_VERIFY="no"
+fi
+if [ "$RUN_VERIFY" = "yes" ]; then
+    for c in 383 511 256; do
+        bk_compile $BK_ALL_CFLAGS -DVERIFY $BK_INC -DBK_CURVE=${c} src/tests.c -o "$B/test_field_${c}_v${EXE}"
+    done
+    bk_run_pair "$WRAPPER_CMD ./$B/test_field_383_v${EXE}" "$WRAPPER_CMD ./$B/test_field_511_v${EXE}"
+    $WRAPPER_CMD "./$B/test_field_256_v${EXE}"
+    for c in 383 511; do
+        bk_compile $BK_ALL_CFLAGS -DVERIFY $BK_DEFS $BK_INC -DBK_CURVE=${c} src/test_verify.c \
+            "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
+            -o "$B/test_verify_${c}_v${EXE}"
+        bk_compile $BK_ALL_CFLAGS -DVERIFY $BK_DEFS $BK_INC -DBK_CURVE=${c} src/tests_exhaustive.c \
+            "$B/precomputed_ecmult_bk${c}.o" "$B/precomputed_ecmult_gen_bk${c}.o" \
+            -o "$B/test_exhaustive_${c}_v${EXE}"
+        bk_compile $BK_ALL_CFLAGS -DVERIFY $BK_DEFS $BK_INC -DBK_CURVE=${c} -DEXHAUSTIVE_TEST_ORDER=${EX_ORD} \
+            src/tests_exhaustive.c -o "$B/test_exhaustive_order_${c}_v${EXE}"
+    done
+    bk_run_pair "$WRAPPER_CMD ./$B/test_verify_383_v${EXE}" "$WRAPPER_CMD ./$B/test_verify_511_v${EXE}"
+    bk_run_pair "$WRAPPER_CMD ./$B/test_exhaustive_383_v${EXE}" "$WRAPPER_CMD ./$B/test_exhaustive_511_v${EXE}"
+    bk_run_pair "$WRAPPER_CMD ./$B/test_exhaustive_order_383_v${EXE}" "$WRAPPER_CMD ./$B/test_exhaustive_order_511_v${EXE}"
+fi
 
 # 3. Run constant-time tests (MSan or Valgrind) when requested.
 if [ "$CTIMETESTS" = "yes" ] && [ "$CXX_MODE" = "no" ]; then

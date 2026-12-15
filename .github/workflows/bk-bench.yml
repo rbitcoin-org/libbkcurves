@@ -7,6 +7,10 @@ name: bk bench
 on:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -72,18 +76,22 @@ jobs:
           python3 tools/gen_exhaustive_groups.py
           python3 tools/gen_testdata.py
           python3 tools/gen_sigdata.py
+          python3 tools/gen_moduledata.py
           python3 tools/check_headers.py
-          git diff --exit-code src/curves/ src/testdata/bk383.h src/testdata/bk511.h src/testdata/secp256k1.h src/testdata/bk383_sigs.h src/testdata/bk511_sigs.h src/precomputed_ecmult_bk383.c src/precomputed_ecmult_bk511.c src/precomputed_ecmult_gen_bk383.c src/precomputed_ecmult_gen_bk511.c
+          git diff --exit-code src/curves/ src/testdata/bk383.h src/testdata/bk511.h src/testdata/secp256k1.h src/testdata/bk383_sigs.h src/testdata/bk511_sigs.h src/testdata/bk383_modules.h src/testdata/bk511_modules.h src/precomputed_ecmult_bk383.c src/precomputed_ecmult_bk511.c src/precomputed_ecmult_gen_bk383.c src/precomputed_ecmult_gen_bk511.c
           dirty=$(git status --porcelain src/)
           test -z "$dirty" || { printf 'Unexpected dirty/untracked files under bk/src/:\n%s\n' "$dirty"; exit 1; }
       - name: Check header co-inclusion (C89 & C++), archives, and symbol hygiene
         working-directory: bk
         run: |
           make B=build-hdr CFLAGS="-O2" build-hdr/libbk383.a build-hdr/libbk511.a build-hdr/secp256k1.o build-hdr/precomputed_ecmult.o build-hdr/precomputed_ecmult_gen.o
-          BAD383=$(nm -g --defined-only build-hdr/libbk383.a | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk383_' || true)
-          BAD511=$(nm -g --defined-only build-hdr/libbk511.a | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk511_' || true)
+          NM383=$(nm -g --defined-only build-hdr/libbk383.a)
+          NM511=$(nm -g --defined-only build-hdr/libbk511.a)
+          BAD383=$(printf '%s\n' "$NM383" | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk383_' || true)
+          BAD511=$(printf '%s\n' "$NM511" | awk '$2 ~ /^[A-Z]$/ { print $3 }' | grep -v '^bk511_' || true)
           test -z "$BAD383" || { echo "Unexpected libbk383.a symbols: $BAD383"; exit 1; }
           test -z "$BAD511" || { echo "Unexpected libbk511.a symbols: $BAD511"; exit 1; }
+          python3 tools/check_headers.py --check-exports nm build-hdr/libbk383.a build-hdr/libbk511.a
           cat > build-hdr/coinclusion.c << 'EOF'
           #include "secp256k1.h"
           #include "secp256k1_preallocated.h"

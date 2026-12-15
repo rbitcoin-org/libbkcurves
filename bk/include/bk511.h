@@ -583,7 +583,9 @@ BK511_API const bk511_nonce_function bk511_nonce_function_default;
  *  In:   msghash64: the 64-byte message hash being signed.
  *        seckey:    pointer to a 64-byte secret key.
  *        noncefp:   pointer to a nonce generation function (NULL uses
- *                   bk511_nonce_function_default).
+ *                   bk511_nonce_function_default). A custom noncefp must write
+ *                   all 64 bytes; leaving the first or last 32 bytes equal to
+ *                   0xA5 is rejected as a truncated callback.
  *        ndata:     pointer to arbitrary data for noncefp (can be NULL; if
  *                   non-NULL with default noncefp, must point to 32 bytes).
  *

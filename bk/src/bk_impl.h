@@ -651,8 +651,10 @@ static int secp256k1_ecdsa_sign_inner(const BK_CONTEXT *ctx, secp256k1_scalar *r
             memset(nonce, sentinel, sizeof(nonce));
             ret = !!noncefp(nonce, msg_bytes, seckey, NULL, (void *)noncedata, count);
             ret &= bk_custom_nonce_sentinel_ok_ct(nonce, sentinel);
-            /* Whether the custom nonce callback failed or left a region untouched
-             * (probability < 2^-128 for a full-width nonce) is public. */
+            /* Whether the custom nonce callback failed or left either
+             * (BK_L - 32)-byte sentinel region untouched (16 bytes for bk383,
+             * 32 bytes for bk511; probability < 2^-127 / < 2^-255 for a
+             * uniform full-width nonce) is public. */
             secp256k1_declassify(ctx, &ret, sizeof(ret));
         }
 

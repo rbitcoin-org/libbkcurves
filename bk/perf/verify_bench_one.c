@@ -7,9 +7,8 @@
  * (-DBK_CURVE=383|511) on the signatures from bk/tools/gen_sigdata.py.
  * Links against the bk383/bk511 object; uses only the public API. */
 
-#include <string.h>
-
 #include "bench_timer.h"
+#include <string.h>
 
 #if BK_CURVE == 383
 #include "../include/bk383.h"

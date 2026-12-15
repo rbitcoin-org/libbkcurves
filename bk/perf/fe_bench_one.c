@@ -8,6 +8,7 @@
  *   -DBK_CURVE=256|383|511    the generic bk field at that curve's layout
  * and exports bench_fe_<BENCH_TAG>(). */
 
+#include "bench_timer.h"
 #ifdef BENCH_UPSTREAM
 #include "../../src/int128_impl.h"
 #include "../../src/field_impl.h"
@@ -19,7 +20,6 @@
 #define FE_BYTES BK_FE_BYTES
 #define FE_SET(r, b) secp256k1_fe_set_bytes_limit(r, b)
 #endif
-#include "bench_timer.h"
 
 #define CAT2(a, b) a##b
 #define CAT(a, b) CAT2(a, b)

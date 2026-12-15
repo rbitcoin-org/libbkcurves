@@ -1,5 +1,5 @@
-#include <stdio.h>
 #include "bench_timer.h"
+#include <stdio.h>
 #include "../../src/util.h"
 
 void bench_fe_upstream(struct fe_bench_result *out, int iters);

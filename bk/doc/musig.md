@@ -14,7 +14,10 @@ byte 0) rather than BIP 340 x-only keys:
 - Only plain EC tweaking (`bk*_musig_pubkey_ec_tweak_add`) is provided; there
   is no x-only tweaking.
 - Neither the aggregate key nor the final nonce `R` is ever negated for y-parity.
-- `KeyAgg list` uses tagged SHA-256 with `"BK383/KeyAgg list"` / `"BK511/KeyAgg list"`.
+- `KeyAgg list` uses tagged SHA-256 with `"BK383/KeyAgg list"` / `"BK511/KeyAgg list"`
+  producing a 32-byte `pks_hash` (note: this inherits SHA-256's ~128-bit
+  collision-resistance ceiling rather than matching the ~191/255-bit curve
+  ECDLP security level).
 - All scalar hashes (`KeyAgg coefficient`, `MuSig/nonce`, `MuSig/noncecoef`,
   `challenge`) use paired BIP340 tagged SHA-256 hashes (first `L` bytes of
   `TaggedSHA256(tag "/0", msg) || TaggedSHA256(tag "/1", msg)`), curve-specific
