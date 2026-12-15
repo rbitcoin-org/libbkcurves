@@ -136,19 +136,53 @@ static int bk_testrand_hex_nibble(char c) {
     return -1;
 }
 
+static int bk_testrand_parse_iters(int argc, char **argv, int default_count) {
+    const char *s = NULL;
+    char *end = NULL;
+    long v;
+    if (argc > 1) {
+        s = argv[1];
+    } else {
+        s = getenv("SECP256K1_TEST_ITERS");
+        if (s != NULL && s[0] == '\0') {
+            s = NULL;
+        }
+    }
+    if (s == NULL) {
+        return default_count;
+    }
+    if (s[0] < '0' || s[0] > '9') {
+        fprintf(stderr, "invalid iteration count: '%s'\n", s);
+        exit(1);
+    }
+    v = strtol(s, &end, 10);
+    if (end == s || *end != '\0' || v < 1 || v > 1000000L) {
+        fprintf(stderr, "invalid iteration count: '%s'\n", s);
+        exit(1);
+    }
+    return (int)v;
+}
+
+/* Initialize PRNG from an optional even-length hex seed (<= 32 hex chars).
+ * NULL or empty string selects a fresh runtime seed. */
 static void bk_testrand_init(const char *hexseed) {
     unsigned char seed16[16];
     memset(seed16, 0, sizeof(seed16));
     if (hexseed != NULL && hexseed[0] != '\0') {
-        int pos = 0;
-        while (pos < 16 && hexseed[0] != '\0' && hexseed[1] != '\0') {
-            int hi = bk_testrand_hex_nibble(hexseed[0]);
-            int lo = bk_testrand_hex_nibble(hexseed[1]);
+        size_t len = strlen(hexseed);
+        size_t pos;
+        if (len > 32 || (len & 1) != 0) {
+            fprintf(stderr, "invalid hex seed (expected even length <= 32 hex chars): '%s'\n", hexseed);
+            exit(1);
+        }
+        for (pos = 0; pos < len / 2; pos++) {
+            int hi = bk_testrand_hex_nibble(hexseed[2 * pos]);
+            int lo = bk_testrand_hex_nibble(hexseed[2 * pos + 1]);
             if (hi < 0 || lo < 0) {
-                break;
+                fprintf(stderr, "invalid hex character in seed: '%s'\n", hexseed);
+                exit(1);
             }
-            seed16[pos++] = (unsigned char)((hi << 4) | lo);
-            hexseed += 2;
+            seed16[pos] = (unsigned char)((hi << 4) | lo);
         }
     } else {
         int got = 0;

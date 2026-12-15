@@ -25,6 +25,7 @@ if [ -f tools/gen_exhaustive_groups.py ]; then
 fi
 python3 tools/gen_testdata.py
 python3 tools/gen_sigdata.py
+python3 tools/gen_moduledata.py
 python3 tools/check_headers.py
 git diff --exit-code src/
 dirty="$(git status --porcelain src/)"

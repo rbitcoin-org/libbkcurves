@@ -692,7 +692,7 @@ static void test_exhaustive_modules(const BK_CONTEXT *ctx, const secp256k1_scala
             CHECK_EX(BK_FN(ec_pubkey_cmp)(ctx, &ell_pk, &pk) == 0, "ex mod ell roundtrip", i);
             for (c = 0; c < 8; c++) {
                 secp256k1_fe u, t, x_dec;
-                secp256k1_fe_set_int(&u, (i * 13) + c + 5);
+                secp256k1_fe_set_int_unchecked(&u, (i * 13) + c + 5);
                 if (bk_ellswift_xswiftec_inv_var(&t, &basis_p[i].x, &u, c)) {
                     bk_ellswift_xswiftec_var(&x_dec, &u, &t);
                     CHECK_EX(secp256k1_fe_equal(&x_dec, &basis_p[i].x) == 1, "ex mod ell inv", i * 10 + c);

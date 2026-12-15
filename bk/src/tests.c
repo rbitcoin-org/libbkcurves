@@ -347,10 +347,10 @@ static void test_field(void) {
 #endif
     }
     {
-        int i;
-        for (i = 0; i < TD_FE_REJECT_COUNT; i++) {
+        int j;
+        for (j = 0; j < TD_FE_REJECT_COUNT; j++) {
             secp256k1_fe r;
-            CHECK_T(!secp256k1_fe_set_bytes_limit(&r, td_fe_reject[i]), "reject >= p", i);
+            CHECK_T(!secp256k1_fe_set_bytes_limit(&r, td_fe_reject[j]), "reject >= p", j);
         }
     }
     /* Test secp256k1_fe_set_bytes_mod on valid inputs and overflow inputs (p, p+1, 2^K, 2^(8*L)-1). */
@@ -541,6 +541,79 @@ static void test_field(void) {
             secp256k1_modinv64(&x_ct, &modinfo_n);
             CHECK_T(memcmp(&x_ct, &orig, sizeof(x_ct)) == 0, "modinv64(n) inv(inv(x)) == x", j);
         }
+        /* T-06: Odd moduli across varied bit widths (3 <= m < 2^BK_FE_K).
+         * modinfo stores m^-1 mod 2^62 (Newton's method: inv *= 2 - m * inv).
+         * Every tested nonzero x in {1, 2, m-1, (m+1)/2} is coprime to any odd m >= 3. */
+        {
+            static const uint64_t small_mods[4] = { 3ULL, 5ULL, 65537ULL, ((uint64_t)1 << 61) - 1 };
+            int m_idx;
+            for (m_idx = 0; m_idx < 20; m_idx++) {
+                secp256k1_modinv64_modinfo mi;
+                uint64_t inv62, m0;
+                int k, top_limb, top_bits;
+                memset(&mi, 0, sizeof(mi));
+                if (m_idx < 4) {
+                    mi.modulus.v[0] = (int64_t)small_mods[m_idx];
+                } else {
+                    int bitlen = 8 + (int)bk_testrand_int(BK_FE_K - 8);
+                    top_limb = (bitlen - 1) / 62;
+                    top_bits = bitlen - 62 * top_limb;
+                    for (k = 0; k < top_limb; k++) {
+                        mi.modulus.v[k] = (int64_t)(bk_testrand_bits(31) | ((uint64_t)bk_testrand_bits(31) << 31));
+                    }
+                    mi.modulus.v[top_limb] = (int64_t)(((uint64_t)1 << (top_bits - 1)) |
+                        ((top_bits > 1) ? ((bk_testrand_bits(31) | ((uint64_t)bk_testrand_bits(31) << 31)) & (((uint64_t)1 << (top_bits - 1)) - 1)) : 0));
+                    mi.modulus.v[0] |= 1;
+                }
+                m0 = (uint64_t)mi.modulus.v[0];
+                inv62 = m0;
+                for (k = 0; k < 5; k++) inv62 *= 2 - m0 * inv62;
+                mi.modulus_inv62 = inv62 & (UINT64_MAX >> 2);
+                /* Test x in {0, 1, m-1, 2 (when m>3), (m+1)/2 (inverse of 2!)}. */
+                for (k = 0; k < 5; k++) {
+                    secp256k1_modinv64_signed62 orig, x_ct, x_v, half_m;
+                    int l;
+                    memset(&orig, 0, sizeof(orig));
+                    memset(&half_m, 0, sizeof(half_m));
+                    if (k == 0) {
+                        /* 0 -> 0 */
+                    } else if (k == 1) {
+                        orig.v[0] = 1;
+                    } else if (k == 2) {
+                        orig = mi.modulus;
+                        orig.v[0] -= 1;
+                    } else if (k == 3) {
+                        orig.v[0] = 2;
+                    } else {
+                        /* (m + 1) / 2 == 2^-1 mod m for every odd m >= 3. */
+                        int64_t carry = 1;
+                        for (l = 0; l < BK_MODINV64_LIMBS; l++) {
+                            int64_t sum = mi.modulus.v[l] + carry;
+                            half_m.v[l] = sum & (int64_t)(UINT64_MAX >> 2);
+                            carry = sum >> 62;
+                        }
+                        for (l = 0; l < BK_MODINV64_LIMBS; l++) {
+                            int64_t lo_next = (l + 1 < BK_MODINV64_LIMBS) ? (half_m.v[l + 1] & 1) : 0;
+                            orig.v[l] = (half_m.v[l] >> 1) | (lo_next << 61);
+                        }
+                    }
+                    x_ct = orig;
+                    x_v = orig;
+                    secp256k1_modinv64(&x_ct, &mi);
+                    secp256k1_modinv64_var(&x_v, &mi);
+                    CHECK_T(memcmp(&x_ct, &x_v, sizeof(x_ct)) == 0, "modinv64(rand) ct == var", m_idx * 10 + k);
+                    if (k == 4) {
+                        /* inv((m+1)/2) == 2 mod m! */
+                        secp256k1_modinv64_signed62 two;
+                        memset(&two, 0, sizeof(two));
+                        two.v[0] = 2;
+                        CHECK_T(memcmp(&x_ct, &two, sizeof(x_ct)) == 0, "modinv64(rand) inv((m+1)/2)==2", m_idx);
+                    }
+                    secp256k1_modinv64(&x_ct, &mi);
+                    CHECK_T(memcmp(&x_ct, &orig, sizeof(x_ct)) == 0, "modinv64(rand) inv(inv(x))==x", m_idx * 10 + k);
+                }
+            }
+        }
 #elif defined(SECP256K1_WIDEMUL_INT64)
         static const secp256k1_modinv32_modinfo modinfo_n = {
             {BK_MODINV32_N},
@@ -576,6 +649,74 @@ static void test_field(void) {
             CHECK_T(memcmp(&x_ct, &x_v, sizeof(x_ct)) == 0, "modinv32(n) ct == var", j);
             secp256k1_modinv32(&x_ct, &modinfo_n);
             CHECK_T(memcmp(&x_ct, &orig, sizeof(x_ct)) == 0, "modinv32(n) inv(inv(x)) == x", j);
+        }
+        /* T-06: Odd moduli across varied bit widths (3 <= m < 2^BK_FE_K); every
+         * tested nonzero x in {1, 2, m-1, (m+1)/2} is coprime to any odd m >= 3. */
+        {
+            static const uint32_t small_mods[4] = { 3UL, 5UL, 65537UL, ((uint32_t)1 << 29) - 1 };
+            int m_idx;
+            for (m_idx = 0; m_idx < 20; m_idx++) {
+                secp256k1_modinv32_modinfo mi;
+                uint32_t inv30, m0;
+                int k, top_limb, top_bits;
+                memset(&mi, 0, sizeof(mi));
+                if (m_idx < 4) {
+                    mi.modulus.v[0] = (int32_t)small_mods[m_idx];
+                } else {
+                    int bitlen = 8 + (int)bk_testrand_int(BK_FE_K - 8);
+                    top_limb = (bitlen - 1) / 30;
+                    top_bits = bitlen - 30 * top_limb;
+                    for (k = 0; k < top_limb; k++) {
+                        mi.modulus.v[k] = (int32_t)bk_testrand_bits(30);
+                    }
+                    mi.modulus.v[top_limb] = (int32_t)(((uint32_t)1 << (top_bits - 1)) |
+                        ((top_bits > 1) ? ((uint32_t)bk_testrand_bits(30) & (((uint32_t)1 << (top_bits - 1)) - 1)) : (uint32_t)0));
+                    mi.modulus.v[0] |= 1;
+                }
+                m0 = (uint32_t)mi.modulus.v[0];
+                inv30 = m0;
+                for (k = 0; k < 4; k++) inv30 *= 2 - m0 * inv30;
+                mi.modulus_inv30 = inv30 & (UINT32_MAX >> 2);
+                for (k = 0; k < 5; k++) {
+                    secp256k1_modinv32_signed30 orig, x_ct, x_v, half_m;
+                    int l;
+                    memset(&orig, 0, sizeof(orig));
+                    memset(&half_m, 0, sizeof(half_m));
+                    if (k == 0) {
+                    } else if (k == 1) {
+                        orig.v[0] = 1;
+                    } else if (k == 2) {
+                        orig = mi.modulus;
+                        orig.v[0] -= 1;
+                    } else if (k == 3) {
+                        orig.v[0] = 2;
+                    } else {
+                        int32_t carry = 1;
+                        for (l = 0; l < BK_MODINV32_LIMBS; l++) {
+                            int32_t sum = mi.modulus.v[l] + carry;
+                            half_m.v[l] = sum & (int32_t)(UINT32_MAX >> 2);
+                            carry = sum >> 30;
+                        }
+                        for (l = 0; l < BK_MODINV32_LIMBS; l++) {
+                            int32_t lo_next = (l + 1 < BK_MODINV32_LIMBS) ? (half_m.v[l + 1] & 1) : 0;
+                            orig.v[l] = (half_m.v[l] >> 1) | (lo_next << 29);
+                        }
+                    }
+                    x_ct = orig;
+                    x_v = orig;
+                    secp256k1_modinv32(&x_ct, &mi);
+                    secp256k1_modinv32_var(&x_v, &mi);
+                    CHECK_T(memcmp(&x_ct, &x_v, sizeof(x_ct)) == 0, "modinv32(rand) ct == var", m_idx * 10 + k);
+                    if (k == 4) {
+                        secp256k1_modinv32_signed30 two;
+                        memset(&two, 0, sizeof(two));
+                        two.v[0] = 2;
+                        CHECK_T(memcmp(&x_ct, &two, sizeof(x_ct)) == 0, "modinv32(rand) inv((m+1)/2)==2", m_idx);
+                    }
+                    secp256k1_modinv32(&x_ct, &mi);
+                    CHECK_T(memcmp(&x_ct, &orig, sizeof(x_ct)) == 0, "modinv32(rand) inv(inv(x))==x", m_idx * 10 + k);
+                }
+            }
         }
 #endif
     }
@@ -622,7 +763,7 @@ static void test_fe_is_square_jacobi(int count) {
 
     /* Small integers and their negatives. */
     for (i = 1; i <= 16; i++) {
-        secp256k1_fe_set_int(&a, i);
+        secp256k1_fe_set_int_unchecked(&a, i);
         check_is_square_all(&a, "jacobi is_square(small)", i);
         secp256k1_fe_negate(&neg, &a, 1);
         check_is_square_all(&neg, "jacobi is_square(-small)", i);
@@ -980,7 +1121,7 @@ static void test_group_bytes(void) {
 
         /* Find a valid on-curve point with tiny x < BK_FE_C so x + p < 2^K. */
         for (k = 1; k < 64; k++) {
-            secp256k1_fe_set_int(&fx, k);
+            secp256k1_fe_set_int_unchecked(&fx, k);
             if (secp256k1_ge_set_xo_var(&pt_small, &fx, 0)) {
                 secp256k1_fe_normalize_var(&pt_small.x);
                 secp256k1_fe_normalize_var(&pt_small.y);
@@ -1247,13 +1388,7 @@ static void test_scalar_random(int count) {
 #endif
 
 int main(int argc, char **argv) {
-    int count = 64;
-    if (argc > 1) {
-        count = (int)strtol(argv[1], NULL, 0);
-        if (count < 1) {
-            count = 1;
-        }
-    }
+    int count = bk_testrand_parse_iters(argc, argv, 64);
     bk_testrand_init(argc > 2 ? argv[2] : NULL);
 
     test_field();
