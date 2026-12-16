@@ -128,6 +128,7 @@ static void secp256k1_modinv64_normalize_62(secp256k1_modinv64_signed62 *r, int6
         r->v[i] = t[i];
         VERIFY_CHECK(t[i] >> 62 == 0);
     }
+    secp256k1_memclear_explicit(t, sizeof(t));
     VERIFY_CHECK(secp256k1_modinv64_mul_cmp_62(r, BK_MODINV64_LIMBS, &modinfo->modulus, 0) >= 0); /* r >= 0 */
     VERIFY_CHECK(secp256k1_modinv64_mul_cmp_62(r, BK_MODINV64_LIMBS, &modinfo->modulus, 1) < 0); /* r < modulus */
 }
@@ -493,12 +494,12 @@ static void secp256k1_modinv64(secp256k1_modinv64_signed62 *x, const secp256k1_m
     secp256k1_modinv64_signed62 e = {{1}};
     secp256k1_modinv64_signed62 f = modinfo->modulus;
     secp256k1_modinv64_signed62 g = *x;
+    secp256k1_modinv64_trans2x2 t;
     int i;
     int64_t zeta = -1; /* zeta = -(delta+1/2); delta starts at 1/2. */
 
     /* Do BK_MODINV64_CT_ITERS iterations of 59 divsteps each. */
     for (i = 0; i < BK_MODINV64_CT_ITERS; ++i) {
-        secp256k1_modinv64_trans2x2 t;
         zeta = secp256k1_modinv64_divsteps_59(zeta, (uint64_t)f.v[0], (uint64_t)g.v[0], &t);
         secp256k1_modinv64_update_de_62(&d, &e, &t, modinfo);
         VERIFY_CHECK(secp256k1_modinv64_mul_cmp_62(&f, BK_MODINV64_LIMBS, &modinfo->modulus, -1) > 0);
@@ -529,6 +530,7 @@ static void secp256k1_modinv64(secp256k1_modinv64_signed62 *x, const secp256k1_m
     secp256k1_memclear_explicit(&e, sizeof(e));
     secp256k1_memclear_explicit(&f, sizeof(f));
     secp256k1_memclear_explicit(&g, sizeof(g));
+    secp256k1_memclear_explicit(&t, sizeof(t));
 }
 
 /* Compute the inverse of x modulo modinfo->modulus, and replace x with it (variable time). */

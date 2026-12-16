@@ -99,6 +99,7 @@ static void secp256k1_modinv32_normalize_30(secp256k1_modinv32_signed30 *r, int3
         r->v[i] = v[i];
         VERIFY_CHECK(v[i] >> 30 == 0);
     }
+    secp256k1_memclear_explicit(v, sizeof(v));
     VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(r, BK_MODINV32_LIMBS, &modinfo->modulus, 0) >= 0);
     VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(r, BK_MODINV32_LIMBS, &modinfo->modulus, 1) < 0);
 }
@@ -398,12 +399,12 @@ static void secp256k1_modinv32(secp256k1_modinv32_signed30 *x, const secp256k1_m
     secp256k1_modinv32_signed30 e = {{1}};
     secp256k1_modinv32_signed30 f = modinfo->modulus;
     secp256k1_modinv32_signed30 g = *x;
+    secp256k1_modinv32_trans2x2 t;
     int i;
     int32_t zeta = -1; /* zeta = -(delta+1/2); delta starts at 1/2. */
 
     /* Do BK_MODINV32_CT_ITERS iterations of 30 divsteps each. */
     for (i = 0; i < BK_MODINV32_CT_ITERS; ++i) {
-        secp256k1_modinv32_trans2x2 t;
         zeta = secp256k1_modinv32_divsteps_30(zeta, (uint32_t)f.v[0], (uint32_t)g.v[0], &t);
         secp256k1_modinv32_update_de_30(&d, &e, &t, modinfo);
         VERIFY_CHECK(secp256k1_modinv32_mul_cmp_30(&f, BK_MODINV32_LIMBS, &modinfo->modulus, -1) > 0);
@@ -432,6 +433,7 @@ static void secp256k1_modinv32(secp256k1_modinv32_signed30 *x, const secp256k1_m
     secp256k1_memclear_explicit(&e, sizeof(e));
     secp256k1_memclear_explicit(&f, sizeof(f));
     secp256k1_memclear_explicit(&g, sizeof(g));
+    secp256k1_memclear_explicit(&t, sizeof(t));
 }
 
 static void secp256k1_modinv32_var(secp256k1_modinv32_signed30 *x, const secp256k1_modinv32_modinfo *modinfo) {

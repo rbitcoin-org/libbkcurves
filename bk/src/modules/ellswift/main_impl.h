@@ -292,9 +292,12 @@ static void bk_ellswift_xelligatorswift_var(const BK_CONTEXT *ctx, unsigned char
             continue;
         }
         if (EXPECT(bk_ellswift_xswiftec_inv_var(t, x, &u, branch), 0)) {
+            secp256k1_fe_clear(&u);
             break;
         }
     }
+    secp256k1_memclear_explicit(branch_hash, sizeof(branch_hash));
+    secp256k1_memclear_explicit(tmp, sizeof(tmp));
 }
 
 /** Find a 2*BK_L-byte ElligatorSwift encoding of point P with uniform top bits. */
@@ -309,6 +312,7 @@ static void bk_ellswift_elligatorswift_var(const BK_CONTEXT *ctx, unsigned char 
         secp256k1_fe_normalize_var(&t);
     }
     secp256k1_fe_get_bytes(ell + BK_L, &t);
+    secp256k1_fe_clear(&t);
     if (lift_t) {
         bk_ellswift_add_p_bytes(ell + BK_L);
     }
@@ -452,7 +456,7 @@ const BK_ELLSWIFT_XDH_HASH_FUNCTION BK_FN(ellswift_xdh_hash_function_bip324) = b
 
 int BK_FN(ellswift_xdh)(const BK_CONTEXT *ctx, unsigned char *output, const unsigned char *ell_a, const unsigned char *ell_b, const unsigned char *seckey, int party, BK_ELLSWIFT_XDH_HASH_FUNCTION hashfp, void *data) {
     int ret = 0;
-    int overflow;
+    int valid;
     secp256k1_scalar s;
     secp256k1_fe xn, xd, px, u, t;
     unsigned char sx[BK_L];
@@ -472,9 +476,8 @@ int BK_FN(ellswift_xdh)(const BK_CONTEXT *ctx, unsigned char *output, const unsi
     bk_ellswift_xswiftec_frac_var(&xn, &xd, &u, &t);
 
     /* Load private key (using one if invalid). */
-    secp256k1_scalar_set_bytes(&s, seckey, &overflow);
-    overflow |= secp256k1_scalar_is_zero(&s);
-    secp256k1_scalar_cmov(&s, &secp256k1_scalar_one, overflow);
+    valid = secp256k1_scalar_set_bytes_seckey(&s, seckey);
+    secp256k1_scalar_cmov(&s, &secp256k1_scalar_one, !valid);
 
     /* Compute shared X coordinate in constant time. */
     secp256k1_ecmult_const_xonly(&px, &xn, &xd, &s, 1);
@@ -494,7 +497,7 @@ int BK_FN(ellswift_xdh)(const BK_CONTEXT *ctx, unsigned char *output, const unsi
     secp256k1_fe_clear(&px);
     secp256k1_scalar_clear(&s);
 
-    return !!ret & !overflow;
+    return (!!ret) & valid;
 }
 
 #endif /* BK_MODULE_ELLSWIFT_MAIN_H */

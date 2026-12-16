@@ -154,15 +154,18 @@ static int bk_sp_create_output_pubkey(const BK_CONTEXT *ctx, BK_PUBKEY *output_p
     }
     if (!secp256k1_pubkey_load(ctx, &output_ge, spend_pubkey)) {
         secp256k1_scalar_clear(&t_k_scalar);
+        secp256k1_ge_clear(&output_ge);
         return 0;
     }
     if (!secp256k1_eckey_pubkey_tweak_add(&output_ge, &t_k_scalar)) {
         secp256k1_scalar_clear(&t_k_scalar);
+        secp256k1_ge_clear(&output_ge);
         return 0;
     }
     /* Full (x, y) public key: no even-y negation. */
     secp256k1_pubkey_save(output_pubkey, &output_ge);
     secp256k1_scalar_clear(&t_k_scalar);
+    secp256k1_ge_clear(&output_ge);
     return 1;
 }
 
@@ -516,7 +519,7 @@ static size_t bk_sp_check_label_batch(
 ) {
     secp256k1_ge label_candidates_ge[BK_SP_LABEL_BATCH_SIZE];
     unsigned char label_ser[BK_L];
-    size_t i;
+    size_t i, j, found = SIZE_MAX;
 
     VERIFY_CHECK(n_batch > 0 && n_batch <= BK_SP_LABEL_BATCH_SIZE);
     *label_tweak = NULL;
@@ -529,10 +532,34 @@ static size_t bk_sp_check_label_batch(
         *label_tweak = label_lookup(label_ser, label_context);
         if (*label_tweak != NULL) {
             *label_ge = label_candidates_ge[i];
-            return j_start + i;
+            found = j_start + i;
+            break;
         }
     }
-    return SIZE_MAX;
+    secp256k1_memclear_explicit(label_ser, sizeof(label_ser));
+    for (j = 0; j < n_batch; j++) {
+        secp256k1_ge_clear(&label_candidates_ge[j]);
+    }
+    return found;
+}
+
+static void bk_sp_scan_iter_clear(
+    secp256k1_scalar *t_k_scalar,
+    BK_PUBKEY *unlabeled_output_pk,
+    secp256k1_ge *unlabeled_output_ge,
+    secp256k1_ge *unlabeled_output_negated_ge,
+    secp256k1_ge *label_ge,
+    secp256k1_gej label_candidates_gej[BK_SP_LABEL_BATCH_SIZE]
+) {
+    size_t i;
+    secp256k1_scalar_clear(t_k_scalar);
+    secp256k1_memclear_explicit(unlabeled_output_pk, sizeof(*unlabeled_output_pk));
+    secp256k1_ge_clear(unlabeled_output_ge);
+    secp256k1_ge_clear(unlabeled_output_negated_ge);
+    secp256k1_ge_clear(label_ge);
+    for (i = 0; i < BK_SP_LABEL_BATCH_SIZE; i++) {
+        secp256k1_gej_clear(&label_candidates_gej[i]);
+    }
 }
 
 static void bk_sp_clear_found_outputs(BK_SP_FOUND_OUTPUT **found_outputs, size_t n) {
@@ -646,13 +673,15 @@ int BK_FN(silentpayments_recipient_scan_outputs)(
         size_t j;
 
         if (!bk_sp_create_output_tweak(ctx, &t_k_scalar, shared_secret, k)) {
-            secp256k1_scalar_clear(&t_k_scalar);
+            bk_sp_scan_iter_clear(&t_k_scalar, &unlabeled_output_pk, &unlabeled_output_ge,
+                                  &unlabeled_output_negated_ge, &label_ge, label_candidates_gej);
             secp256k1_memclear_explicit(shared_secret, sizeof(shared_secret));
             bk_sp_clear_found_outputs(found_outputs, k);
             return 0;
         }
         if (!secp256k1_eckey_pubkey_tweak_add(&unlabeled_output_ge, &t_k_scalar)) {
-            secp256k1_scalar_clear(&t_k_scalar);
+            bk_sp_scan_iter_clear(&t_k_scalar, &unlabeled_output_pk, &unlabeled_output_ge,
+                                  &unlabeled_output_negated_ge, &label_ge, label_candidates_gej);
             secp256k1_memclear_explicit(shared_secret, sizeof(shared_secret));
             bk_sp_clear_found_outputs(found_outputs, k);
             return 0;
@@ -713,7 +742,8 @@ int BK_FN(silentpayments_recipient_scan_outputs)(
                 secp256k1_scalar_set_bytes(&label_tweak_scalar, label_tweak, &overflow);
                 if (overflow || secp256k1_scalar_is_zero(&label_tweak_scalar)) {
                     secp256k1_scalar_clear(&label_tweak_scalar);
-                    secp256k1_scalar_clear(&t_k_scalar);
+                    bk_sp_scan_iter_clear(&t_k_scalar, &unlabeled_output_pk, &unlabeled_output_ge,
+                                          &unlabeled_output_negated_ge, &label_ge, label_candidates_gej);
                     secp256k1_memclear_explicit(shared_secret, sizeof(shared_secret));
                     bk_sp_clear_found_outputs(found_outputs, (size_t)k + 1);
                     return 0;
@@ -724,18 +754,19 @@ int BK_FN(silentpayments_recipient_scan_outputs)(
                 secp256k1_scalar_add(&t_k_scalar, &t_k_scalar, &label_tweak_scalar);
                 secp256k1_scalar_clear(&label_tweak_scalar);
                 secp256k1_scalar_get_bytes(found_outputs[k]->tweak, &t_k_scalar);
-                secp256k1_scalar_clear(&t_k_scalar);
                 found_outputs[k]->found_with_label = 1;
                 bk_sp_label_save(&found_outputs[k]->label, &label_ge);
             } else {
                 secp256k1_scalar_get_bytes(found_outputs[k]->tweak, &t_k_scalar);
-                secp256k1_scalar_clear(&t_k_scalar);
                 found_outputs[k]->found_with_label = 0;
                 memset(&found_outputs[k]->label, 0, sizeof(found_outputs[k]->label));
             }
+            bk_sp_scan_iter_clear(&t_k_scalar, &unlabeled_output_pk, &unlabeled_output_ge,
+                                  &unlabeled_output_negated_ge, &label_ge, label_candidates_gej);
             label_tweak = NULL;
         } else {
-            secp256k1_scalar_clear(&t_k_scalar);
+            bk_sp_scan_iter_clear(&t_k_scalar, &unlabeled_output_pk, &unlabeled_output_ge,
+                                  &unlabeled_output_negated_ge, &label_ge, label_candidates_gej);
             break;
         }
     }
