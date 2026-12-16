@@ -550,6 +550,7 @@ static int secp256k1_scalar_is_high(const secp256k1_scalar *a) {
 
 static int secp256k1_scalar_cond_negate(secp256k1_scalar *r, int flag) {
     secp256k1_scalar neg;
+    VERIFY_CHECK(flag == 0 || flag == 1);
     SECP256K1_SCALAR_VERIFY(r);
     secp256k1_scalar_negate(&neg, r);
     secp256k1_scalar_cmov(r, &neg, flag);
@@ -598,6 +599,7 @@ SECP256K1_INLINE static void secp256k1_scalar_cmov(secp256k1_scalar *r, const se
     uint64_t mask0, mask1;
     volatile int vflag = flag;
     int i;
+    VERIFY_CHECK(flag == 0 || flag == 1);
     SECP256K1_SCALAR_VERIFY(a);
     SECP256K1_CHECKMEM_CHECK_VERIFY(r->d, sizeof(r->d));
     mask0 = vflag + ~((uint64_t)0);
