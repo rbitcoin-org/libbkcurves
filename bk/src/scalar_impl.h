@@ -787,21 +787,58 @@ static void bk_scalar_split_g4(
 #endif
 }
 
-/* ---- Lehmer Eisenstein Half-GCD for 4D Schnorr verification ------------- */
+/* ---- Pure-integer Lehmer Eisenstein Half-GCD for 4D Schnorr verification -- */
 
-SECP256K1_INLINE static double bk_si_to_double(const uint64_t *x, int nw) {
-    uint64_t mask = (uint64_t)((int64_t)x[nw - 1] >> 63);
-    double r = (double)(x[nw - 1] ^ mask);
-    int i;
-    for (i = nw - 2; i >= 0; i--) {
-        r = r * 18446744073709551616.0 + (double)(x[i] ^ mask);
+/* Return bit-length of x (0 if x == 0, else 1..64). Variable-time. */
+SECP256K1_INLINE static int bk_u64_bitlen_var(uint64_t x) {
+    if (x == 0) return 0;
+#if defined(__GNUC__) || defined(__clang__)
+    if (((unsigned long)UINT64_MAX) == UINT64_MAX) {
+        return 64 - __builtin_clzl((unsigned long)x);
     }
-    if (mask) r = -(r + 1.0);
-    return r;
+    return 64 - __builtin_clzll((unsigned long long)x);
+#else
+    {
+        int n = 1;
+        if (x >> 32) { n += 32; x >>= 32; }
+        if (x >> 16) { n += 16; x >>= 16; }
+        if (x >> 8)  { n += 8;  x >>= 8;  }
+        if (x >> 4)  { n += 4;  x >>= 4;  }
+        if (x >> 2)  { n += 2;  x >>= 2;  }
+        if (x >> 1)  { n += 1; }
+        return n;
+    }
+#endif
 }
 
-SECP256K1_INLINE static double bk_dabs(double x) { return x < 0.0 ? -x : x; }
-SECP256K1_INLINE static int64_t bk_dround(double x) { return (int64_t)(x >= 0.0 ? (x + 0.5) : (x - 0.5)); }
+/* Return an upper bound (exact for x >= 0, exact or +1 for x < 0) on bitlen(|x|)
+ * for nw-word signed two's-complement x. Variable-time. */
+SECP256K1_INLINE static int bk_si_bitlen_hi_var(const uint64_t *x, int nw) {
+    uint64_t mask = (uint64_t)((int64_t)x[nw - 1] >> 63);
+    int k;
+    for (k = nw - 1; k >= 0; k--) {
+        uint64_t v = x[k] ^ mask;
+        if (v != 0) {
+            return k * 64 + bk_u64_bitlen_var(v) + (int)(mask & 1);
+        }
+    }
+    return (int)(mask & 1);
+}
+
+/* Exact arithmetic right shift of nw-word signed two's-complement x by sh >= 0
+ * bits, returning the low 64 bits as int64_t (caller ensures |x >> sh| < 2^63). */
+SECP256K1_INLINE static int64_t bk_si_rshift_i64(const uint64_t *x, int nw, int sh) {
+    int w = sh >> 6;
+    int b = sh & 63;
+    uint64_t sign = (uint64_t)((int64_t)x[nw - 1] >> 63);
+    uint64_t lo, hi;
+    if (w >= nw) return (int64_t)sign;
+    lo = x[w];
+    if (b == 0) return (int64_t)lo;
+    hi = (w + 1 < nw) ? x[w + 1] : sign;
+    return (int64_t)((lo >> b) | (hi << (64 - b)));
+}
+
 SECP256K1_INLINE static int64_t bk_i64abs(int64_t x) { return x < 0 ? -x : x; }
 
 #if !defined(SECP256K1_INT128_NATIVE)
@@ -990,14 +1027,6 @@ static int bk_scalar_eisenstein_hgcd(
     uint64_t *a0 = buf_a0[0], *a1 = buf_a1[0], *b0 = buf_b0[0], *b1 = buf_b1[0];
     uint64_t *ta0 = buf_ta0[0], *ta1 = buf_ta1[0], *tb0 = buf_tb0[0], *tb1 = buf_tb1[0];
     int cur = 0;
-#if BK_SC_SPLIT_G4 == 128
-    const double stop_lim_d = 340282366920938463463374607431768211456.0; /* 2^128 */
-#elif BK_SC_SPLIT_G4 == 96
-    const double stop_lim_d = 79228162514264337593543950336.0; /* 2^96 */
-#else
-#error "unsupported BK_SC_SPLIT_G4"
-#endif
-    const double eps_factor = 1.0 / 562949953421312.0; /* 2^-49 */
     int outer, k;
 
     /* a = pi = (a1, b1) */
@@ -1021,11 +1050,11 @@ static int bk_scalar_eisenstein_hgcd(
     tb0[0] = 1;
 
     for (outer = 0; outer < 32; outer++) {
-        double fa0, fa1, fb0, fb1, eps_scale, m1, m2;
+        int64_t ha0, ha1, hb0, hb1, stop_lim;
         int64_t u00r = 1, u00i = 0, u01r = 0, u01i = 0;
         int64_t u10r = 0, u10i = 0, u11r = 1, u11i = 0;
         int64_t cur_mu = 1;
-        int steps = 0, nxt;
+        int steps = 0, nxt, max_bits, bl, sh;
         uint64_t *na0, *na1, *nb0, *nb1, *nta0, *nta1, *ntb0, *ntb1;
 
         if (bk_si_bitlen_le(b0, BK_EIS_W, BK_SC_SPLIT_G4) &&
@@ -1033,47 +1062,80 @@ static int bk_scalar_eisenstein_hgcd(
             break;
         }
 
-        fa0 = bk_si_to_double(a0, BK_EIS_W);
-        fa1 = bk_si_to_double(a1, BK_EIS_W);
-        fb0 = bk_si_to_double(b0, BK_EIS_W);
-        fb1 = bk_si_to_double(b1, BK_EIS_W);
-        m1 = bk_dabs(fa0) > bk_dabs(fa1) ? bk_dabs(fa0) : bk_dabs(fa1);
-        m2 = bk_dabs(fb0) > bk_dabs(fb1) ? bk_dabs(fb0) : bk_dabs(fb1);
-        eps_scale = (m1 > m2 ? m1 : m2) * eps_factor;
+        /* Extract 59-bit signed top slices of (a0, a1, b0, b1) so all inner
+         * Lehmer steps run in pure 64-bit integer arithmetic (no FP). */
+        max_bits = bk_si_bitlen_hi_var(a0, BK_EIS_W);
+        bl = bk_si_bitlen_hi_var(a1, BK_EIS_W); if (bl > max_bits) max_bits = bl;
+        bl = bk_si_bitlen_hi_var(b0, BK_EIS_W); if (bl > max_bits) max_bits = bl;
+        bl = bk_si_bitlen_hi_var(b1, BK_EIS_W); if (bl > max_bits) max_bits = bl;
+        sh = (max_bits > 59) ? (max_bits - 59) : 0;
+
+        ha0 = bk_si_rshift_i64(a0, BK_EIS_W, sh);
+        ha1 = bk_si_rshift_i64(a1, BK_EIS_W, sh);
+        hb0 = bk_si_rshift_i64(b0, BK_EIS_W, sh);
+        hb1 = bk_si_rshift_i64(b1, BK_EIS_W, sh);
+        if (BK_SC_SPLIT_G4 <= sh) {
+            stop_lim = 1;
+        } else if (BK_SC_SPLIT_G4 - sh >= 60) {
+            stop_lim = ((int64_t)1 << 60);
+        } else {
+            stop_lim = ((int64_t)1 << (BK_SC_SPLIT_G4 - sh));
+        }
 
         for (;;) {
-            double mb = bk_dabs(fb0) > bk_dabs(fb1) ? bk_dabs(fb0) : bk_dabs(fb1);
-            double nb, inv_nb, num0, num1, qf0, qf1, nfb0, nfb1;
-            int64_t q0, q1, nu10r, nu10i, nu11r, nu11i, mu;
+            int64_t ma, mb, sa0, sa1, sb0, sb1, nb, num0, num1, q0, q1;
+            int64_t nhb0, nhb1, nu10r, nu10i, nu11r, nu11i, mu, qmax;
+            int ba, bb, diff, keep, ds;
 
-            if (mb < stop_lim_d) break;
-            if (steps > 0 && (double)cur_mu * eps_scale >= mb) break;
-            nb = fb0 * fb0 - fb0 * fb1 + fb1 * fb1;
-            if (nb == 0.0) break;
-            inv_nb = 1.0 / nb;
-            num0 = fa0 * fb0 - fa0 * fb1 + fa1 * fb1;
-            num1 = fa1 * fb0 - fa0 * fb1;
-            qf0 = num0 * inv_nb;
-            qf1 = num1 * inv_nb;
-            if (EXPECT(bk_dabs(qf0) > 1048576.0 || bk_dabs(qf1) > 1048576.0, 0)) {
+            mb = bk_i64abs(hb0);
+            if (bk_i64abs(hb1) > mb) mb = bk_i64abs(hb1);
+            if (mb < stop_lim) break;
+            /* Truncation error from dropping sh low bits grows by at most ~4*cur_mu;
+             * require >= 4 bits of headroom so integer quotients stay accurate. */
+            if (sh > 0 && steps > 0 && mb <= (cur_mu << 4)) break;
+
+            ma = bk_i64abs(ha0);
+            if (bk_i64abs(ha1) > ma) ma = bk_i64abs(ha1);
+            bb = bk_u64_bitlen_var((uint64_t)mb);
+            ba = bk_u64_bitlen_var((uint64_t)ma);
+            diff = ba - bb;
+
+            /* Shift both ha and hb by ds so 2*keep + diff <= 60, guaranteeing
+             * |num0|, |num1| <= 3*2^60 and nb <= 3*2^(2*keep) without int64 overflow. */
+            if (diff <= 4) {
+                keep = 28;
+            } else if (diff <= 20) {
+                keep = 20;
+            } else {
                 if (steps > 0) break;
-                if (bk_dabs(qf0) > 4.5e15 || bk_dabs(qf1) > 4.5e15) return 0;
-                q0 = bk_dround(qf0);
-                q1 = bk_dround(qf1);
+                if (diff > 44) return 0;
+                keep = (60 - diff) >> 1;
+            }
+            ds = (bb > keep) ? (bb - keep) : 0;
+            sa0 = ha0 >> ds; sa1 = ha1 >> ds;
+            sb0 = hb0 >> ds; sb1 = hb1 >> ds;
+            nb = sb0 * sb0 - sb0 * sb1 + sb1 * sb1;
+            if (nb == 0) break;
+            num0 = sa0 * (sb0 - sb1) + sa1 * sb1;
+            num1 = sa1 * sb0 - sa0 * sb1;
+            q0 = (num0 >= 0) ? ((num0 + (nb >> 1)) / nb) : -(((-num0) + (nb >> 1)) / nb);
+            q1 = (num1 >= 0) ? ((num1 + (nb >> 1)) / nb) : -(((-num1) + (nb >> 1)) / nb);
+            if (q0 == 0 && q1 == 0) break;
+
+            qmax = bk_i64abs(q0);
+            if (bk_i64abs(q1) > qmax) qmax = bk_i64abs(q1);
+            if (EXPECT(qmax > 1048576, 0)) {
+                if (steps > 0) break;
+                if (qmax >= ((int64_t)1 << 48)) return 0;
                 u00r = 0; u00i = 0; u01r = 1; u01i = 0;
                 u10r = 1; u10i = 0; u11r = -q0; u11i = -q1;
                 steps = 1;
                 break;
             }
-            q0 = bk_dround(qf0);
-            q1 = bk_dround(qf1);
-            if (q0 == 0 && q1 == 0) break;
             /* Guard signed 64-bit multiplies before computing nu*:
              * |q| <= 2^20 and |u| <= cur_mu < 2^48 could otherwise exceed INT64_MAX. */
-            if (steps > 0) {
-                int64_t qmax = bk_i64abs(q0);
-                if (bk_i64abs(q1) > qmax) qmax = bk_i64abs(q1);
-                if ((double)qmax * (double)cur_mu >= 562949953421312.0) break; /* 2^49 */
+            if (steps > 0 && cur_mu > ((int64_t)1 << 28)) {
+                if (qmax > (((int64_t)1 << 49) / cur_mu)) break;
             }
             nu10r = u00r - (q0 * u10r - q1 * u10i);
             nu10i = u00i - (q0 * u10i + q1 * (u10r - u10i));
@@ -1084,11 +1146,15 @@ static int bk_scalar_eisenstein_hgcd(
             if (bk_i64abs(nu11r) > mu) mu = bk_i64abs(nu11r);
             if (bk_i64abs(nu11i) > mu) mu = bk_i64abs(nu11i);
             if (steps > 0 && mu >= ((int64_t)1 << 48)) break;
+
+            /* Update (ha, hb) via modular uint64_t arithmetic (exact mod 2^64, no UB). */
+            nhb0 = (int64_t)((uint64_t)ha0 - ((uint64_t)q0 * (uint64_t)hb0 - (uint64_t)q1 * (uint64_t)hb1));
+            nhb1 = (int64_t)((uint64_t)ha1 - ((uint64_t)q0 * (uint64_t)hb1 + (uint64_t)q1 * ((uint64_t)hb0 - (uint64_t)hb1)));
+            if (EXPECT(nhb0 == INT64_MIN || nhb1 == INT64_MIN, 0)) break;
+
             cur_mu = mu;
-            nfb0 = fa0 - ((double)q0 * fb0 - (double)q1 * fb1);
-            nfb1 = fa1 - ((double)q0 * fb1 + (double)q1 * (fb0 - fb1));
-            fa0 = fb0; fa1 = fb1;
-            fb0 = nfb0; fb1 = nfb1;
+            ha0 = hb0; ha1 = hb1;
+            hb0 = nhb0; hb1 = nhb1;
             u00r = u10r; u00i = u10i; u01r = u11r; u01i = u11i;
             u10r = nu10r; u10i = nu10i; u11r = nu11r; u11i = nu11i;
             steps++;
@@ -1141,8 +1207,8 @@ static int bk_scalar_eisenstein_hgcd(
         if (secp256k1_scalar_is_zero(v_out)) return 0;
 
         /* Exact algebraic post-check: verify (v1 + v2*lambda)*e == (u1 + u2*lambda) (mod n)
-         * so 4D verification soundness does not depend on floating-point rounding or
-         * intermediate truncation invariants. */
+         * so 4D verification soundness does not depend on Lehmer top-slice truncation
+         * or intermediate invariants. */
         bk_scalar_from_eis3(&u_sc, b0, b1);
         secp256k1_scalar_mul(&ve, v_out, e);
         if (!secp256k1_scalar_eq(&ve, &u_sc)) return 0;
