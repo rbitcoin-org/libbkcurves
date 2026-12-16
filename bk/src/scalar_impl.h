@@ -797,7 +797,9 @@ static void bk_scalar_split_g4(
 #endif
 }
 
-/* ---- Pure-integer Lehmer Eisenstein Half-GCD for 4D Schnorr verification -- */
+/* ---- Pure-integer Lehmer Eisenstein Half-GCD for 4D Schnorr verification --
+ * Assumes two's-complement uint64_t -> int64_t conversion and arithmetic right
+ * shift of negative signed integers (matching upstream libsecp256k1). */
 
 /* Return bit-length of x (0 if x == 0, else 1..64). Variable-time. */
 SECP256K1_INLINE static int bk_u64_bitlen_var(uint64_t x) {
@@ -849,7 +851,11 @@ SECP256K1_INLINE static int64_t bk_si_rshift_i64(const uint64_t *x, int nw, int 
     return (int64_t)((lo >> b) | (hi << (64 - b)));
 }
 
-SECP256K1_INLINE static int64_t bk_i64abs(int64_t x) { return x < 0 ? -x : x; }
+/* Return |x|; caller must ensure x != INT64_MIN. */
+SECP256K1_INLINE static int64_t bk_i64abs(int64_t x) {
+    VERIFY_CHECK(x != INT64_MIN);
+    return x < 0 ? -x : x;
+}
 
 #if !defined(SECP256K1_INT128_NATIVE)
 /* Accumulate signed 64-bit c * unsigned 64-bit x into signed 128-bit (acc_hi, acc_lo). */

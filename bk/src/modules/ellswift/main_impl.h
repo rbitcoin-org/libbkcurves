@@ -240,6 +240,7 @@ static void bk_ellswift_prng_block(const secp256k1_hash_ctx *hash_ctx, unsigned 
 #ifdef VERIFY
     VERIFY_CHECK((hash.bytes >> 6) == (blocks + 1));
 #endif
+    secp256k1_sha256_clear(&hash);
 }
 
 /** Add the field prime p to a big-endian BK_L-byte representation of t < p,

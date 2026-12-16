@@ -533,6 +533,7 @@ static SECP256K1_INLINE void secp256k1_fe_impl_cmov(secp256k1_fe *r, const secp2
     uint32_t mask0, mask1;
     volatile int vflag = flag;
     int i;
+    VERIFY_CHECK(flag == 0 || flag == 1);
     SECP256K1_CHECKMEM_CHECK_VERIFY(r->n, sizeof(r->n));
     mask0 = (uint32_t)vflag + ~((uint32_t)0);
     mask1 = ~mask0;
