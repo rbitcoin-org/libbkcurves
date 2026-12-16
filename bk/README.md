@@ -3,7 +3,10 @@
 This directory adapts libsecp256k1 (the rest of this repository, based on
 upstream `bitcoin-core/secp256k1` commit `813a75e`, unmodified; see
 [UPSTREAM.md](UPSTREAM.md)) to the `bk383` and `bk511` curves specified in the
-rbitcoin-org/bips drafts `bip-bk-curves` and `bip-bk-schnorr`.
+`rbitcoin-org/bips` drafts
+[`bip-bk-curves`](https://github.com/rbitcoin-org/bips/blob/bk-tapscript/bip-bk-curves.md)
+and
+[`bip-bk-schnorr`](https://github.com/rbitcoin-org/bips/blob/bk-tapscript/bip-bk-schnorr.md).
 
 Both `bk383` (`L = 48` bytes) and `bk511` (`L = 64` bytes) mirror upstream
 libsecp256k1 across the core library and all seven optional modules (using full
