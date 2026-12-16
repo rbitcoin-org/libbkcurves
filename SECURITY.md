@@ -1,8 +1,17 @@
 # Security Policy
 
-## Reporting a Vulnerability
+> **Note (`libbkcurves` / `bk/`):** This repository is a research fork of
+> `bitcoin-core/secp256k1` adding experimental, unaudited `bk383` and `bk511`
+> implementations under `bk/`. **Do NOT send security reports for `bk/` code to
+> `secp256k1-security@bitcoincore.org`.** Report `bk/` issues through the
+> `rbitcoin-org/libbkcurves` repository (e.g., GitHub Security Advisories or
+> issues).
 
-To report security issues send an email to secp256k1-security@bitcoincore.org (not for support).
+## Reporting a Vulnerability in Upstream `libsecp256k1`
+
+To report security issues affecting unmodified upstream `libsecp256k1` code
+outside `bk/`, send an email to secp256k1-security@bitcoincore.org (not for
+support).
 
 The following keys may be used to communicate sensitive information to developers:
 

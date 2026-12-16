@@ -14,8 +14,10 @@
 
 #if BK_CURVE == 383
 #include "testdata/bk383_sigs.h"
+#include "testdata/bk383_modules.h"
 #else
 #include "testdata/bk511_sigs.h"
+#include "testdata/bk511_modules.h"
 #endif
 
 static int test_count = 32;
@@ -627,24 +629,41 @@ static void test_ecmult_multi(void) {
         /* Direct batch_single calls with tiny scratch hit scratch-allocation failure + checkpoint rollback. */
         CHECK_T(secp256k1_ecmult_strauss_batch_single(&cb, scratch_tiny, &r_tmp, &g_sc, test_multi_cb, &md, 5) == 0, "strauss tiny scratch fails", 0);
         CHECK_T(secp256k1_ecmult_pippenger_batch_single(&cb, scratch_tiny, &r_tmp, &g_sc, test_multi_cb, &md, 5) == 0, "pippenger tiny scratch fails", 0);
-        /* Tiny scratch that passes pippenger_max_points >= 1 but fails strauss_max_points == 0
-         * exercises the Strauss->simple fallback inside ecmult_multi_var. */
+        /* Scratch boundary tests for simple vs Strauss dispatch (n = 4 < ECMULT_PIPPENGER_THRESHOLD):
+         * zero-size scratch, exact min(pipp1, strauss1), and exact max(pipp1, strauss1) exercise
+         * every simple/Strauss fallback and entry boundary on both bk383 and bk511.
+         * (Pippenger dispatch at n >= ECMULT_PIPPENGER_THRESHOLD is covered by n = 95 and n = 1300.) */
         {
             size_t pipp1 = secp256k1_pippenger_scratch_size(1, 1) + PIPPENGER_SCRATCH_OBJECTS * ALIGNMENT;
             size_t strauss1 = secp256k1_strauss_scratch_size(1) + STRAUSS_SCRATCH_OBJECTS * ALIGNMENT;
-            if (pipp1 < strauss1) {
-                secp256k1_scratch *scratch_mid = secp256k1_scratch_create(&cb, pipp1);
-                secp256k1_gej expected_mid;
-                secp256k1_scalar tot_mid = g_sc, term;
-                for (wi = 0; wi < 4; wi++) {
-                    secp256k1_scalar_mul(&term, &sc[wi], &dlog[wi]);
-                    secp256k1_scalar_add(&tot_mid, &tot_mid, &term);
+            size_t sizes[3];
+            size_t si;
+            secp256k1_gej expected_mid;
+            secp256k1_scalar tot_mid = g_sc, term;
+
+            for (wi = 0; wi < 4; wi++) {
+                secp256k1_scalar_mul(&term, &sc[wi], &dlog[wi]);
+                secp256k1_scalar_add(&tot_mid, &tot_mid, &term);
+            }
+            secp256k1_gej_set_infinity(&expected_mid);
+            secp256k1_ecmult(&expected_mid, &expected_mid, &secp256k1_scalar_zero, &tot_mid);
+
+            sizes[0] = 0;
+            sizes[1] = pipp1 < strauss1 ? pipp1 : strauss1;
+            sizes[2] = pipp1 > strauss1 ? pipp1 : strauss1;
+            for (si = 0; si < 3; si++) {
+                secp256k1_scratch *scratch_bnd = secp256k1_scratch_create(&cb, sizes[si]);
+                CHECK_T(scratch_bnd != NULL, "multi bnd scratch create", si);
+                if (si == 0) {
+                    CHECK_T(secp256k1_pippenger_max_points(&cb, scratch_bnd) == 0, "multi zero scratch pipp==0", 0);
+                    CHECK_T(secp256k1_strauss_max_points(&cb, scratch_bnd) == 0, "multi zero scratch strauss==0", 0);
+                } else if (si == 1 && pipp1 < strauss1) {
+                    CHECK_T(secp256k1_pippenger_max_points(&cb, scratch_bnd) >= 1 &&
+                            secp256k1_strauss_max_points(&cb, scratch_bnd) == 0, "multi mid hits strauss->simple", 0);
                 }
-                secp256k1_gej_set_infinity(&expected_mid);
-                secp256k1_ecmult(&expected_mid, &expected_mid, &secp256k1_scalar_zero, &tot_mid);
-                CHECK_T(secp256k1_ecmult_multi_var(&cb, scratch_mid, &r_tmp, &g_sc, test_multi_cb, &md, 4) == 1, "multi mid scratch fallback", 0);
-                CHECK_T(secp256k1_gej_eq_var(&r_tmp, &expected_mid), "multi mid scratch eq", 0);
-                secp256k1_scratch_destroy(&cb, scratch_mid);
+                CHECK_T(secp256k1_ecmult_multi_var(&cb, scratch_bnd, &r_tmp, &g_sc, test_multi_cb, &md, 4) == 1, "multi bnd scratch ok", si);
+                CHECK_T(secp256k1_gej_eq_var(&r_tmp, &expected_mid), "multi bnd scratch eq", si);
+                secp256k1_scratch_destroy(&cb, scratch_bnd);
             }
         }
         /* Pippenger with n = 1300 (repeating our 200 points mod 200 -> exact bucket_window 9). */
@@ -855,7 +874,7 @@ static void test_ecmult_const(void) {
         secp256k1_fe d, num;
         secp256k1_gej aj;
         secp256k1_gej_set_ge(&aj, &pts[p_idx]);
-        secp256k1_fe_set_int(&d, 17 + p_idx * 29);
+        secp256k1_fe_set_int_unchecked(&d, 17 + p_idx * 29);
         secp256k1_fe_mul(&d, &d, &secp256k1_const_beta);
         secp256k1_fe_mul(&num, &pts[p_idx].x, &d);
 
@@ -1041,6 +1060,18 @@ static int test_nonce_retry(unsigned char *nonce, const unsigned char *msg, cons
     }
     memset(nonce, 0, BK_L);
     nonce[BK_L - 1] = 42;
+    return 1;
+}
+
+static int test_nonce_retry_s0(unsigned char *nonce, const unsigned char *msg, const unsigned char *key,
+                               const unsigned char *algo16, void *data, unsigned int attempt) {
+    int *calls = (int *)data;
+    (void)msg; (void)key; (void)algo16;
+    (*calls)++;
+    memset(nonce, 0, BK_L);
+    /* attempt 0 returns k = 1 (crafted to yield s == 0 for the caller's message);
+     * attempt 1 returns k = 2 which succeeds. */
+    nonce[BK_L - 1] = (unsigned char)(attempt == 0 ? 1 : 2);
     return 1;
 }
 
@@ -1545,6 +1576,30 @@ static void test_ecdsa_api(void) {
         CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 1, "noncefp retry verify", 0);
     }
 
+    /* ECDSA s == 0 retry path: choose k = 1 (R = G, r = G.x mod n) and msg such
+     * that bits2int(msg) == -(r * sk) mod n, forcing s = k^-1 * (z + r*sk) == 0 on
+     * attempt 0 and verifying that ecdsa_sign retries with attempt 1 (k = 2). */
+    {
+        secp256k1_scalar sc_sk, sc_r, sc_z;
+        unsigned char gx_bytes[BK_L], z_bytes[BK_L], msg_s0[BK_L];
+        int calls = 0;
+        size_t bi;
+        secp256k1_scalar_set_bytes(&sc_sk, sk, NULL);
+        secp256k1_fe_get_bytes(gx_bytes, &secp256k1_ge_const_g.x);
+        secp256k1_scalar_set_bytes(&sc_r, gx_bytes, NULL);
+        secp256k1_scalar_mul(&sc_z, &sc_r, &sc_sk);
+        secp256k1_scalar_negate(&sc_z, &sc_z);
+        secp256k1_scalar_get_bytes(z_bytes, &sc_z);
+        /* Because n < 2^(8*BK_L - 1), z_bytes[0] < 0x80 and (z << 1) inverts bits2int. */
+        for (bi = 0; bi + 1 < BK_L; bi++) {
+            msg_s0[bi] = (unsigned char)((z_bytes[bi] << 1) | (z_bytes[bi + 1] >> 7));
+        }
+        msg_s0[BK_L - 1] = (unsigned char)(z_bytes[BK_L - 1] << 1);
+        CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, msg_s0, sk, test_nonce_retry_s0, &calls) == 1, "ecdsa s==0 retry ok", 0);
+        CHECK_T(calls == 2, "ecdsa s==0 retry count == 2", calls);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg_s0, &pk) == 1, "ecdsa s==0 retry verify", 0);
+    }
+
     /* High-S rejection and normalization (including exact half-order boundary). */
     {
         secp256k1_scalar r, s, half_n;
@@ -1570,9 +1625,42 @@ static void test_ecdsa_api(void) {
         CHECK_T(secp256k1_scalar_eq(&s, &half_n), "neg(floor(n/2)+1) == floor(n/2)", 0);
     }
 
-    /* Compact parse overflow / zero edge cases. */
+    /* Compact parse overflow / zero / exact group-order boundary edge cases (M-8/T-05). */
     memset(compact, 0xff, sizeof(compact));
     CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 0, "compact overflow fails", 0);
+    {
+        unsigned char n_bytes[BK_L], nm1_bytes[BK_L], one_bytes[BK_L];
+        secp256k1_scalar sc_nm1;
+        BK_ECDSA_SIGNATURE sig_zero;
+        int idx;
+        memset(&sig_zero, 0, sizeof(sig_zero));
+        memset(one_bytes, 0, sizeof(one_bytes));
+        one_bytes[BK_L - 1] = 1;
+        secp256k1_scalar_set_int(&sc_nm1, 1);
+        secp256k1_scalar_negate(&sc_nm1, &sc_nm1);
+        secp256k1_scalar_get_bytes(nm1_bytes, &sc_nm1);
+        memcpy(n_bytes, nm1_bytes, BK_L);
+        for (idx = BK_L - 1; idx >= 0; idx--) {
+            n_bytes[idx]++;
+            if (n_bytes[idx] != 0) break;
+        }
+        /* (r = n, s = 1), (r = 1, s = n), (r = n, s = n - 1), (r = n - 1, s = n) must all fail and zero sig. */
+        memcpy(compact, n_bytes, BK_L); memcpy(compact + BK_L, one_bytes, BK_L);
+        memset(&sig2, 0xaa, sizeof(sig2));
+        CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 0 && memcmp(&sig2, &sig_zero, sizeof(sig2)) == 0, "compact r=n,s=1 fails", 0);
+        memcpy(compact, one_bytes, BK_L); memcpy(compact + BK_L, n_bytes, BK_L);
+        memset(&sig2, 0xaa, sizeof(sig2));
+        CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 0 && memcmp(&sig2, &sig_zero, sizeof(sig2)) == 0, "compact r=1,s=n fails", 0);
+        memcpy(compact, n_bytes, BK_L); memcpy(compact + BK_L, nm1_bytes, BK_L);
+        memset(&sig2, 0xaa, sizeof(sig2));
+        CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 0 && memcmp(&sig2, &sig_zero, sizeof(sig2)) == 0, "compact r=n,s=n-1 fails", 0);
+        memcpy(compact, nm1_bytes, BK_L); memcpy(compact + BK_L, n_bytes, BK_L);
+        memset(&sig2, 0xaa, sizeof(sig2));
+        CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 0 && memcmp(&sig2, &sig_zero, sizeof(sig2)) == 0, "compact r=n-1,s=n fails", 0);
+        /* (r = n - 1, s = n - 1) is the maximum valid compact signature and must parse. */
+        memcpy(compact, nm1_bytes, BK_L); memcpy(compact + BK_L, nm1_bytes, BK_L);
+        CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 1, "compact r=n-1,s=n-1 parses", 0);
+    }
     memset(compact, 0, sizeof(compact));
     CHECK_T(BK_FN(ecdsa_signature_parse_compact)(ctx, &sig2, compact) == 1, "compact zero parses", 0);
     CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 0, "compact zero fails verify", 0);
@@ -1715,6 +1803,54 @@ static void test_ecdsa_api(void) {
             huge_r_der[pos++] = 0x01;
             CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, huge_r_der, pos) == 1, "der huge r parses as overflow", 0);
             CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 0, "der huge r fails verify", 0);
+
+            /* Additional Wycheproof structure-only DER adversarial cases (T-13):
+             * BER constructed INTEGER (0x22), long-form integer length (0x81 0x01),
+             * missing s integer, zero-length s, negative s, excess 0x00 on s,
+             * and single-byte / truncated mutation sweep over a valid DER sig. */
+            {
+                static const unsigned char wp_ber_int_r[8]   = { 0x30, 0x06, 0x22, 0x01, 0x01, 0x02, 0x01, 0x01 };
+                static const unsigned char wp_ber_int_s[8]   = { 0x30, 0x06, 0x02, 0x01, 0x01, 0x22, 0x01, 0x01 };
+                static const unsigned char wp_long_rlen[9]   = { 0x30, 0x07, 0x02, 0x81, 0x01, 0x01, 0x02, 0x01, 0x01 };
+                static const unsigned char wp_long_slen[9]   = { 0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x81, 0x01, 0x01 };
+                static const unsigned char wp_missing_s[5]   = { 0x30, 0x03, 0x02, 0x01, 0x01 };
+                static const unsigned char wp_zero_slen[7]   = { 0x30, 0x05, 0x02, 0x01, 0x01, 0x02, 0x00 };
+                static const unsigned char wp_pad_s[9]       = { 0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x02, 0x00, 0x01 };
+                static const unsigned char wp_pad_zero_r[9]  = { 0x30, 0x07, 0x02, 0x02, 0x00, 0x00, 0x02, 0x01, 0x01 };
+                static const unsigned char wp_neg_s[8]       = { 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x80 };
+                static const unsigned char wp_extra_elem[11] = { 0x30, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01 };
+                unsigned char valid_der[2 * BK_L + 16];
+                size_t valid_derlen = sizeof(valid_der);
+                size_t mi;
+
+                CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, wp_ber_int_r, sizeof(wp_ber_int_r)) == 0, "wp ber int r", 0);
+                CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, wp_ber_int_s, sizeof(wp_ber_int_s)) == 0, "wp ber int s", 0);
+                CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, wp_long_rlen, sizeof(wp_long_rlen)) == 0, "wp long rlen", 0);
+                CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, wp_long_slen, sizeof(wp_long_slen)) == 0, "wp long slen", 0);
+                CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, wp_missing_s, sizeof(wp_missing_s)) == 0, "wp missing s", 0);
+                CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, wp_zero_slen, sizeof(wp_zero_slen)) == 0, "wp zero slen", 0);
+                CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, wp_pad_s, sizeof(wp_pad_s)) == 0, "wp excess pad s", 0);
+                CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, wp_pad_zero_r, sizeof(wp_pad_zero_r)) == 0, "wp pad 00 00 r", 0);
+                CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, wp_extra_elem, sizeof(wp_extra_elem)) == 0, "wp 3rd element", 0);
+                CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, wp_neg_s, sizeof(wp_neg_s)) == 1, "wp neg s parses as overflow", 0);
+                CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 0, "wp neg s fails verify", 0);
+
+                /* Every proper prefix truncation of a valid DER sig must fail parse;
+                 * every single-bit mutation across the entire DER encoding must fail verify (or fail parse). */
+                CHECK_T(BK_FN(ecdsa_signature_serialize_der)(ctx, valid_der, &valid_derlen, &sig) == 1, "wp valid der ser", 0);
+                for (mi = 0; mi < valid_derlen; mi++) {
+                    unsigned char mut_der[2 * BK_L + 16];
+                    unsigned int bit;
+                    CHECK_T(BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, valid_der, mi) == 0, "wp der prefix trunc fails", (int)mi);
+                    for (bit = 0; bit < 8; bit++) {
+                        memcpy(mut_der, valid_der, valid_derlen);
+                        mut_der[mi] ^= (unsigned char)(1u << bit);
+                        if (BK_FN(ecdsa_signature_parse_der)(ctx, &sig2, mut_der, valid_derlen) == 1) {
+                            CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, msg, &pk) == 0, "wp der bitflip fails verify", (int)(mi * 8 + bit));
+                        }
+                    }
+                }
+            }
         }
 
         /* ecdsa_verify rejects u1*G + u2*P == O (P = -G, r = 1, s = 1, bits2int(msg) = 1). */
@@ -1873,138 +2009,28 @@ static void test_ecdsa_api(void) {
         BK_FN(context_set_illegal_callback)(ctx, NULL, NULL);
     }
 
-    /* Independent Python-generated Known-Answer Tests (SEC1 bits2int + RFC 6979 HMAC-SHA256 + low-S ECDSA). */
+    /* Independent Python-generated Known-Answer Tests from bk/tools/gen_moduledata.py
+     * (SEC1 bits2int + RFC 6979 HMAC-SHA256 attempts 0/1/2 + low-S ECDSA). */
     {
-#if BK_CURVE == 383
-        static const unsigned char kat_sk[48] = {
-            0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89, 0x9a, 0xab, 0xbc,
-            0xcd, 0xde, 0xef, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
-            0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x10, 0x21, 0x32, 0x43, 0x54,
-            0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f, 0x20
-        };
-        static const unsigned char kat_msg[48] = {
-            0x85, 0x25, 0x43, 0x63, 0x81, 0xa1, 0xbf, 0xdf, 0xfd, 0x1d, 0x3b, 0x5b,
-            0x79, 0x99, 0xb7, 0xd7, 0xf5, 0x15, 0x33, 0x53, 0x71, 0x91, 0xaf, 0xcf,
-            0xed, 0x0d, 0x2b, 0x4b, 0x69, 0x89, 0xa7, 0xc7, 0xe5, 0x05, 0x23, 0x43,
-            0x61, 0x81, 0x9f, 0xbf, 0xdd, 0xfd, 0x1b, 0x3b, 0x59, 0x79, 0x97, 0xb7
-        };
-        static const unsigned char kat_extra[32] = {
-            0x03, 0x0e, 0x19, 0x24, 0x2f, 0x3a, 0x45, 0x50, 0x5b, 0x66, 0x71, 0x7c,
-            0x87, 0x92, 0x9d, 0xa8, 0xb3, 0xbe, 0xc9, 0xd4, 0xdf, 0xea, 0xf5, 0x00,
-            0x0b, 0x16, 0x21, 0x2c, 0x37, 0x42, 0x4d, 0x58
-        };
-        static const unsigned char kat_pk_comp[48] = {
-            0x39, 0xbd, 0xf1, 0x96, 0xa0, 0x90, 0xc3, 0x11, 0x4b, 0xd8, 0x0d, 0xca,
-            0x94, 0x31, 0x53, 0x07, 0x7c, 0xd8, 0x0c, 0xe9, 0x48, 0x90, 0xda, 0x84,
-            0xb9, 0x15, 0x0c, 0xf8, 0x36, 0xe7, 0xb5, 0x26, 0x7d, 0x87, 0x38, 0x52,
-            0x44, 0x88, 0xaf, 0x6e, 0xa0, 0xe0, 0x4b, 0xd8, 0xb1, 0x80, 0x5c, 0x28
-        };
-        static const unsigned char kat_nonce0[48] = {
-            0x3a, 0x2d, 0xd6, 0xb3, 0xbb, 0x93, 0x27, 0x2e, 0x77, 0xad, 0xb4, 0x8e,
-            0xa2, 0xa0, 0x55, 0x2b, 0x54, 0x85, 0x03, 0x36, 0xe4, 0xfe, 0x78, 0x78,
-            0x25, 0x62, 0xfe, 0xa4, 0x22, 0x34, 0x0a, 0x18, 0xd1, 0x06, 0xef, 0x66,
-            0xdd, 0xaf, 0xe7, 0x08, 0xa1, 0xf0, 0x65, 0xe7, 0x57, 0xd6, 0xe2, 0x38
-        };
-        static const unsigned char kat_sig0[96] = {
-            0x2f, 0x97, 0xf0, 0xcd, 0x9b, 0x7d, 0x6e, 0x02, 0xa7, 0x63, 0x33, 0xcb,
-            0xf7, 0x22, 0x6a, 0x61, 0xd4, 0x38, 0x92, 0x62, 0xe4, 0xab, 0xab, 0xd7,
-            0x0d, 0x62, 0x5d, 0x38, 0x15, 0x5f, 0xca, 0x61, 0x27, 0x83, 0x39, 0x46,
-            0xce, 0xda, 0x1f, 0x8b, 0xee, 0x4a, 0xaf, 0xc7, 0xf1, 0xde, 0x07, 0x6c,
-            0x2d, 0xa4, 0xa3, 0x30, 0xa3, 0xd4, 0xde, 0xf9, 0xff, 0xe3, 0x34, 0x9a,
-            0x7c, 0x90, 0x97, 0xbd, 0x7d, 0x2a, 0xf5, 0xa9, 0x42, 0xc1, 0xca, 0x17,
-            0x78, 0xdd, 0x6f, 0xf9, 0x3e, 0xd8, 0x6e, 0xcd, 0x33, 0x90, 0x3e, 0x73,
-            0x25, 0xd2, 0xb9, 0x88, 0x0d, 0xee, 0xcd, 0xf5, 0x87, 0xe5, 0x05, 0x66
-        };
-        static const unsigned char kat_sig1[96] = {
-            0x0b, 0xca, 0xe8, 0x15, 0x45, 0x3e, 0xea, 0xa7, 0xbd, 0x82, 0x48, 0xee,
-            0x4a, 0x6f, 0x4c, 0xdf, 0xc4, 0x21, 0xb5, 0x35, 0xec, 0x4d, 0x67, 0x7b,
-            0xda, 0x6a, 0x1a, 0xa6, 0x3b, 0x63, 0xb5, 0x5d, 0x39, 0x77, 0x95, 0x52,
-            0x7a, 0x9b, 0xd8, 0xc7, 0x7c, 0xf9, 0x0d, 0x88, 0x44, 0x66, 0xce, 0x94,
-            0x2e, 0x96, 0x48, 0xd0, 0x23, 0x38, 0xb7, 0x48, 0xbc, 0x18, 0xb7, 0x3f,
-            0xff, 0xae, 0x54, 0xbc, 0xd1, 0x0d, 0x04, 0x16, 0x26, 0x22, 0xfd, 0x00,
-            0x04, 0x44, 0xcd, 0xf8, 0x7c, 0x65, 0x7c, 0x51, 0x28, 0x8e, 0x6e, 0x98,
-            0xb7, 0xd8, 0x10, 0xdf, 0x99, 0xd1, 0xfd, 0x5b, 0xec, 0xc9, 0x5d, 0xe2
-        };
-#else
-        static const unsigned char kat_sk[64] = {
-            0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89, 0x9a, 0xab, 0xbc,
-            0xcd, 0xde, 0xef, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
-            0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x10, 0x21, 0x32, 0x43, 0x54,
-            0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f, 0x20,
-            0x31, 0x42, 0x53, 0x64, 0x75, 0x86, 0x97, 0xa8, 0xb9, 0xca, 0xdb, 0xec,
-            0xfd, 0x0e, 0x1f, 0x30
-        };
-        static const unsigned char kat_msg[64] = {
-            0x85, 0x25, 0x43, 0x63, 0x81, 0xa1, 0xbf, 0xdf, 0xfd, 0x1d, 0x3b, 0x5b,
-            0x79, 0x99, 0xb7, 0xd7, 0xf5, 0x15, 0x33, 0x53, 0x71, 0x91, 0xaf, 0xcf,
-            0xed, 0x0d, 0x2b, 0x4b, 0x69, 0x89, 0xa7, 0xc7, 0xe5, 0x05, 0x23, 0x43,
-            0x61, 0x81, 0x9f, 0xbf, 0xdd, 0xfd, 0x1b, 0x3b, 0x59, 0x79, 0x97, 0xb7,
-            0xd5, 0xf5, 0x13, 0x33, 0x51, 0x71, 0x8f, 0xaf, 0xcd, 0xed, 0x0b, 0x2b,
-            0x49, 0x69, 0x87, 0xa7
-        };
-        static const unsigned char kat_extra[32] = {
-            0x03, 0x0e, 0x19, 0x24, 0x2f, 0x3a, 0x45, 0x50, 0x5b, 0x66, 0x71, 0x7c,
-            0x87, 0x92, 0x9d, 0xa8, 0xb3, 0xbe, 0xc9, 0xd4, 0xdf, 0xea, 0xf5, 0x00,
-            0x0b, 0x16, 0x21, 0x2c, 0x37, 0x42, 0x4d, 0x58
-        };
-        static const unsigned char kat_pk_comp[64] = {
-            0x1f, 0x3c, 0xab, 0x25, 0x27, 0x6a, 0xca, 0x33, 0xa9, 0xe9, 0x45, 0x4e,
-            0x70, 0x72, 0x5e, 0xc0, 0xcb, 0x5f, 0x54, 0x6c, 0x39, 0x90, 0x72, 0x97,
-            0xd9, 0xb4, 0x4c, 0x85, 0x88, 0xf2, 0x27, 0xbf, 0xd0, 0x78, 0xdb, 0x1a,
-            0x56, 0x98, 0x1c, 0xed, 0x63, 0x84, 0xd2, 0x5e, 0x42, 0xb8, 0x2b, 0xb8,
-            0xca, 0x78, 0xd4, 0x91, 0x12, 0x09, 0x81, 0xb2, 0xaa, 0x18, 0xd3, 0x78,
-            0x1b, 0xb7, 0x1e, 0x89
-        };
-        static const unsigned char kat_nonce0[64] = {
-            0x72, 0x53, 0x96, 0x4a, 0x6e, 0x7e, 0xa4, 0x8a, 0x26, 0x07, 0x66, 0xba,
-            0x15, 0xc5, 0x7a, 0x0e, 0x71, 0x6c, 0xb2, 0x05, 0xaa, 0x91, 0x58, 0x5c,
-            0xfd, 0x04, 0x91, 0x76, 0x0d, 0x18, 0x6c, 0xfa, 0x26, 0x43, 0x4e, 0xb7,
-            0x2d, 0xaf, 0x1f, 0x85, 0x2e, 0x96, 0xd3, 0x2e, 0x5e, 0xa5, 0x58, 0xce,
-            0x2d, 0x16, 0xf7, 0x68, 0x81, 0x69, 0xe0, 0xcc, 0x76, 0x8a, 0x80, 0x69,
-            0x49, 0xef, 0xac, 0x65
-        };
-        static const unsigned char kat_sig0[128] = {
-            0x1b, 0x52, 0x9c, 0xdc, 0xc0, 0x0e, 0xc5, 0x62, 0xb8, 0x0c, 0x7a, 0x8a,
-            0xad, 0x10, 0x3c, 0xc5, 0x35, 0x51, 0x93, 0xa5, 0x93, 0x5a, 0x69, 0xa5,
-            0x85, 0x2c, 0xcb, 0xf3, 0xa9, 0x2e, 0x0f, 0x1f, 0x55, 0x33, 0xff, 0x17,
-            0x52, 0x93, 0x78, 0xbc, 0x6f, 0xc8, 0xe6, 0xdd, 0xc7, 0x58, 0x08, 0x05,
-            0xaa, 0x57, 0x55, 0xaf, 0x5d, 0xcd, 0x86, 0xea, 0x94, 0xd9, 0x66, 0xc6,
-            0x97, 0x2d, 0x51, 0x47, 0x19, 0x23, 0xe1, 0xe1, 0x92, 0x6d, 0x96, 0x61,
-            0xe6, 0x89, 0x82, 0x2f, 0xcf, 0x07, 0x1d, 0xeb, 0xb6, 0x2d, 0x6c, 0xf3,
-            0xa7, 0x2d, 0x3f, 0x2d, 0xf9, 0xbb, 0x50, 0xe4, 0x21, 0x1b, 0x63, 0xf2,
-            0x40, 0x22, 0x4d, 0xd8, 0xe1, 0x51, 0xa2, 0xd1, 0x47, 0x56, 0x4c, 0x89,
-            0x1b, 0x8b, 0x86, 0x08, 0x0b, 0x4b, 0x2b, 0xea, 0x7e, 0x47, 0x05, 0x0b,
-            0x9f, 0x02, 0x77, 0xfb, 0xdb, 0xbd, 0x75, 0xbd
-        };
-        static const unsigned char kat_sig1[128] = {
-            0x0c, 0xb2, 0xa6, 0xc1, 0x64, 0x6b, 0xf1, 0xb9, 0xe0, 0x3a, 0x8a, 0xe3,
-            0x3b, 0x81, 0xfb, 0x98, 0xbc, 0xd7, 0x20, 0xa1, 0xc1, 0xe2, 0x6a, 0x97,
-            0x7e, 0x8a, 0xf9, 0x70, 0x23, 0x18, 0xc4, 0x3a, 0xa8, 0xc1, 0x85, 0x60,
-            0x9d, 0x5f, 0x92, 0xaa, 0x58, 0xae, 0x07, 0x2b, 0xe7, 0xc0, 0x4f, 0x53,
-            0x4e, 0xae, 0xdc, 0x4f, 0xcd, 0xda, 0xc2, 0xd6, 0x26, 0xfe, 0xef, 0x87,
-            0x77, 0x87, 0xbf, 0xcb, 0x16, 0x58, 0xa5, 0x94, 0x7e, 0x9d, 0x5a, 0x0b,
-            0xa0, 0xe9, 0x4c, 0x1c, 0x93, 0x85, 0x38, 0xe4, 0x2c, 0x21, 0xa7, 0xe6,
-            0x36, 0x68, 0xe6, 0x6e, 0x27, 0x76, 0xbe, 0x4b, 0x7a, 0x49, 0xb8, 0x92,
-            0xcf, 0xda, 0xd4, 0x92, 0x4e, 0x07, 0xe4, 0xae, 0x27, 0xd5, 0xb0, 0x71,
-            0x40, 0x2e, 0xe7, 0x22, 0xd8, 0xf4, 0xdf, 0x80, 0x9c, 0xf9, 0x5a, 0x36,
-            0xe7, 0x2a, 0xe8, 0xc8, 0xc8, 0xb5, 0xee, 0xdb
-        };
-#endif
         unsigned char pk_out[BK_L], nonce_out[BK_L];
         size_t pk_len = sizeof(pk_out);
-        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk, kat_sk) == 1, "kat pubkey_create", 0);
+        CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk, td_ecdsa_sk) == 1, "kat pubkey_create", 0);
         CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, pk_out, &pk_len, &pk, BK_EC_COMPRESSED) == 1 && pk_len == BK_L, "kat pubkey ser", 0);
-        CHECK_T(memcmp(pk_out, kat_pk_comp, BK_L) == 0, "kat pubkey exact", 0);
-        CHECK_T(BK_FN(nonce_function_rfc6979)(nonce_out, kat_msg, kat_sk, NULL, NULL, 0) == 1, "kat rfc6979 nonce", 0);
-        CHECK_T(memcmp(nonce_out, kat_nonce0, BK_L) == 0, "kat rfc6979 nonce exact", 0);
-        CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig, kat_msg, kat_sk, NULL, NULL) == 1, "kat ecdsa_sign 0", 0);
+        CHECK_T(memcmp(pk_out, td_ecdsa_pk_comp, BK_L) == 0, "kat pubkey exact", 0);
+        CHECK_T(BK_FN(nonce_function_rfc6979)(nonce_out, td_ecdsa_msg, td_ecdsa_sk, NULL, NULL, 0) == 1, "kat rfc6979 nonce 0", 0);
+        CHECK_T(memcmp(nonce_out, td_ecdsa_nonce0, BK_L) == 0, "kat rfc6979 nonce0 exact", 0);
+        CHECK_T(BK_FN(nonce_function_rfc6979)(nonce_out, td_ecdsa_msg, td_ecdsa_sk, NULL, NULL, 1) == 1, "kat rfc6979 nonce 1", 0);
+        CHECK_T(memcmp(nonce_out, td_ecdsa_nonce1, BK_L) == 0, "kat rfc6979 nonce1 exact", 0);
+        CHECK_T(BK_FN(nonce_function_rfc6979)(nonce_out, td_ecdsa_msg, td_ecdsa_sk, NULL, NULL, 2) == 1, "kat rfc6979 nonce 2", 0);
+        CHECK_T(memcmp(nonce_out, td_ecdsa_nonce2, BK_L) == 0, "kat rfc6979 nonce2 exact", 0);
+        CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig, td_ecdsa_msg, td_ecdsa_sk, NULL, NULL) == 1, "kat ecdsa_sign 0", 0);
         CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, compact, &sig) == 1, "kat ser 0", 0);
-        CHECK_T(memcmp(compact, kat_sig0, 2 * BK_L) == 0, "kat ecdsa_sig0 exact", 0);
-        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig, kat_msg, &pk) == 1, "kat verify 0", 0);
-        CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, kat_msg, kat_sk, NULL, kat_extra) == 1, "kat ecdsa_sign 1", 0);
+        CHECK_T(memcmp(compact, td_ecdsa_sig0, 2 * BK_L) == 0, "kat ecdsa_sig0 exact", 0);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig, td_ecdsa_msg, &pk) == 1, "kat verify 0", 0);
+        CHECK_T(BK_FN(ecdsa_sign)(ctx, &sig2, td_ecdsa_msg, td_ecdsa_sk, NULL, td_ecdsa_extra) == 1, "kat ecdsa_sign 1", 0);
         CHECK_T(BK_FN(ecdsa_signature_serialize_compact)(ctx, compact2, &sig2) == 1, "kat ser 1", 0);
-        CHECK_T(memcmp(compact2, kat_sig1, 2 * BK_L) == 0, "kat ecdsa_sig1 exact", 0);
-        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, kat_msg, &pk) == 1, "kat verify 1", 0);
+        CHECK_T(memcmp(compact2, td_ecdsa_sig1, 2 * BK_L) == 0, "kat ecdsa_sig1 exact", 0);
+        CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig2, td_ecdsa_msg, &pk) == 1, "kat verify 1", 0);
     }
 
     BK_FN(context_destroy)(ctx);
@@ -2487,6 +2513,55 @@ static void test_schnorrsig_api(void) {
     CHECK_T(test_sha256_count > 0, "custom sha256 verify used", 0);
     BK_FN(context_set_sha256_compression)(ctx, NULL);
 
+    /* Regression test for schoolbook fe_sqr top-limb carry > TOPM + 256 (M-2/F1):
+     * valid curve points whose Y^4 triggers a high top-limb carry in gej_double
+     * and bk_ecmult_eis8_raw must not abort -DVERIFY builds. */
+    {
+#if BK_CURVE == 383
+        static const unsigned char crafted_uncomp[1 + 2 * BK_L] = {
+            0x04, 0x40, 0x74, 0x70, 0xfd, 0x9d, 0xe7, 0xe3, 0xd2, 0xfe, 0x6c, 0xdd,
+            0x2c, 0x1e, 0x40, 0x97, 0x27, 0x52, 0x0b, 0x91, 0x3a, 0x4b, 0x20, 0x64,
+            0x01, 0x91, 0xfc, 0x0d, 0x8a, 0x4a, 0x07, 0xae, 0x33, 0xbe, 0xe9, 0xfe,
+            0xcf, 0x13, 0xbd, 0x68, 0x2f, 0x14, 0x2d, 0xb7, 0x7f, 0xa2, 0x11, 0xa9,
+            0x53, 0x47, 0xa3, 0x73, 0x7e, 0xe1, 0x3d, 0x43, 0x4e, 0x1f, 0x57, 0xe5,
+            0xaf, 0x35, 0x53, 0x12, 0x51, 0x14, 0xbc, 0xa0, 0x0d, 0xc8, 0x6b, 0x98,
+            0xc0, 0xf0, 0x46, 0xb5, 0x1a, 0x3d, 0x46, 0x20, 0x83, 0x4e, 0x6e, 0x0c,
+            0x8a, 0x52, 0x2f, 0x5f, 0xe9, 0x86, 0xab, 0xf9, 0x45, 0x9e, 0xc1, 0x9c,
+            0xf1
+        };
+#else
+        static const unsigned char crafted_uncomp[1 + 2 * BK_L] = {
+            0x04, 0x20, 0xf4, 0xb5, 0xa9, 0xb2, 0x0f, 0xc4, 0xfd, 0xb0, 0xca, 0x17,
+            0x87, 0xde, 0xbc, 0xad, 0x12, 0x2d, 0xd6, 0x91, 0x7c, 0xc7, 0xbf, 0xb8,
+            0xd6, 0xba, 0xb9, 0x2a, 0x86, 0x50, 0xc5, 0xb0, 0x1d, 0x9f, 0xca, 0x73,
+            0x3c, 0xe9, 0xc6, 0x86, 0xb3, 0xf9, 0x73, 0xea, 0xed, 0xf8, 0xe9, 0x09,
+            0xe2, 0xe2, 0xd6, 0x43, 0x39, 0x3a, 0xad, 0x52, 0x54, 0xba, 0x9b, 0x55,
+            0xde, 0xcc, 0xd3, 0x66, 0x9d, 0x58, 0x5f, 0xbb, 0x23, 0x43, 0x23, 0xfa,
+            0x64, 0xd5, 0xb9, 0x08, 0x47, 0x42, 0x0b, 0x39, 0x59, 0x29, 0xd1, 0xfa,
+            0x2a, 0x71, 0x47, 0x53, 0x52, 0xd6, 0x9a, 0x24, 0xc0, 0x59, 0x0e, 0x13,
+            0x2f, 0xdb, 0x71, 0xbe, 0x02, 0x6a, 0x1b, 0xe2, 0xaa, 0x4c, 0xe4, 0x25,
+            0x6f, 0x59, 0x43, 0xe2, 0xc6, 0xd9, 0x81, 0x05, 0x6c, 0x34, 0xf0, 0x39,
+            0x25, 0x29, 0xce, 0x6d, 0x53, 0xfa, 0xda, 0xaa, 0xe1
+        };
+#endif
+        BK_PUBKEY cpk;
+        secp256k1_ge cge;
+        secp256k1_gej cgej, cdbl;
+        unsigned char csig[2 * BK_L], cmsg[32];
+        size_t clen = BK_L;
+
+        CHECK_T(BK_FN(ec_pubkey_parse)(ctx, &cpk, crafted_uncomp, sizeof(crafted_uncomp)) == 1, "crafted pt parse", 0);
+        CHECK_T(secp256k1_pubkey_load(ctx, &cge, &cpk) == 1, "crafted pt load", 0);
+        secp256k1_gej_set_ge(&cgej, &cge);
+        secp256k1_gej_double(&cdbl, &cgej);
+        CHECK_T(!secp256k1_gej_is_infinity(&cdbl), "crafted pt gej_double", 0);
+        memset(csig, 0, sizeof(csig));
+        CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, csig, &clen, &cpk, BK_EC_COMPRESSED) == 1 && clen == BK_L, "crafted pt ser", 0);
+        csig[2 * BK_L - 1] = 1;
+        memset(cmsg, 0x42, sizeof(cmsg));
+        CHECK_T(BK_FN(schnorrsig_verify)(ctx, csig, cmsg, sizeof(cmsg), &cpk) == 0, "crafted pt schnorr verify no VERIFY abort", 0);
+    }
+
     /* Direct check of bk_schnorr_verify_2d cold fallback (including e == 0 edge case)
      * using freshly parsed compressed R values WITHOUT normalizing r_ge.y afterward,
      * explicitly covering both principal-root and negated-root y parities. */
@@ -2528,6 +2603,27 @@ static void test_schnorrsig_api(void) {
             CHECK_T(bk_schnorr_verify_2d(&r_flipped, &pk_ge, &zero_e, &s_val) == 0, "verify_2d e==0 flipped y fails", trial);
         }
         CHECK_T(hit_principal > 0 && hit_negated > 0, "verify_2d hit both root parities", 0);
+
+        /* Exercise the 2D fallback through the PUBLIC schnorrsig_verify API (M-4/T-01)
+         * by forcing challenge e == 0 via a zero-output SHA-256 compression mock:
+         * sig = (R, s) with R = s*G must verify, while bad s and flipped R y-parity reject. */
+        {
+            BK_CONTEXT *ctx_z = BK_FN(context_create)(BK_FLAGS_TYPE_CONTEXT);
+            unsigned char zsig[2 * BK_L], zmsg[1];
+            ctx_z->hash_ctx.fn_sha256_compression = test_sha256_zero_compression;
+            zmsg[0] = 0x42;
+            secp256k1_scalar_set_int(&s_val, 7);
+            secp256k1_ecmult_gen_ge(&ctx->ecmult_gen_ctx, &r_gen, &s_val);
+            secp256k1_eckey_pubkey_serialize_compressed(&r_gen, zsig);
+            secp256k1_scalar_get_bytes(zsig + BK_L, &s_val);
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx_z, zsig, zmsg, sizeof(zmsg), &pk) == 1, "public verify 2D fallback e==0 ok", 0);
+            zsig[2 * BK_L - 1] ^= 1;
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx_z, zsig, zmsg, sizeof(zmsg), &pk) == 0, "public verify 2D fallback bad s", 0);
+            zsig[2 * BK_L - 1] ^= 1;
+            zsig[0] ^= 0x80;
+            CHECK_T(BK_FN(schnorrsig_verify)(ctx_z, zsig, zmsg, sizeof(zmsg), &pk) == 0, "public verify 2D fallback flipped R", 0);
+            BK_FN(context_destroy)(ctx_z);
+        }
     }
 
     /* Illegal-argument callback coverage for sign32, sign_custom, verify. */
@@ -2792,9 +2888,18 @@ static void test_recovery_api(void) {
             CHECK_T(BK_FN(ecdsa_verify)(ctx, &sig_conv, mbytes, &pk) == 1, "rec recid 2/3 verifies", odd);
         }
 
-        /* recid = 2 with sigr = (p - n) + G.x (>= p - n) must fail and zero pubkey. */
+        /* recid = 2 with exact sigr == p - n AND sigr = (p - n) + G.x must both fail and zero pubkey. */
         {
             secp256k1_fe xwrap = secp256k1_ecdsa_const_p_minus_order;
+            secp256k1_fe_normalize_var(&xwrap);
+            secp256k1_fe_get_bytes(xbytes, &xwrap);
+            secp256k1_scalar_set_bytes(&sigr, xbytes, &over);
+            CHECK_T(over == 0 && !secp256k1_scalar_is_zero(&sigr), "rec exact p-n < n", 0);
+            secp256k1_ecdsa_recoverable_signature_save(&rsig2, &sigr, &sigs, 2);
+            memset(&rec_pk, 0xaa, sizeof(rec_pk));
+            CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, mbytes) == 0, "rec recid>=2 r==p-n fails", 0);
+            CHECK_T(memcmp(&rec_pk, &pk_zero, sizeof(rec_pk)) == 0, "rec r==p-n clears pk", 0);
+
             secp256k1_fe_add(&xwrap, &secp256k1_ge_const_g.x);
             secp256k1_fe_normalize_var(&xwrap);
             secp256k1_fe_get_bytes(xbytes, &xwrap);
@@ -2805,9 +2910,27 @@ static void test_recovery_api(void) {
             CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, mbytes) == 0, "rec recid>=2 r>=p-n fails", 0);
             CHECK_T(memcmp(&rec_pk, &pk_zero, sizeof(rec_pk)) == 0, "rec fail clears pk", 0);
         }
+
+        /* Recovery-to-infinity rejection (E-2): R = G, s = 1, bits2int(m) = 1 ->
+         * P = r^-1 * (1*G - 1*G) = O must fail and zero rec_pk. */
+        {
+            secp256k1_fe gx = secp256k1_ge_const_g.x;
+            int g_odd;
+            secp256k1_fe_normalize_var(&gx);
+            secp256k1_fe_get_bytes(xbytes, &gx);
+            secp256k1_scalar_set_bytes(&sigr, xbytes, &over);
+            g_odd = secp256k1_fe_is_odd(&secp256k1_ge_const_g.y);
+            secp256k1_scalar_set_int(&sigs, 1);
+            secp256k1_scalar_set_int(&m, 2); /* bits2int(2) == 1 */
+            secp256k1_scalar_get_bytes(mbytes, &m);
+            secp256k1_ecdsa_recoverable_signature_save(&rsig2, &sigr, &sigs, (over ? 2 : 0) | g_odd);
+            memset(&rec_pk, 0xaa, sizeof(rec_pk));
+            CHECK_T(BK_FN(ecdsa_recover)(ctx, &rec_pk, &rsig2, mbytes) == 0, "rec infinity P fails", 0);
+            CHECK_T(memcmp(&rec_pk, &pk_zero, sizeof(rec_pk)) == 0, "rec infinity clears pk", 0);
+        }
     }
 
-    /* Zero r/s and overflow r/s edge cases. */
+    /* Zero r/s and overflow / exact group-order r/s edge cases (M-8/T-05). */
     memset(compact, 0, sizeof(compact));
     CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, 0) == 1, "rec parse zero", 0);
     memset(&rec_pk, 0xaa, sizeof(rec_pk));
@@ -2818,6 +2941,29 @@ static void test_recovery_api(void) {
     memset(&rsig2, 0xaa, sizeof(rsig2));
     CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, 0) == 0, "rec parse overflow fails", 0);
     CHECK_T(memcmp(&rsig2, &rsig_zero, sizeof(rsig2)) == 0, "rec parse overflow clears", 0);
+    {
+        unsigned char one_b[BK_L], nm1_b[BK_L];
+        secp256k1_scalar sc_nm1;
+        memset(one_b, 0, sizeof(one_b));
+        one_b[BK_L - 1] = 1;
+        secp256k1_scalar_set_int(&sc_nm1, 1);
+        secp256k1_scalar_negate(&sc_nm1, &sc_nm1);
+        secp256k1_scalar_get_bytes(nm1_b, &sc_nm1);
+        memcpy(compact, order, BK_L); memcpy(compact + BK_L, one_b, BK_L);
+        memset(&rsig2, 0xaa, sizeof(rsig2));
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, 0) == 0 && memcmp(&rsig2, &rsig_zero, sizeof(rsig2)) == 0, "rec parse r=n,s=1 fails", 0);
+        memcpy(compact, one_b, BK_L); memcpy(compact + BK_L, order, BK_L);
+        memset(&rsig2, 0xaa, sizeof(rsig2));
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, 0) == 0 && memcmp(&rsig2, &rsig_zero, sizeof(rsig2)) == 0, "rec parse r=1,s=n fails", 0);
+        memcpy(compact, order, BK_L); memcpy(compact + BK_L, nm1_b, BK_L);
+        memset(&rsig2, 0xaa, sizeof(rsig2));
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, 0) == 0 && memcmp(&rsig2, &rsig_zero, sizeof(rsig2)) == 0, "rec parse r=n,s=n-1 fails", 0);
+        memcpy(compact, nm1_b, BK_L); memcpy(compact + BK_L, order, BK_L);
+        memset(&rsig2, 0xaa, sizeof(rsig2));
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, 0) == 0 && memcmp(&rsig2, &rsig_zero, sizeof(rsig2)) == 0, "rec parse r=n-1,s=n fails", 0);
+        memcpy(compact, nm1_b, BK_L); memcpy(compact + BK_L, nm1_b, BK_L);
+        CHECK_T(BK_FN(ecdsa_recoverable_signature_parse_compact)(ctx, &rsig2, compact, 0) == 1, "rec parse r=n-1,s=n-1 ok", 0);
+    }
 
     /* Sign failures: invalid seckey (0, n) and failing noncefp. */
     CHECK_T(BK_FN(ecdsa_sign_recoverable)(ctx, &rsig2, msg, zero, NULL, NULL) == 0, "rec sign sk=0 fails", 0);
@@ -3258,100 +3404,9 @@ static void test_musig_api(void) {
         CHECK_T(memcmp(&ps_parsed, zero, sizeof(ps_parsed)) == 0, "musig ps overflow clears", 0);
     }
 
-    /* 5. Independent Python KAT cross-check (2-of-2 with plain EC tweak,
-     *    signer 0 via nonce_gen, signer 1 via nonce_gen_counter). */
+    /* 5. Independent Python KAT cross-check from bk/tools/gen_moduledata.py
+     *    (2-of-2 with plain EC tweak, signer 0 via nonce_gen, signer 1 via nonce_gen_counter). */
     {
-#if BK_CURVE == 383
-        static const unsigned char kat_agg_pk[48] = {
-            0x32, 0xae, 0x29, 0x6c, 0xfd, 0x66, 0x30, 0xb7, 0x68, 0x94, 0xa7, 0xb6,
-            0xdc, 0x3a, 0x32, 0x32, 0x8a, 0x66, 0x84, 0x20, 0x33, 0x71, 0x05, 0x59,
-            0xd3, 0x39, 0xde, 0x9a, 0xf4, 0x69, 0x74, 0x7d, 0xb7, 0x5a, 0xfa, 0x6a,
-            0x9b, 0xc6, 0x5e, 0x8d, 0x08, 0x5a, 0x23, 0xcf, 0x4d, 0xba, 0x58, 0x64
-        };
-        static const unsigned char kat_aggnonce[96] = {
-            0x98, 0xc4, 0x9f, 0x8c, 0xee, 0xb8, 0xb5, 0xe0, 0xe0, 0x15, 0x65, 0x6c,
-            0x76, 0xbf, 0x5e, 0x59, 0xc8, 0xf9, 0x41, 0xdf, 0xd7, 0x35, 0x7a, 0xd9,
-            0x67, 0xf8, 0xaf, 0xbb, 0x54, 0xc0, 0xcd, 0xaf, 0xcc, 0x5c, 0x4f, 0xff,
-            0x36, 0x19, 0xde, 0xb2, 0x34, 0x29, 0xa0, 0x7b, 0xd4, 0xb7, 0x11, 0xb6,
-            0xd2, 0xc1, 0x89, 0x03, 0x83, 0xb0, 0xb1, 0xb0, 0xaa, 0xe9, 0x99, 0xbb,
-            0x69, 0x5d, 0xfb, 0x1f, 0x68, 0x9a, 0x47, 0xf5, 0x5c, 0xc0, 0xf0, 0xd7,
-            0x73, 0x3c, 0x2a, 0x06, 0xe1, 0x3d, 0xda, 0x2b, 0x69, 0x01, 0x1a, 0xf7,
-            0xcf, 0xd0, 0xcc, 0x07, 0x86, 0x75, 0x17, 0x7d, 0x2d, 0xaa, 0x90, 0x57
-        };
-        static const unsigned char kat_psig0[48] = {
-            0x03, 0xab, 0xc2, 0xa8, 0xa9, 0xf4, 0x83, 0x0f, 0x66, 0xdb, 0xab, 0xff,
-            0x7e, 0x14, 0x21, 0x95, 0x71, 0xfc, 0xbe, 0xce, 0xb5, 0x39, 0xaf, 0x9e,
-            0x79, 0x4d, 0xce, 0xd1, 0x36, 0x5c, 0x89, 0x85, 0x37, 0xa9, 0x05, 0xa6,
-            0x4f, 0x4b, 0x11, 0x47, 0x3d, 0xad, 0xc8, 0x6b, 0x74, 0x6f, 0xf4, 0x75
-        };
-        static const unsigned char kat_psig1[48] = {
-            0x55, 0x30, 0x87, 0x4a, 0x0c, 0x86, 0x8c, 0x3f, 0xcb, 0xa3, 0x34, 0x56,
-            0xe9, 0xcf, 0xeb, 0x56, 0x35, 0x7f, 0x0e, 0x4b, 0x27, 0x37, 0xdb, 0x48,
-            0x8b, 0xfa, 0x36, 0xba, 0x53, 0x8d, 0x5d, 0xe4, 0xd5, 0x68, 0x33, 0xeb,
-            0x15, 0x2a, 0x09, 0x25, 0x7b, 0xeb, 0x35, 0x48, 0xaa, 0xbb, 0x9a, 0x52
-        };
-        static const unsigned char kat_sig[96] = {
-            0xae, 0xa4, 0x50, 0xcc, 0xa4, 0xd7, 0x3c, 0x01, 0x43, 0x2a, 0x7d, 0x97,
-            0x6a, 0x7b, 0x3d, 0x95, 0x48, 0x82, 0xa6, 0x67, 0x42, 0x23, 0x50, 0x80,
-            0x75, 0x44, 0xc6, 0xb8, 0xc9, 0x96, 0x67, 0x38, 0x47, 0x6b, 0xf1, 0x7b,
-            0x08, 0x32, 0x04, 0xac, 0xc2, 0xda, 0xf7, 0x3c, 0xe6, 0x25, 0x37, 0x33,
-            0x6e, 0x2f, 0xc5, 0x87, 0x1e, 0xf6, 0x36, 0xcd, 0xef, 0x2f, 0xd2, 0x25,
-            0x76, 0xc8, 0xa3, 0x5b, 0xd1, 0x23, 0x79, 0xe7, 0x12, 0xbd, 0x62, 0x76,
-            0x2f, 0xae, 0xd9, 0x34, 0xea, 0xf1, 0x09, 0xa4, 0xa3, 0xea, 0x25, 0x02,
-            0xee, 0xfc, 0x7e, 0x10, 0x0d, 0x01, 0x91, 0x47, 0xb7, 0xfa, 0x0b, 0x37
-        };
-#else
-        static const unsigned char kat_agg_pk[64] = {
-            0x5d, 0xaf, 0x5c, 0x62, 0xda, 0xa9, 0xdd, 0xed, 0xea, 0x69, 0x42, 0x99,
-            0x2a, 0x57, 0x4d, 0xf7, 0xde, 0x37, 0xa2, 0x3c, 0x82, 0x29, 0xa7, 0xd7,
-            0x44, 0x25, 0x4f, 0xc4, 0x6a, 0x0c, 0x0b, 0x76, 0x7f, 0x13, 0xd1, 0xf7,
-            0xc1, 0xa8, 0x71, 0xe5, 0x8e, 0xa7, 0x50, 0x29, 0xfd, 0xfc, 0xa2, 0x62,
-            0x4c, 0x4e, 0xa3, 0x90, 0xb5, 0xa9, 0xc3, 0x83, 0x10, 0xd4, 0x90, 0x40,
-            0xeb, 0xce, 0x77, 0xf0
-        };
-        static const unsigned char kat_aggnonce[128] = {
-            0x9c, 0x81, 0x43, 0xd9, 0x51, 0x83, 0x8e, 0xa0, 0x22, 0x70, 0x21, 0x9d,
-            0xa4, 0x8f, 0xf2, 0xc5, 0x02, 0x01, 0x5a, 0xaa, 0xf8, 0xf0, 0x99, 0x25,
-            0xee, 0x48, 0x57, 0x98, 0xc3, 0x00, 0x41, 0x83, 0xb6, 0x75, 0x09, 0x4a,
-            0xb9, 0x9a, 0x5b, 0x0b, 0xa0, 0x14, 0x98, 0x2b, 0xbe, 0xc3, 0x35, 0xd4,
-            0x1e, 0xb4, 0x42, 0x11, 0xca, 0xcd, 0x7e, 0x61, 0x6c, 0x78, 0x52, 0x97,
-            0x8c, 0x42, 0x56, 0x14, 0x67, 0x28, 0x3c, 0xb9, 0xa8, 0xbe, 0x43, 0xe6,
-            0xfc, 0x9c, 0x94, 0xe3, 0xeb, 0x74, 0xd2, 0x36, 0x1e, 0xb7, 0xe0, 0xc4,
-            0x5e, 0xbe, 0x6d, 0x82, 0x4e, 0xf1, 0xc5, 0x7e, 0xd4, 0xad, 0x40, 0xca,
-            0xd1, 0x0c, 0xfe, 0x6d, 0xd7, 0xbe, 0x7d, 0x96, 0xb7, 0xd6, 0xf4, 0xd7,
-            0xd5, 0x00, 0x41, 0x20, 0x37, 0xd9, 0x98, 0x58, 0xe9, 0x77, 0x17, 0xed,
-            0x93, 0x77, 0xde, 0x97, 0xc5, 0x82, 0x2e, 0x7e
-        };
-        static const unsigned char kat_psig0[64] = {
-            0x3a, 0x4d, 0xad, 0xc8, 0xd8, 0x16, 0x28, 0x7c, 0x9a, 0x1f, 0x18, 0x58,
-            0x6f, 0x15, 0xf6, 0x9c, 0xfe, 0x6a, 0x87, 0xa1, 0x60, 0x04, 0x52, 0x1a,
-            0x64, 0x2c, 0xd8, 0x4f, 0x89, 0xbb, 0x73, 0x18, 0xdf, 0xdb, 0x72, 0x12,
-            0x2d, 0xf3, 0x28, 0x27, 0x52, 0x18, 0xd8, 0xb1, 0x39, 0x7c, 0x1d, 0xf7,
-            0x75, 0x7b, 0xe8, 0x37, 0x1c, 0xad, 0xbb, 0x25, 0xe8, 0x51, 0x68, 0xbd,
-            0xd8, 0x6b, 0x18, 0xa7
-        };
-        static const unsigned char kat_psig1[64] = {
-            0x34, 0x2b, 0xe1, 0x15, 0x38, 0xf9, 0xa5, 0x2b, 0x9f, 0x62, 0x7e, 0x96,
-            0x97, 0x53, 0xa5, 0xe2, 0x30, 0x72, 0x9d, 0xf0, 0xdf, 0xa5, 0x80, 0xd8,
-            0x7f, 0x61, 0xbd, 0x4f, 0xb7, 0x43, 0xa5, 0x9c, 0x8c, 0x6f, 0xce, 0x36,
-            0x2e, 0x56, 0xdf, 0xf4, 0x65, 0x06, 0xeb, 0x8f, 0xac, 0xdd, 0x37, 0xec,
-            0xe7, 0xf2, 0x6b, 0x92, 0xb6, 0xd6, 0x97, 0x50, 0xa5, 0x41, 0x02, 0xc5,
-            0x01, 0x5d, 0xa6, 0xcb
-        };
-        static const unsigned char kat_sig[128] = {
-            0xc4, 0xed, 0x25, 0x8f, 0x8c, 0x8b, 0xe5, 0x04, 0x72, 0x51, 0x93, 0x4e,
-            0xbc, 0x13, 0xd0, 0x68, 0x32, 0x11, 0xf5, 0x2a, 0xfb, 0x9a, 0x11, 0xa4,
-            0xf3, 0xf2, 0x43, 0xc3, 0x27, 0x30, 0xc7, 0x30, 0xad, 0x0d, 0x6f, 0x88,
-            0x53, 0x48, 0x7d, 0x7f, 0xf9, 0xa0, 0xca, 0xaa, 0x6f, 0x36, 0x7c, 0x16,
-            0x25, 0xf7, 0x6e, 0x9a, 0x6c, 0xe1, 0xa3, 0xce, 0xbf, 0x1b, 0x15, 0x1b,
-            0x7c, 0xb7, 0xfc, 0xce, 0x39, 0x60, 0x1b, 0x9b, 0xa3, 0xb7, 0xe3, 0xf8,
-            0xa1, 0xde, 0xa5, 0xd5, 0x02, 0x55, 0x4f, 0xf2, 0xeb, 0x95, 0x19, 0x89,
-            0x2a, 0x84, 0xbf, 0x75, 0x56, 0x0d, 0x80, 0x61, 0x67, 0xea, 0xc3, 0x0c,
-            0xeb, 0xb7, 0x2a, 0x71, 0x86, 0xef, 0x03, 0x77, 0x5f, 0xe6, 0xdf, 0xa8,
-            0x29, 0x77, 0x6d, 0xc0, 0xd9, 0xe2, 0xd6, 0xc8, 0x69, 0x2c, 0x74, 0x23,
-            0x9d, 0xf2, 0x38, 0x79, 0xec, 0x0a, 0x6b, 0x5b
-        };
-#endif
         unsigned char k_sk0[BK_L], k_sk1[BK_L], k_tw[BK_L], k_sr0[BK_L];
         unsigned char k_msg[32], k_ex0[32], k_ex1[32];
         unsigned char k_agg_ser[BK_L], k_an_ser[2 * BK_L], k_ps_ser[BK_L];
@@ -3394,23 +3449,23 @@ static void test_musig_api(void) {
         CHECK_T(BK_FN(musig_pubkey_agg)(ctx, NULL, &k_cache, k_pk_ptrs, 2) == 1, "musig kat agg", 0);
         CHECK_T(BK_FN(musig_pubkey_ec_tweak_add)(ctx, &k_agg_pk, &k_cache, k_tw) == 1, "musig kat tweak", 0);
         CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, k_agg_ser, &k_agg_len, &k_agg_pk, BK_EC_COMPRESSED) == 1, "musig kat agg ser", 0);
-        CHECK_T(memcmp(k_agg_ser, kat_agg_pk, BK_L) == 0, "musig kat agg_pk exact", 0);
+        CHECK_T(memcmp(k_agg_ser, td_musig_agg_pk, BK_L) == 0, "musig kat agg_pk exact", 0);
 
         CHECK_T(BK_FN(musig_nonce_gen)(ctx, &k_sn[0], &k_pn[0], k_sr0, k_sk0, &k_pk[0], k_msg, &k_cache, k_ex0) == 1, "musig kat ng0", 0);
         CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &k_sn[1], &k_pn[1], 7, &k_kp[1], k_msg, &k_cache, k_ex1) == 1, "musig kat ng1", 0);
         CHECK_T(BK_FN(musig_nonce_agg)(ctx, &k_an, k_pn_ptrs, 2) == 1, "musig kat nagg", 0);
         CHECK_T(BK_FN(musig_aggnonce_serialize)(ctx, k_an_ser, &k_an) == 1, "musig kat an ser", 0);
-        CHECK_T(memcmp(k_an_ser, kat_aggnonce, 2 * BK_L) == 0, "musig kat aggnonce exact", 0);
+        CHECK_T(memcmp(k_an_ser, td_musig_aggnonce, 2 * BK_L) == 0, "musig kat aggnonce exact", 0);
 
         CHECK_T(BK_FN(musig_nonce_process)(ctx, &k_sess, &k_an, k_msg, &k_cache) == 1, "musig kat proc", 0);
         CHECK_T(BK_FN(musig_partial_sign)(ctx, &k_ps[0], &k_sn[0], &k_kp[0], &k_cache, &k_sess) == 1, "musig kat sign0", 0);
         CHECK_T(BK_FN(musig_partial_sign)(ctx, &k_ps[1], &k_sn[1], &k_kp[1], &k_cache, &k_sess) == 1, "musig kat sign1", 0);
-        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, k_ps_ser, &k_ps[0]) == 1 && memcmp(k_ps_ser, kat_psig0, BK_L) == 0, "musig kat psig0 exact", 0);
-        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, k_ps_ser, &k_ps[1]) == 1 && memcmp(k_ps_ser, kat_psig1, BK_L) == 0, "musig kat psig1 exact", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, k_ps_ser, &k_ps[0]) == 1 && memcmp(k_ps_ser, td_musig_psig0, BK_L) == 0, "musig kat psig0 exact", 0);
+        CHECK_T(BK_FN(musig_partial_sig_serialize)(ctx, k_ps_ser, &k_ps[1]) == 1 && memcmp(k_ps_ser, td_musig_psig1, BK_L) == 0, "musig kat psig1 exact", 0);
         CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &k_ps[0], &k_pn[0], &k_pk[0], &k_cache, &k_sess) == 1, "musig kat ver0", 0);
         CHECK_T(BK_FN(musig_partial_sig_verify)(ctx, &k_ps[1], &k_pn[1], &k_pk[1], &k_cache, &k_sess) == 1, "musig kat ver1", 0);
         CHECK_T(BK_FN(musig_partial_sig_agg)(ctx, sig, &k_sess, k_ps_ptrs, 2) == 1, "musig kat sagg", 0);
-        CHECK_T(memcmp(sig, kat_sig, 2 * BK_L) == 0, "musig kat sig exact", 0);
+        CHECK_T(memcmp(sig, td_musig_sig, 2 * BK_L) == 0, "musig kat sig exact", 0);
         CHECK_T(BK_FN(schnorrsig_verify)(ctx, sig, k_msg, 32, &k_agg_pk) == 1, "musig kat schnorr verify", 0);
 
         /* Custom SHA-256 compression callback is honored throughout MuSig2. */
@@ -3431,7 +3486,7 @@ static void test_musig_api(void) {
             CHECK_T(BK_FN(musig_partial_sig_verify)(ctx_sha, &k_ps[0], &k_pn[0], &k_pk[0], &k_cache, &k_sess) == 1, "musig sha ver0", 0);
             CHECK_T(BK_FN(musig_partial_sig_agg)(ctx_sha, sig_sha, &k_sess, k_ps_ptrs, 2) == 1, "musig sha sagg", 0);
             CHECK_T(test_sha256_count > 10, "musig sha callback invoked", 0);
-            CHECK_T(memcmp(sig_sha, kat_sig, 2 * BK_L) == 0, "musig sha matches kat", 0);
+            CHECK_T(memcmp(sig_sha, td_musig_sig, 2 * BK_L) == 0, "musig sha matches kat", 0);
             BK_FN(context_destroy)(ctx_sha);
         }
     }
@@ -3648,7 +3703,7 @@ static void test_musig_api(void) {
                         (i & 1) ? rextra : NULL) == 1, "rand musig ng", i * 4 + k);
             } else {
                 CHECK_T(BK_FN(musig_nonce_gen_counter)(ctx, &rsn[k], &rpn[k],
-                        (uint64_t)(i * 16 + k), &rkp[k],
+                        bk_testrand64(), &rkp[k],
                         (i & 2) ? rmsg : NULL, (i & 2) ? &rcache : NULL,
                         (i & 1) ? rextra : NULL) == 1, "rand musig ngc", i * 4 + k);
             }
@@ -3841,10 +3896,26 @@ static void test_ellswift_api(void) {
         }
     }
 
-    /* 1. Verify bk_ellswift_p_bytes equals (-1 mod p) + 1 exactly. */
+    /* 1. Verify bk_ellswift_p_bytes equals (-1 mod p) + 1 and pin all 3 literal
+     *    domain-separation tags against accidental curve-tag drift (M-5/T-02). */
     {
         secp256k1_fe pm1;
         unsigned char p_calc[BK_L];
+#if BK_CURVE == 383
+        static const char exp_enc_tag[] = "bk383_ellswift_encode";
+        static const char exp_cre_tag[] = "bk383_ellswift_create";
+        static const char exp_bip_tag[] = "bk383_bip324_ellswift_xonly_ecdh";
+#else
+        static const char exp_enc_tag[] = "bk511_ellswift_encode";
+        static const char exp_cre_tag[] = "bk511_ellswift_create";
+        static const char exp_bip_tag[] = "bk511_bip324_ellswift_xonly_ecdh";
+#endif
+        CHECK_T(sizeof(bk_ellswift_encode_tag) == sizeof(exp_enc_tag) &&
+                memcmp(bk_ellswift_encode_tag, exp_enc_tag, sizeof(exp_enc_tag)) == 0, "ellswift encode tag pinned", 0);
+        CHECK_T(sizeof(bk_ellswift_create_tag) == sizeof(exp_cre_tag) &&
+                memcmp(bk_ellswift_create_tag, exp_cre_tag, sizeof(exp_cre_tag)) == 0, "ellswift create tag pinned", 0);
+        CHECK_T(sizeof(bk_ellswift_bip324_tag) == sizeof(exp_bip_tag) &&
+                memcmp(bk_ellswift_bip324_tag, exp_bip_tag, sizeof(exp_bip_tag)) == 0, "ellswift bip324 tag pinned", 0);
         secp256k1_fe_set_int(&pm1, 1);
         secp256k1_fe_negate(&pm1, &pm1, 1);
         secp256k1_fe_normalize_var(&pm1);
@@ -3856,12 +3927,12 @@ static void test_ellswift_api(void) {
         CHECK_T(memcmp(p_calc, bk_ellswift_p_bytes, BK_L) == 0, "ellswift p_bytes exact", 0);
     }
 
-    /* 2. Encode/decode and create/decode round-trips across 64 keys (testing both
-     *    y-parities and verifying top-bit uniformity on both u and t halves). */
+    /* 2. Encode/decode and create/decode round-trips across 256 keys (testing both
+     *    y-parities and verifying counted top-bit uniformity on u and t halves, ESP-3). */
     {
-        int u_hi_seen = 0, u_lo_seen = 0, t_hi_seen = 0, t_lo_seen = 0;
+        int u_hi_count = 0, t_hi_count = 0;
         int y_even_seen = 0, y_odd_seen = 0;
-        for (i = 0; i < 64; i++) {
+        for (i = 0; i < 256; i++) {
             unsigned char sk[BK_L], r32[32], ser[BK_L];
             size_t ser_len = sizeof(ser);
             for (j = 0; j < BK_L; j++) {
@@ -3876,14 +3947,14 @@ static void test_ellswift_api(void) {
             if (ser[0] & 0x80) y_odd_seen = 1; else y_even_seen = 1;
 
             CHECK_T(BK_FN(ellswift_encode)(ctx, ell_a, &pk_a, r32) == 1, "ell encode", i);
-            if (ell_a[0] & 0x80) u_hi_seen = 1; else u_lo_seen = 1;
-            if (ell_a[BK_L] & 0x80) t_hi_seen = 1; else t_lo_seen = 1;
+            if (ell_a[0] & 0x80) u_hi_count++;
+            if (ell_a[BK_L] & 0x80) t_hi_count++;
             CHECK_T(BK_FN(ellswift_decode)(ctx, &pk_dec, ell_a) == 1, "ell decode", i);
             CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk_dec, &pk_a) == 0, "ell encode roundtrip", i);
 
-            /* Verify t + p lift invariance across all 64 keys: flipping t by +-p
-             * decodes to the exact same point (including y-parity). */
-            {
+            if (i < 64) {
+                /* Verify t + p lift invariance across 64 keys: flipping t by +-p
+                 * decodes to the exact same point (including y-parity). */
                 secp256k1_fe t_fe;
                 memcpy(ell_tmp, ell_a, 2 * BK_L);
                 secp256k1_fe_set_bytes_mod(&t_fe, ell_a + BK_L);
@@ -3894,16 +3965,17 @@ static void test_ellswift_api(void) {
                 bk_ellswift_add_p_bytes(ell_tmp + BK_L);
                 CHECK_T(BK_FN(ellswift_decode)(ctx, &pk_dec, ell_tmp) == 1, "ell decode lifted", i);
                 CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk_dec, &pk_a) == 0, "ell lifted eq", i);
-            }
 
-            /* ellswift_create with auxrnd32 = NULL and non-NULL. */
-            CHECK_T(BK_FN(ellswift_create)(ctx, ell_b, sk, (i & 1) ? r32 : NULL) == 1, "ell create", i);
-            CHECK_T(BK_FN(ellswift_decode)(ctx, &pk_dec, ell_b) == 1, "ell create decode", i);
-            CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk_dec, &pk_a) == 0, "ell create roundtrip", i);
+                /* ellswift_create with auxrnd32 = NULL and non-NULL. */
+                CHECK_T(BK_FN(ellswift_create)(ctx, ell_b, sk, (i & 1) ? r32 : NULL) == 1, "ell create", i);
+                CHECK_T(BK_FN(ellswift_decode)(ctx, &pk_dec, ell_b) == 1, "ell create decode", i);
+                CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &pk_dec, &pk_a) == 0, "ell create roundtrip", i);
+            }
         }
         CHECK_T(y_even_seen && y_odd_seen, "ell saw both y parities", 0);
-        CHECK_T(u_hi_seen && u_lo_seen, "ell u top bit uniform", 0);
-        CHECK_T(t_hi_seen && t_lo_seen, "ell t top bit uniform", 0);
+        /* For 256 unbiased Bernoulli(0.5) samples, [88, 168] is +/-5 sigma (~5e-7 false-fail). */
+        CHECK_T(u_hi_count >= 88 && u_hi_count <= 168, "ell u top bit unbiased", u_hi_count);
+        CHECK_T(t_hi_count >= 88 && t_hi_count <= 168, "ell t top bit unbiased", t_hi_count);
     }
 
     /* 3. Special-case decoder inputs: u=0, t=0, u=p, t=p, all-ff, and u^3+B+t^2=0. */
@@ -3968,211 +4040,15 @@ static void test_ellswift_api(void) {
             s1[0] &= 0x7f;
             CHECK_T(memcmp(s0, s1, BK_L) == 0, "ell decode(u,0).x==decode(u,1).x", k);
         }
-        /* Independent Python-generated decode KATs pinning the header spec
+        /* Independent Python-generated decode KATs from bk/tools/gen_moduledata.py
          * (all 3 candidate branches, degenerate u^3+t^2+B=0 with lifted u/t, and 0/0). */
         {
-#if BK_CURVE == 383
-            static const unsigned char kat_ell[5][96] = {
-                {
-                    0x1c, 0xbb, 0x64, 0xc2, 0xeb, 0x1f, 0x35, 0x16, 0x22, 0xcb, 0x57, 0x0a,
-                    0x86, 0x56, 0x1b, 0xe1, 0xea, 0x6e, 0x89, 0xb7, 0x64, 0x12, 0xcc, 0x18,
-                    0x0e, 0xbf, 0x54, 0xfb, 0x6f, 0x3a, 0x91, 0x30, 0x1c, 0xbb, 0x64, 0xc2,
-                    0xeb, 0x1f, 0x35, 0x16, 0x22, 0xcb, 0x57, 0x0a, 0x86, 0x56, 0x1b, 0xe1,
-                    0x76, 0x78, 0xc5, 0x11, 0x56, 0x50, 0x9f, 0x0f, 0x81, 0xb3, 0x5a, 0x9e,
-                    0x73, 0xab, 0xd3, 0x7f, 0xee, 0x24, 0xd3, 0x85, 0x0c, 0x97, 0x04, 0xe4,
-                    0x8d, 0x97, 0xb4, 0x90, 0x6b, 0xef, 0x93, 0xfe, 0x76, 0x78, 0xc5, 0x11,
-                    0x56, 0x50, 0x9f, 0x0f, 0x81, 0xb3, 0x5a, 0x9e, 0x73, 0xab, 0xd3, 0x7f
-                },
-                {
-                    0x52, 0x1e, 0x7e, 0xc5, 0x1a, 0x03, 0xda, 0x22, 0xf7, 0x0b, 0xd7, 0xd7,
-                    0x10, 0xcd, 0x2c, 0xa0, 0x7e, 0xae, 0x1d, 0xbb, 0xcd, 0x08, 0x93, 0xa2,
-                    0xb3, 0x20, 0xfb, 0x9e, 0xbd, 0x7b, 0x02, 0x14, 0x52, 0x1e, 0x7e, 0xc5,
-                    0x1a, 0x03, 0xda, 0x22, 0xf7, 0x0b, 0xd7, 0xd7, 0x10, 0xcd, 0x2c, 0xa0,
-                    0xd2, 0x21, 0x0b, 0x36, 0x1b, 0xd0, 0xc8, 0xef, 0x55, 0xd3, 0xb9, 0x2f,
-                    0x2a, 0x76, 0x24, 0x11, 0x76, 0xe1, 0x8c, 0x45, 0x7a, 0x9c, 0x72, 0xd6,
-                    0xf9, 0xbc, 0xbe, 0x34, 0x6a, 0x90, 0x19, 0xd0, 0xd2, 0x21, 0x0b, 0x36,
-                    0x1b, 0xd0, 0xc8, 0xef, 0x55, 0xd3, 0xb9, 0x2f, 0x2a, 0x76, 0x24, 0x11
-                },
-                {
-                    0xc2, 0xbd, 0x68, 0x13, 0xaa, 0x22, 0x7f, 0x39, 0x51, 0x92, 0x01, 0xdd,
-                    0x7e, 0x22, 0xbf, 0x95, 0x0c, 0x9e, 0xb1, 0xa4, 0xa0, 0xe4, 0x4e, 0x1d,
-                    0xe5, 0xe6, 0xc4, 0xcd, 0x5c, 0xcb, 0x5f, 0xae, 0xc2, 0xbd, 0x68, 0x13,
-                    0xaa, 0x22, 0x7f, 0x39, 0x51, 0x92, 0x01, 0xdd, 0x7e, 0x22, 0xbf, 0x95,
-                    0x0e, 0xad, 0x7a, 0xa3, 0x0e, 0x81, 0x00, 0x9b, 0x56, 0xd9, 0xe4, 0x5d,
-                    0xba, 0x02, 0x82, 0x0e, 0xbb, 0x1a, 0x9a, 0xcf, 0x83, 0xbf, 0xfc, 0x7c,
-                    0xf9, 0x7e, 0x89, 0xf2, 0xee, 0xf5, 0xe8, 0x69, 0x0e, 0xad, 0x7a, 0xa3,
-                    0x0e, 0x81, 0x00, 0x9b, 0x56, 0xd9, 0xe4, 0x5d, 0xba, 0x02, 0x82, 0x0e
-                },
-                {
-                    0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xe6, 0x24, 0x2c,
-                    0xd0, 0x94, 0xcc, 0xe0, 0x60, 0x42, 0xcb, 0x39, 0x1a, 0x1f, 0x6a, 0x01,
-                    0xb3, 0x38, 0x26, 0xf2, 0xc1, 0x13, 0x35, 0x4f, 0x18, 0x42, 0xe5, 0xc6,
-                    0x52, 0xb7, 0x6e, 0xe9, 0xf2, 0x52, 0xff, 0xb3, 0x97, 0xff, 0x92, 0xd4,
-                    0x9f, 0xd3, 0xf4, 0x25, 0xc9, 0x67, 0x1b, 0xea, 0xd0, 0x64, 0x27, 0xaa
-                },
-                {
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-                }
-            };
-            static const unsigned char kat_comp[5][48] = {
-                {
-                    0xf3, 0x79, 0xf0, 0xa5, 0x06, 0xea, 0xd3, 0xe0, 0x8c, 0x43, 0x92, 0x21,
-                    0x12, 0x3e, 0x68, 0xfa, 0xb0, 0x2a, 0x33, 0xaa, 0x8e, 0x7c, 0x5e, 0x86,
-                    0x23, 0x99, 0x0d, 0xe7, 0xcf, 0x01, 0x1b, 0x45, 0x1f, 0x47, 0x0a, 0xfd,
-                    0xba, 0x83, 0x58, 0xbe, 0x92, 0xaf, 0xf0, 0xf4, 0xd4, 0xbe, 0x09, 0xb7
-                },
-                {
-                    0x0e, 0xeb, 0xc2, 0x47, 0xe8, 0x8e, 0x69, 0x4c, 0x64, 0x94, 0xd0, 0xc5,
-                    0x5f, 0xb4, 0x7d, 0xed, 0x82, 0x49, 0x1d, 0xef, 0x2b, 0x92, 0x10, 0x5a,
-                    0xdc, 0x5b, 0x62, 0xd9, 0x1a, 0xaf, 0x06, 0x2e, 0x4f, 0x2b, 0xde, 0x6d,
-                    0x6c, 0x26, 0x0f, 0x80, 0x42, 0x0e, 0xa2, 0x92, 0x01, 0x39, 0x53, 0x9f
-                },
-                {
-                    0x37, 0x99, 0xd0, 0x32, 0x2e, 0x78, 0xc2, 0x3b, 0xce, 0xd3, 0xdc, 0xd0,
-                    0x3c, 0x6f, 0xec, 0xad, 0xe6, 0xf7, 0x81, 0xcb, 0xd5, 0x25, 0x36, 0x19,
-                    0x54, 0x56, 0x0d, 0x20, 0xa6, 0x8c, 0xda, 0x15, 0x3d, 0x73, 0xfb, 0xc4,
-                    0x3b, 0xcd, 0xd4, 0x7f, 0xd5, 0x9a, 0xec, 0x21, 0x91, 0x06, 0xba, 0x12
-                },
-                {
-                    0xdb, 0x0f, 0x15, 0xe0, 0xc8, 0xe6, 0x8b, 0x52, 0x8c, 0x09, 0xeb, 0x0c,
-                    0xbc, 0xe0, 0x88, 0x41, 0xad, 0xa0, 0xc1, 0x62, 0xd0, 0x68, 0xcd, 0x71,
-                    0xa3, 0x48, 0x36, 0x23, 0x30, 0x91, 0x8c, 0x59, 0x31, 0xb2, 0x40, 0xb9,
-                    0x99, 0x06, 0x58, 0x36, 0xaa, 0x72, 0x28, 0xc4, 0x7f, 0xe7, 0x15, 0x8f
-                },
-                {
-                    0x6e, 0x34, 0xb8, 0x49, 0x36, 0x45, 0xd5, 0xf1, 0xbc, 0xb8, 0x68, 0x33,
-                    0x7c, 0xc2, 0xad, 0xef, 0x47, 0xf4, 0x65, 0x87, 0x13, 0xd0, 0x9f, 0x0e,
-                    0xdc, 0x1f, 0x82, 0xd2, 0x79, 0x7f, 0x9c, 0xe2, 0x06, 0xe3, 0xfb, 0x94,
-                    0xa3, 0x89, 0xbb, 0x1c, 0xb3, 0x15, 0x88, 0x9a, 0x5c, 0xb3, 0x1c, 0xf3
-                }
-            };
-#elif BK_CURVE == 511
-            static const unsigned char kat_ell[5][128] = {
-                {
-                    0xae, 0x19, 0x18, 0xc7, 0x47, 0xbf, 0x81, 0x1f, 0x65, 0xbc, 0x55, 0xab,
-                    0x3c, 0xf0, 0xd1, 0x61, 0xd0, 0x1d, 0x4a, 0x51, 0xed, 0x85, 0x1d, 0x21,
-                    0xf1, 0xa4, 0x43, 0x44, 0x11, 0xf9, 0x5c, 0x53, 0xae, 0x19, 0x18, 0xc7,
-                    0x47, 0xbf, 0x81, 0x1f, 0x65, 0xbc, 0x55, 0xab, 0x3c, 0xf0, 0xd1, 0x61,
-                    0xd0, 0x1d, 0x4a, 0x51, 0xed, 0x85, 0x1d, 0x21, 0xf1, 0xa4, 0x43, 0x44,
-                    0x11, 0xf9, 0x5c, 0x53, 0xb6, 0x79, 0x65, 0x3f, 0xfe, 0x35, 0x79, 0x8b,
-                    0x92, 0x19, 0x50, 0x65, 0x5d, 0x58, 0xaf, 0x36, 0xf7, 0x0b, 0x3d, 0x86,
-                    0xcc, 0xd8, 0x20, 0xc9, 0xcf, 0x18, 0x87, 0x07, 0x09, 0x55, 0xd3, 0xf1,
-                    0xb6, 0x79, 0x65, 0x3f, 0xfe, 0x35, 0x79, 0x8b, 0x92, 0x19, 0x50, 0x65,
-                    0x5d, 0x58, 0xaf, 0x36, 0xf7, 0x0b, 0x3d, 0x86, 0xcc, 0xd8, 0x20, 0xc9,
-                    0xcf, 0x18, 0x87, 0x07, 0x09, 0x55, 0xd3, 0xf1
-                },
-                {
-                    0xf7, 0x1b, 0x7b, 0xad, 0xee, 0xc2, 0x72, 0x57, 0x9a, 0x95, 0x62, 0xd4,
-                    0x8f, 0x99, 0x5b, 0xaa, 0xbe, 0x64, 0x36, 0x86, 0x74, 0xef, 0xc0, 0x36,
-                    0xb1, 0x21, 0xff, 0xed, 0x5c, 0x64, 0x50, 0x96, 0xf7, 0x1b, 0x7b, 0xad,
-                    0xee, 0xc2, 0x72, 0x57, 0x9a, 0x95, 0x62, 0xd4, 0x8f, 0x99, 0x5b, 0xaa,
-                    0xbe, 0x64, 0x36, 0x86, 0x74, 0xef, 0xc0, 0x36, 0xb1, 0x21, 0xff, 0xed,
-                    0x5c, 0x64, 0x50, 0x96, 0xdd, 0xd8, 0x46, 0x7c, 0x4b, 0x1a, 0x74, 0x9c,
-                    0x51, 0x10, 0xee, 0x73, 0xc8, 0xff, 0x8f, 0xf5, 0x89, 0x1a, 0xfb, 0x72,
-                    0xe9, 0x41, 0x79, 0x87, 0x5d, 0xf0, 0x4a, 0x7d, 0x18, 0xce, 0x53, 0x4d,
-                    0xdd, 0xd8, 0x46, 0x7c, 0x4b, 0x1a, 0x74, 0x9c, 0x51, 0x10, 0xee, 0x73,
-                    0xc8, 0xff, 0x8f, 0xf5, 0x89, 0x1a, 0xfb, 0x72, 0xe9, 0x41, 0x79, 0x87,
-                    0x5d, 0xf0, 0x4a, 0x7d, 0x18, 0xce, 0x53, 0x4d
-                },
-                {
-                    0xcb, 0x3a, 0x46, 0xeb, 0x53, 0xf0, 0xa3, 0xff, 0x66, 0x3b, 0x33, 0x56,
-                    0xc9, 0x37, 0x26, 0xea, 0x8f, 0x2f, 0xd1, 0xf4, 0xf1, 0x25, 0x00, 0x9b,
-                    0x3e, 0x5a, 0xa0, 0x02, 0x6e, 0xb8, 0x95, 0x8a, 0xcb, 0x3a, 0x46, 0xeb,
-                    0x53, 0xf0, 0xa3, 0xff, 0x66, 0x3b, 0x33, 0x56, 0xc9, 0x37, 0x26, 0xea,
-                    0x8f, 0x2f, 0xd1, 0xf4, 0xf1, 0x25, 0x00, 0x9b, 0x3e, 0x5a, 0xa0, 0x02,
-                    0x6e, 0xb8, 0x95, 0x8a, 0x2d, 0xb7, 0xbc, 0xb0, 0x6b, 0x1b, 0x25, 0xc8,
-                    0x80, 0x1b, 0x9d, 0x09, 0x14, 0xcf, 0x9f, 0xc4, 0xf9, 0x52, 0x00, 0xe9,
-                    0x41, 0xf0, 0x42, 0xa0, 0x94, 0x63, 0xd9, 0xaf, 0xf1, 0x64, 0xb3, 0x3c,
-                    0x2d, 0xb7, 0xbc, 0xb0, 0x6b, 0x1b, 0x25, 0xc8, 0x80, 0x1b, 0x9d, 0x09,
-                    0x14, 0xcf, 0x9f, 0xc4, 0xf9, 0x52, 0x00, 0xe9, 0x41, 0xf0, 0x42, 0xa0,
-                    0x94, 0x63, 0xd9, 0xaf, 0xf1, 0x64, 0xb3, 0x3c
-                },
-                {
-                    0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xfc, 0x09, 0xd6, 0x9e, 0x86, 0xab, 0xba, 0x94, 0x3e, 0x15, 0x58, 0x40,
-                    0xea, 0xe8, 0xa0, 0xc6, 0xa3, 0x1d, 0xb5, 0x28, 0x6f, 0x0d, 0x69, 0x48,
-                    0xd8, 0xfd, 0x58, 0x7e, 0x39, 0x4c, 0xb3, 0x5c, 0x86, 0x21, 0xf3, 0xd2,
-                    0x35, 0xd6, 0x8e, 0x43, 0xfd, 0xa8, 0xe3, 0x5d, 0x43, 0xe7, 0xad, 0xca,
-                    0xcb, 0xb5, 0x37, 0x2a, 0x31, 0x7d, 0x62, 0x0a, 0xa5, 0x49, 0x5c, 0x65,
-                    0xca, 0xc9, 0x6e, 0xc0, 0x08, 0x8e, 0xf8, 0x67
-                },
-                {
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-                }
-            };
-            static const unsigned char kat_comp[5][64] = {
-                {
-                    0x29, 0x55, 0xdb, 0x2c, 0x68, 0x1c, 0x3f, 0x70, 0x8e, 0x57, 0xd4, 0x22,
-                    0x1d, 0x34, 0x89, 0x64, 0x19, 0xde, 0x37, 0xa6, 0xf1, 0xf7, 0xb0, 0x6f,
-                    0x68, 0xef, 0x4e, 0x16, 0x39, 0x99, 0x42, 0xe8, 0x8a, 0xb6, 0x2e, 0xdc,
-                    0x47, 0xe7, 0xb6, 0x56, 0x37, 0xf6, 0xbe, 0x93, 0x74, 0xe1, 0xaf, 0xc3,
-                    0xf8, 0xf4, 0x31, 0x18, 0xe4, 0xb2, 0x3b, 0x21, 0xdc, 0x58, 0x8e, 0x7b,
-                    0xe5, 0x9a, 0x71, 0xbd
-                },
-                {
-                    0x7b, 0x23, 0xcf, 0x51, 0x43, 0x68, 0xce, 0xc6, 0x15, 0x12, 0xf7, 0xdb,
-                    0x07, 0x23, 0xc8, 0x19, 0xa5, 0x02, 0xff, 0xd6, 0x14, 0xdc, 0xf2, 0x75,
-                    0x9e, 0x85, 0xa8, 0x27, 0x38, 0x37, 0x99, 0xef, 0x9d, 0x55, 0x75, 0xb5,
-                    0x57, 0x54, 0x28, 0x32, 0xef, 0xff, 0x6a, 0xbb, 0x27, 0xb3, 0x0f, 0x42,
-                    0x26, 0x81, 0x23, 0x5b, 0xf7, 0x05, 0xb2, 0xb3, 0xb0, 0x2a, 0xac, 0x84,
-                    0xca, 0xfd, 0x1e, 0x98
-                },
-                {
-                    0x7a, 0x28, 0x51, 0xb4, 0xc1, 0x9d, 0x20, 0x55, 0xc4, 0xca, 0x70, 0xf1,
-                    0x97, 0xda, 0x72, 0xd5, 0x87, 0x2e, 0x97, 0xcf, 0x56, 0xe7, 0xe8, 0xd4,
-                    0x4e, 0x62, 0x45, 0xbf, 0x24, 0x5c, 0x4b, 0x10, 0x0e, 0xf5, 0xbc, 0x5f,
-                    0x0b, 0xf3, 0x51, 0x5f, 0xa8, 0xc3, 0x58, 0x6f, 0x21, 0x2f, 0xf6, 0xfc,
-                    0x27, 0xe6, 0x8d, 0xdd, 0x2a, 0x29, 0x3a, 0xd0, 0xe6, 0x44, 0xd3, 0x87,
-                    0x75, 0xb2, 0xc5, 0x48
-                },
-                {
-                    0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                    0xfe, 0x04, 0xeb, 0x53
-                },
-                {
-                    0x5d, 0xb0, 0x5b, 0x6b, 0xe3, 0xf3, 0x69, 0xa2, 0x26, 0x0d, 0x1a, 0xa9,
-                    0x4f, 0xf5, 0x0e, 0x17, 0x25, 0x44, 0x06, 0x2d, 0x17, 0xc6, 0x31, 0x16,
-                    0x24, 0xb1, 0x51, 0xb2, 0x39, 0xa4, 0x9d, 0xd5, 0x80, 0x6b, 0x5f, 0x05,
-                    0xfc, 0x85, 0x02, 0x56, 0x4c, 0x8c, 0x0a, 0x99, 0xe7, 0xb2, 0x32, 0x1f,
-                    0xd1, 0xce, 0x05, 0xf0, 0x0b, 0xbf, 0x38, 0x0d, 0x4e, 0xbd, 0x7f, 0xa5,
-                    0x3e, 0x92, 0xf7, 0xfc
-                }
-            };
-#endif
             for (k = 0; k < 5; k++) {
                 unsigned char ser[BK_L];
                 size_t ser_len = sizeof(ser);
-                CHECK_T(BK_FN(ellswift_decode)(ctx, &pk_dec, kat_ell[k]) == 1, "ell kat decode", k);
+                CHECK_T(BK_FN(ellswift_decode)(ctx, &pk_dec, td_ell_in[k]) == 1, "ell kat decode", k);
                 CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, ser, &ser_len, &pk_dec, BK_EC_COMPRESSED) == 1, "ell kat ser", k);
-                CHECK_T(memcmp(ser, kat_comp[k], BK_L) == 0, "ell kat exact match", k);
+                CHECK_T(memcmp(ser, td_ell_dec[k], BK_L) == 0, "ell kat exact match", k);
             }
         }
         /* Find small u >= 1 with -(u^3 + B) square so u^3 + B + t^2 == 0 triggers t -> 2t. */
@@ -4180,7 +4056,7 @@ static void test_ellswift_api(void) {
             int found = 0;
             for (k = 1; k < 100 && !found; k++) {
                 secp256k1_fe u_fe, g_fe, t_fe;
-                secp256k1_fe_set_int(&u_fe, k);
+                secp256k1_fe_set_int_unchecked(&u_fe, k);
                 secp256k1_fe_sqr(&g_fe, &u_fe);
                 secp256k1_fe_mul(&g_fe, &g_fe, &u_fe);
                 secp256k1_fe_add_int(&g_fe, SECP256K1_B);
@@ -4209,7 +4085,7 @@ static void test_ellswift_api(void) {
         for (i = 1; i <= 40; i++) {
             secp256k1_fe u, ts[8];
             int ok[8], c, c2;
-            secp256k1_fe_set_int(&u, i * 7 + 3);
+            secp256k1_fe_set_int_unchecked(&u, i * 7 + 3);
             for (c = 0; c < 8; c++) {
                 ok[c] = bk_ellswift_xswiftec_inv_var(&ts[c], &x, &u, c);
                 if (ok[c]) {
@@ -4293,10 +4169,19 @@ static void test_ellswift_api(void) {
         secp256k1_sha256_finalize(secp256k1_get_hash_context(ctx), &sha, sec_ref);
         CHECK_T(memcmp(sec_a, sec_ref, 32) == 0, "xdh prefix exact match", 0);
 
-        /* Direct function pointer calls (without ctx). */
+        /* Direct function pointer calls (without ctx) + independent Python XDH KATs (I-1). */
         CHECK_T(BK_FN(ellswift_xdh_hash_function_bip324)(sec_b, raw_x_a, ell_a, ell_b, NULL) == 1 && memcmp(sec_b, sec_bip324_ref, 32) == 0, "xdh direct bip324", 0);
         CHECK_T(BK_FN(ellswift_xdh_hash_function_prefix)(sec_b, raw_x_a, ell_a, ell_b, prefix64) == 1 && memcmp(sec_b, sec_ref, 32) == 0, "xdh direct prefix", 0);
         CHECK_T(BK_FN(ellswift_xdh_hash_function_prefix)(sec_b, raw_x_a, ell_a, ell_b, NULL) == 0, "xdh prefix null data fails", 0);
+        {
+            unsigned char kat_raw_x[BK_L], kat_sec[32];
+            CHECK_T(BK_FN(ellswift_xdh)(ctx, kat_raw_x, td_ell_xdh_ell_a, td_ell_xdh_ell_b, td_ell_xdh_sk_a, 0, test_ellswift_xdh_raw_x, NULL) == 1, "xdh kat raw_x", 0);
+            CHECK_T(memcmp(kat_raw_x, td_ell_xdh_raw_x, BK_L) == 0, "xdh kat raw_x exact", 0);
+            CHECK_T(BK_FN(ellswift_xdh)(ctx, kat_sec, td_ell_xdh_ell_a, td_ell_xdh_ell_b, td_ell_xdh_sk_a, 0, BK_FN(ellswift_xdh_hash_function_bip324), NULL) == 1, "xdh kat bip324", 0);
+            CHECK_T(memcmp(kat_sec, td_ell_xdh_bip324, 32) == 0, "xdh kat bip324 exact", 0);
+            CHECK_T(BK_FN(ellswift_xdh)(ctx, kat_sec, td_ell_xdh_ell_a, td_ell_xdh_ell_b, td_ell_xdh_sk_a, 0, BK_FN(ellswift_xdh_hash_function_prefix), (void *)td_ell_xdh_prefix64) == 1, "xdh kat prefix", 0);
+            CHECK_T(memcmp(kat_sec, td_ell_xdh_prefix, 32) == 0, "xdh kat prefix exact", 0);
+        }
 
         /* Custom SHA-256 compression callback is honored across encode, create, xdh. */
         {
@@ -4450,113 +4335,10 @@ static void test_silentpayments_api(void) {
     c_scan[0] &= 0x3f;
     c_spend[0] &= 0x3f;
 
-    /* 1. Independent Python-generated KATs (1 seckey + 1 odd-y keypair input,
-     *    2 outputs for Bob: k=0 unlabeled + k=1 labeled with m=1, plus
-     *    spending verification via bip-bk-schnorr if enabled). */
+    /* 1. Independent Python-generated KATs from bk/tools/gen_moduledata.py
+     *    (1 seckey + 1 odd-y keypair input, 2 outputs for Bob: k=0 unlabeled +
+     *    k=1 labeled with m=1, plus spending verification via bip-bk-schnorr if enabled). */
     {
-#if BK_CURVE == 383
-        static const unsigned char kat_a2[48] = {
-            0x78, 0xe7, 0xd6, 0xc5, 0xb4, 0xa3, 0x92, 0x81, 0x70, 0x5f, 0x4e, 0x3d,
-            0x2c, 0x1b, 0x0a, 0xf9, 0xe8, 0xd7, 0xc6, 0xb5, 0xa4, 0x93, 0x82, 0x6f,
-            0xfd, 0x8b, 0x9d, 0x65, 0x3c, 0x9b, 0x28, 0xca, 0xae, 0x7a, 0x92, 0xaa,
-            0xbe, 0xe8, 0xa2, 0xd9, 0x6d, 0x8f, 0x3f, 0x6f, 0x25, 0xd6, 0x16, 0x05
-        };
-        static const unsigned char kat_lbl_tw[48] = {
-            0x0a, 0x1e, 0x13, 0x40, 0x3f, 0x9c, 0x83, 0x48, 0x84, 0xcc, 0xf2, 0xf3,
-            0x36, 0x38, 0xaa, 0xba, 0x66, 0xc7, 0xf7, 0x79, 0x22, 0xd9, 0xa1, 0xb3,
-            0x01, 0x7c, 0xee, 0xdf, 0x5d, 0x3e, 0x83, 0x82, 0xf5, 0x8b, 0x0a, 0xac,
-            0xb7, 0x68, 0x3e, 0xe2, 0x8a, 0xea, 0x2d, 0x1d, 0x9d, 0xa3, 0x80, 0x52
-        };
-        static const unsigned char kat_lbl_ser[48] = {
-            0x74, 0xc2, 0xda, 0xae, 0xbb, 0x19, 0x02, 0x8d, 0x55, 0xc1, 0x30, 0xf3,
-            0x04, 0xb7, 0x29, 0xca, 0x04, 0x2c, 0x35, 0x94, 0xc6, 0xf7, 0x97, 0xc0,
-            0xd5, 0x68, 0xd1, 0xf3, 0x01, 0x81, 0x34, 0x5f, 0x8f, 0x57, 0x88, 0xeb,
-            0x95, 0x1e, 0x61, 0x50, 0x14, 0xb8, 0x00, 0x18, 0x47, 0x23, 0xe4, 0xd1
-        };
-        static const unsigned char kat_out0[48] = {
-            0xd2, 0x83, 0x7c, 0x8d, 0xea, 0x46, 0x3f, 0x20, 0x33, 0xa2, 0xc3, 0x60,
-            0xbe, 0xea, 0x7f, 0x29, 0x1f, 0x20, 0xe2, 0x1b, 0x51, 0xcb, 0xef, 0xb3,
-            0xe1, 0x1c, 0xa8, 0xdf, 0xd8, 0x93, 0xa4, 0x26, 0xe3, 0xb9, 0x37, 0xc3,
-            0x94, 0x08, 0x4f, 0xcb, 0xcb, 0xe0, 0xf0, 0x24, 0x4d, 0xd5, 0x2f, 0xb3
-        };
-        static const unsigned char kat_out1[48] = {
-            0x6c, 0x00, 0xbc, 0x25, 0xb6, 0xfd, 0xb5, 0xfc, 0x11, 0x6d, 0x9d, 0x64,
-            0xde, 0xac, 0x24, 0x85, 0xc3, 0x1b, 0x19, 0xf0, 0x59, 0x5d, 0xaa, 0xfa,
-            0x57, 0x0f, 0xc2, 0xbf, 0xf1, 0x17, 0x3a, 0x36, 0xa8, 0x7b, 0xef, 0x89,
-            0xcd, 0xb2, 0x74, 0xf1, 0x95, 0x65, 0xd7, 0xb7, 0x03, 0x30, 0x1f, 0x76
-        };
-        static const unsigned char kat_tw0[48] = {
-            0x4c, 0xbf, 0xdc, 0xfa, 0xa6, 0x2e, 0xb9, 0x9b, 0x7a, 0xc6, 0xe0, 0xa5,
-            0x93, 0x8f, 0xcb, 0x30, 0x91, 0x6d, 0xe3, 0xcd, 0x6e, 0x57, 0x29, 0xfe,
-            0xbe, 0x49, 0x02, 0xe0, 0xc3, 0x65, 0xb9, 0xd8, 0x69, 0x71, 0xa1, 0x64,
-            0xd9, 0xd9, 0x05, 0x1f, 0x6a, 0x7e, 0xaf, 0x3c, 0xde, 0x28, 0xfc, 0x38
-        };
-        static const unsigned char kat_tw1[48] = {
-            0x7b, 0xb3, 0xac, 0x3d, 0x00, 0x21, 0x85, 0xce, 0x6e, 0x01, 0x9d, 0x11,
-            0xde, 0x15, 0x76, 0xba, 0xcf, 0xf7, 0xad, 0x48, 0xee, 0x85, 0xc2, 0x38,
-            0xaa, 0x82, 0x41, 0xb8, 0x42, 0x09, 0xd3, 0x0f, 0xde, 0xf4, 0xaf, 0x45,
-            0x5d, 0xea, 0x0b, 0xb8, 0xb8, 0x48, 0xa4, 0xad, 0x5d, 0x9a, 0x8f, 0x26
-        };
-#elif BK_CURVE == 511
-        static const unsigned char kat_a2[64] = {
-            0x78, 0xe7, 0xd6, 0xc5, 0xb4, 0xa3, 0x92, 0x81, 0x70, 0x5f, 0x4e, 0x3d,
-            0x2c, 0x1b, 0x0a, 0xf9, 0xe8, 0xd7, 0xc6, 0xb5, 0xa4, 0x93, 0x82, 0x71,
-            0x60, 0x4f, 0x3e, 0x2d, 0x1c, 0x0b, 0xfa, 0xe9, 0x43, 0x59, 0x46, 0xe6,
-            0x50, 0x7f, 0x49, 0xa6, 0x82, 0xf9, 0xe6, 0xf6, 0x08, 0x68, 0xeb, 0x27,
-            0x1c, 0xbf, 0x67, 0x2b, 0x2d, 0x49, 0x70, 0x05, 0x71, 0x29, 0xd9, 0xc8,
-            0x58, 0xa9, 0x47, 0x33
-        };
-        static const unsigned char kat_lbl_tw[64] = {
-            0x7b, 0xb1, 0xc4, 0x4a, 0x9c, 0x9e, 0x76, 0x65, 0xa3, 0x99, 0x91, 0x87,
-            0xd6, 0x12, 0xf1, 0x7e, 0xe7, 0x63, 0x43, 0x1b, 0xae, 0x59, 0x44, 0x33,
-            0x4b, 0x75, 0x97, 0xca, 0x6a, 0x9d, 0x3c, 0xc7, 0xc7, 0xdd, 0x70, 0x48,
-            0x64, 0x41, 0x33, 0xab, 0x83, 0xbe, 0x1b, 0x32, 0x88, 0x81, 0x6a, 0x7d,
-            0x47, 0x60, 0xc3, 0xbf, 0xfc, 0x5a, 0x30, 0x1b, 0x52, 0xe6, 0xf5, 0x40,
-            0x6b, 0x5b, 0x1a, 0x7d
-        };
-        static const unsigned char kat_lbl_ser[64] = {
-            0xdd, 0xad, 0xf5, 0x1a, 0x1c, 0x57, 0xe6, 0x9c, 0x3d, 0x1b, 0x86, 0x7c,
-            0xb2, 0x49, 0xf6, 0x0e, 0x35, 0x0f, 0xce, 0xb9, 0xa2, 0x80, 0x31, 0x9b,
-            0xfa, 0x27, 0x33, 0x2e, 0xac, 0x1a, 0xaf, 0x9d, 0xc1, 0x17, 0x09, 0x16,
-            0xd8, 0x69, 0xeb, 0x6f, 0x7d, 0x9a, 0xbd, 0xe2, 0xdc, 0x66, 0x21, 0xa1,
-            0x0f, 0xeb, 0xd8, 0xff, 0x05, 0x13, 0x15, 0xf3, 0xc0, 0x5d, 0x2a, 0xbc,
-            0x72, 0x46, 0x5f, 0x2b
-        };
-        static const unsigned char kat_out0[64] = {
-            0x7e, 0x0b, 0x45, 0x8a, 0x11, 0x94, 0x25, 0x25, 0x73, 0xbb, 0x63, 0x75,
-            0x93, 0x57, 0x6c, 0xa9, 0x3b, 0x76, 0xa7, 0x35, 0xea, 0x95, 0x5e, 0xc4,
-            0x0e, 0xe1, 0xf3, 0x11, 0x9c, 0x00, 0xc3, 0x19, 0x49, 0xa0, 0x78, 0xee,
-            0x95, 0x60, 0x0d, 0x58, 0xb8, 0xfe, 0x2a, 0xb2, 0x88, 0xc0, 0x4a, 0xae,
-            0x9f, 0xd5, 0x73, 0x76, 0x76, 0x21, 0x01, 0x50, 0xaf, 0x68, 0xce, 0x10,
-            0x6a, 0x1c, 0x49, 0xdb
-        };
-        static const unsigned char kat_out1[64] = {
-            0xa3, 0x5f, 0xf6, 0xaa, 0x40, 0x46, 0x5c, 0x58, 0xd5, 0xd2, 0xf8, 0xd1,
-            0xf7, 0x34, 0xea, 0xcb, 0x91, 0x7b, 0xfb, 0x77, 0xaa, 0x39, 0xa4, 0x98,
-            0x8f, 0x09, 0xdd, 0x78, 0x8b, 0x9c, 0xcd, 0x20, 0x5a, 0x9e, 0xa9, 0xc1,
-            0x61, 0x5f, 0x86, 0xde, 0x88, 0xf2, 0x6e, 0x36, 0x68, 0x5e, 0x38, 0x0d,
-            0x69, 0x4f, 0x2b, 0xb2, 0x15, 0x1a, 0x58, 0x79, 0x7a, 0x49, 0xdf, 0x14,
-            0x1c, 0x42, 0xa7, 0x53
-        };
-        static const unsigned char kat_tw0[64] = {
-            0x4e, 0xc9, 0x6c, 0x42, 0xa2, 0xac, 0xff, 0x9a, 0x15, 0x87, 0x29, 0x12,
-            0x24, 0xd5, 0x98, 0xfa, 0x9b, 0x68, 0x47, 0x05, 0x15, 0xc5, 0xb7, 0xac,
-            0xb4, 0xb4, 0xf7, 0x1a, 0xc4, 0x4c, 0xca, 0xb9, 0x83, 0x4d, 0x8d, 0xf7,
-            0x30, 0xb6, 0x72, 0x72, 0x9f, 0x9d, 0xbc, 0xb3, 0xb2, 0xb4, 0xc2, 0x60,
-            0x30, 0x3d, 0x82, 0xd1, 0x49, 0xfc, 0xac, 0x9e, 0xf5, 0x4c, 0x0f, 0x1f,
-            0xa2, 0x46, 0x5d, 0xfe
-        };
-        static const unsigned char kat_tw1[64] = {
-            0x53, 0x26, 0x1c, 0x68, 0x56, 0xe4, 0x5d, 0x8f, 0xe5, 0x10, 0x54, 0x07,
-            0xa3, 0x81, 0x78, 0xd6, 0xdd, 0x07, 0xf6, 0x25, 0xe1, 0x22, 0xe8, 0xb7,
-            0x4c, 0xdd, 0x38, 0x50, 0x22, 0x92, 0x6e, 0x8a, 0x0b, 0xe3, 0x1a, 0xbd,
-            0x42, 0xd0, 0x9d, 0x0f, 0x15, 0x2f, 0xb5, 0x9f, 0x8d, 0x20, 0xf4, 0xd9,
-            0xfb, 0xdc, 0x6f, 0xf7, 0xff, 0x09, 0x96, 0x31, 0xea, 0xe5, 0x66, 0x55,
-            0x79, 0x31, 0x5c, 0x36
-        };
-#else
-#error "unsupported BK_CURVE"
-#endif
         BK_SP_LABEL lbl, lbl_parsed;
         BK_PUBKEY pk_b_spend_lbl, gen_outs[2], out_check;
         BK_PUBKEY *gen_out_ptrs[2];
@@ -4574,7 +4356,7 @@ static void test_silentpayments_api(void) {
         size_t ser_len = sizeof(ser);
         uint32_t n_found = 0;
 
-        memcpy(a2, kat_a2, BK_L);
+        memcpy(a2, td_sp_a2, BK_L);
         CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk_a1, a1) == 1, "sp pk a1", 0);
         CHECK_T(BK_FN(ec_pubkey_create)(ctx, &pk_a2, a2) == 1, "sp pk a2", 0);
         CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, ser, &ser_len, &pk_a2, BK_EC_COMPRESSED) == 1, "sp ser a2", 0);
@@ -4588,12 +4370,12 @@ static void test_silentpayments_api(void) {
 
         /* Label m = 1 creation, serialization/parsing, and labeled spend pubkey. */
         CHECK_T(BK_FN(silentpayments_recipient_label_create)(ctx, &lbl, lbl_tw, b_scan, 1) == 1, "sp kat lbl create", 0);
-        CHECK_T(memcmp(lbl_tw, kat_lbl_tw, BK_L) == 0, "sp kat lbl_tw exact", 0);
+        CHECK_T(memcmp(lbl_tw, td_sp_lbl_tw, BK_L) == 0, "sp kat lbl_tw exact", 0);
         CHECK_T(BK_FN(silentpayments_recipient_label_serialize)(ctx, lbl_ser, &lbl) == 1, "sp kat lbl ser", 0);
-        CHECK_T(memcmp(lbl_ser, kat_lbl_ser, BK_L) == 0, "sp kat lbl_ser exact", 0);
+        CHECK_T(memcmp(lbl_ser, td_sp_lbl_ser, BK_L) == 0, "sp kat lbl_ser exact", 0);
         CHECK_T(BK_FN(silentpayments_recipient_label_parse)(ctx, &lbl_parsed, lbl_ser) == 1, "sp kat lbl parse", 0);
         CHECK_T(BK_FN(silentpayments_recipient_label_serialize)(ctx, ser, &lbl_parsed) == 1, "sp kat lbl reser", 0);
-        CHECK_T(memcmp(ser, kat_lbl_ser, BK_L) == 0, "sp kat lbl roundtrip", 0);
+        CHECK_T(memcmp(ser, td_sp_lbl_ser, BK_L) == 0, "sp kat lbl roundtrip", 0);
         CHECK_T(BK_FN(silentpayments_recipient_create_labeled_spend_pubkey)(ctx, &pk_b_spend_lbl, &pk_b_spend, &lbl) == 1, "sp kat lbl spend", 0);
 
         /* Sender creates 2 outputs using seckey a1 + odd-y keypair a2. */
@@ -4606,10 +4388,10 @@ static void test_silentpayments_api(void) {
 
         ser_len = sizeof(ser);
         CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, ser, &ser_len, &gen_outs[0], BK_EC_COMPRESSED) == 1, "sp kat ser out0", 0);
-        CHECK_T(memcmp(ser, kat_out0, BK_L) == 0, "sp kat out0 exact", 0);
+        CHECK_T(memcmp(ser, td_sp_out0, BK_L) == 0, "sp kat out0 exact", 0);
         ser_len = sizeof(ser);
         CHECK_T(BK_FN(ec_pubkey_serialize)(ctx, ser, &ser_len, &gen_outs[1], BK_EC_COMPRESSED) == 1, "sp kat ser out1", 0);
-        CHECK_T(memcmp(ser, kat_out1, BK_L) == 0, "sp kat out1 exact", 0);
+        CHECK_T(memcmp(ser, td_sp_out1, BK_L) == 0, "sp kat out1 exact", 0);
 
         /* Recipient builds prevouts_summary and scans tx_outputs (in reverse order!). */
         prev_pks[0] = &pk_a1; prev_pks[1] = &pk_a2;
@@ -4624,13 +4406,13 @@ static void test_silentpayments_api(void) {
         CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, found_ptrs, &n_found, tx_outs, 2, b_scan, &summary, &pk_b_spend, test_sp_label_lookup, &cache) == 1, "sp kat scan", 0);
         CHECK_T(n_found == 2, "sp kat n_found==2", 0);
         CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &found[0].output, &gen_outs[0]) == 0, "sp kat found0 pk", 0);
-        CHECK_T(memcmp(found[0].tweak, kat_tw0, BK_L) == 0, "sp kat found0 tw exact", 0);
+        CHECK_T(memcmp(found[0].tweak, td_sp_tw0, BK_L) == 0, "sp kat found0 tw exact", 0);
         CHECK_T(found[0].found_with_label == 0, "sp kat found0 unlabeled", 0);
         CHECK_T(BK_FN(ec_pubkey_cmp)(ctx, &found[1].output, &gen_outs[1]) == 0, "sp kat found1 pk", 0);
-        CHECK_T(memcmp(found[1].tweak, kat_tw1, BK_L) == 0, "sp kat found1 tw exact", 0);
+        CHECK_T(memcmp(found[1].tweak, td_sp_tw1, BK_L) == 0, "sp kat found1 tw exact", 0);
         CHECK_T(found[1].found_with_label == 1, "sp kat found1 labeled", 0);
         CHECK_T(BK_FN(silentpayments_recipient_label_serialize)(ctx, ser, &found[1].label) == 1, "sp kat found1 lbl ser", 0);
-        CHECK_T(memcmp(ser, kat_lbl_ser, BK_L) == 0, "sp kat found1 lbl exact", 0);
+        CHECK_T(memcmp(ser, td_sp_lbl_ser, BK_L) == 0, "sp kat found1 lbl exact", 0);
 
         /* Verify spending: spend_sk + tweak matches found[i].output and signs valid Schnorr sig. */
         for (i = 0; i < 2; i++) {
@@ -4690,7 +4472,7 @@ static void test_silentpayments_api(void) {
 
             test_sha256_count = 0;
             CHECK_T(BK_FN(silentpayments_recipient_label_create)(ctx_sha, &lbl_sha, lbl_tw_sha, b_scan, 1) == 1 && test_sha256_count > 0, "sp sha lbl", 0);
-            CHECK_T(memcmp(lbl_tw_sha, kat_lbl_tw, BK_L) == 0, "sp sha lbl exact", 0);
+            CHECK_T(memcmp(lbl_tw_sha, td_sp_lbl_tw, BK_L) == 0, "sp sha lbl exact", 0);
 
             test_sha256_count = 0;
             recip_ptrs[0] = &recips[0]; recip_ptrs[1] = &recips[1];
@@ -4702,7 +4484,7 @@ static void test_silentpayments_api(void) {
 
             test_sha256_count = 0;
             CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx_sha, f_sha_p, &nf_sha, tx_outs, 2, b_scan, &sum_sha, &pk_b_spend, test_sp_label_lookup, &cache) == 1 && test_sha256_count > 0, "sp sha scan", 0);
-            CHECK_T(nf_sha == 2 && memcmp(f_sha[0].tweak, kat_tw0, BK_L) == 0 && memcmp(f_sha[1].tweak, kat_tw1, BK_L) == 0, "sp sha scan exact", 0);
+            CHECK_T(nf_sha == 2 && memcmp(f_sha[0].tweak, td_sp_tw0, BK_L) == 0 && memcmp(f_sha[1].tweak, td_sp_tw1, BK_L) == 0, "sp sha scan exact", 0);
             BK_FN(context_destroy)(ctx_sha);
         }
     }
@@ -4983,6 +4765,15 @@ static void test_silentpayments_api(void) {
         CHECK_T(BK_FN(ec_seckey_negate)(ctx, neg_a1) == 1, "sp neg a1", 0);
         sks[0] = a1; sks[1] = neg_a1;
         CHECK_T(BK_FN(silentpayments_sender_create_outputs)(ctx, op, rp, 2, outpoint36, NULL, 0, sks, 2) == 0 && ecount == 0, "sp send sum=0", 0);
+        /* Mixed [valid, invalid] seckeys and [valid, invalid] prevout pubkeys must fail and clear outputs (K-2). */
+        sks[0] = a1; sks[1] = zero;
+        memset(o, 0xaa, sizeof(o));
+        CHECK_T(BK_FN(silentpayments_sender_create_outputs)(ctx, op, rp, 2, outpoint36, NULL, 0, sks, 2) == 0 && ecount == 0, "sp send mixed valid+zero sk", 0);
+        CHECK_T(memcmp(&o[0], &pk_invalid, sizeof(pk_invalid)) == 0 && memcmp(&o[1], &pk_invalid, sizeof(pk_invalid)) == 0, "sp send mixed clears outs", 0);
+        sks[0] = a1; sks[1] = order;
+        memset(o, 0xaa, sizeof(o));
+        CHECK_T(BK_FN(silentpayments_sender_create_outputs)(ctx, op, rp, 2, outpoint36, NULL, 0, sks, 2) == 0 && ecount == 0, "sp send mixed valid+order sk", 0);
+        CHECK_T(memcmp(&o[0], &pk_invalid, sizeof(pk_invalid)) == 0 && memcmp(&o[1], &pk_invalid, sizeof(pk_invalid)) == 0, "sp send mixed order clears outs", 0);
         sks[0] = a1;
 
         CHECK_T(BK_FN(silentpayments_recipient_label_create)(ctx, &lbl, lt, zero, 1) == 0 && ecount == 0, "sp lbl sk=0", 0);
@@ -5087,21 +4878,30 @@ static void test_silentpayments_api(void) {
         CHECK_T(BK_FN(silentpayments_recipient_prevouts_summary_create)(ctx, &sum_bad, outpoint36, prev_pks, 1) == 0 && ecount == 37, "arg ps elem null", 0);
         prev_pks[0] = &pk_invalid;
         CHECK_T(BK_FN(silentpayments_recipient_prevouts_summary_create)(ctx, &sum_bad, outpoint36, prev_pks, 1) == 0 && ecount == 38, "arg ps elem inv", 0);
+        /* Mixed [valid, invalid] prevout pubkeys triggers ARG_CHECK and clears summary (K-2). */
+        {
+            BK_SP_PREVOUTS_SUMMARY sum_zero;
+            memset(&sum_zero, 0, sizeof(sum_zero));
+            memset(&sum_bad, 0xaa, sizeof(sum_bad));
+            prev_pks[0] = &pk_a1; prev_pks[1] = &pk_invalid;
+            CHECK_T(BK_FN(silentpayments_recipient_prevouts_summary_create)(ctx, &sum_bad, outpoint36, prev_pks, 2) == 0 && ecount == 39, "arg ps mixed valid+inv", 0);
+            CHECK_T(memcmp(&sum_bad, &sum_zero, sizeof(sum_zero)) == 0, "arg ps mixed clears sum", 0);
+        }
         prev_pks[0] = &pk_a1;
 
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, NULL, &nf, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 39, "arg sc null found", 0);
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, NULL, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 40, "arg sc null nfound", 0);
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, NULL, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 41, "arg sc null txo", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, NULL, &nf, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 40, "arg sc null found", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, NULL, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 41, "arg sc null nfound", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, NULL, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 42, "arg sc null txo", 0);
         /* Empty tx_outputs returns 0 without aborting (even with NULL arrays; upstream d7821f4, e7bb011). */
         nf = 7;
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 0, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && nf == 0 && ecount == 41, "sc n=0 non-null returns 0", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 0, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && nf == 0 && ecount == 42, "sc n=0 non-null returns 0", 0);
         nf = 7;
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, NULL, &nf, NULL, 0, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && nf == 0 && ecount == 41, "sc n=0 null returns 0", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, NULL, &nf, NULL, 0, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && nf == 0 && ecount == 42, "sc n=0 null returns 0", 0);
         fp[0] = NULL;
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 42, "arg sc fp elem null", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 43, "arg sc fp elem null", 0);
         fp[0] = &f;
         tx_outs[0] = NULL;
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 43, "arg sc txo elem null", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 44, "arg sc txo elem null", 0);
         /* Verify ALL found_outputs slots are zeroed even when tx_outputs[0] is invalid. */
         {
             const BK_PUBKEY *tx_two[2];
@@ -5111,26 +4911,96 @@ static void test_silentpayments_api(void) {
             memset(f_two, 0xaa, sizeof(f_two));
             tx_two[0] = &pk_invalid; tx_two[1] = &pk_b_spend;
             fp_two[0] = &f_two[0];   fp_two[1] = &f_two[1];
-            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp_two, &nf, tx_two, 2, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 44, "arg sc txo elem inv", 0);
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp_two, &nf, tx_two, 2, b_scan, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 45, "arg sc txo elem inv", 0);
             CHECK_T(memcmp(&f_two[0], &f_zero, sizeof(f_zero)) == 0 && memcmp(&f_two[1], &f_zero, sizeof(f_zero)) == 0, "arg sc txo inv clears all", 0);
         }
         tx_outs[0] = &pk_b_spend;
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, NULL, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 45, "arg sc null sk", 0);
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, NULL, &pk_b_spend, NULL, NULL) == 0 && ecount == 46, "arg sc null sum", 0);
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum, NULL, NULL, NULL) == 0 && ecount == 47, "arg sc null spend", 0);
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum, &pk_invalid, NULL, NULL) == 0 && ecount == 48, "arg sc inv spend", 0);
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, &sum) == 0 && ecount == 49, "arg sc ctx w/o fn", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, NULL, &sum, &pk_b_spend, NULL, NULL) == 0 && ecount == 46, "arg sc null sk", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, NULL, &pk_b_spend, NULL, NULL) == 0 && ecount == 47, "arg sc null sum", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum, NULL, NULL, NULL) == 0 && ecount == 48, "arg sc null spend", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum, &pk_invalid, NULL, NULL) == 0 && ecount == 49, "arg sc inv spend", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum, &pk_b_spend, NULL, &sum) == 0 && ecount == 50, "arg sc ctx w/o fn", 0);
         /* Corrupted/tampered prevouts_summary bytes return 0 cleanly without invoking illegal_callback. */
         sum_bad = sum; sum_bad.data[0] ^= 0xff;
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc bad magic returns 0", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc bad magic returns 0", 0);
         sum_bad = sum; sum_bad.data[4] = 1;
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc bad reserved returns 0", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc bad reserved returns 0", 0);
         sum_bad = sum; memset(&sum_bad.data[5], 0, 2 * BK_L);
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc zero sum pk returns 0", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc zero sum pk returns 0", 0);
         sum_bad = sum; sum_bad.data[5] ^= 1; /* perturb stored point off-curve */
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc off-curve sum pk returns 0", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc off-curve sum pk returns 0", 0);
         sum_bad = sum; memset(&sum_bad.data[5 + 2 * BK_L], 0, BK_L);
-        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 49, "sc zero inhash returns 0", 0);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc zero inhash returns 0", 0);
+        /* Non-canonical coordinates (>= p or top bit set) must return 0 without VERIFY abort. */
+        sum_bad = sum; memset(&sum_bad.data[5], 0xff, 2 * BK_L);
+        CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc 0xff sum pk returns 0", 0);
+        {
+            secp256k1_ge_storage s_orig, s_tamper;
+            secp256k1_ge pt_small;
+            secp256k1_fe fx;
+            int k;
+            memcpy(&s_orig, &sum.data[5], sizeof(s_orig));
+            s_tamper = s_orig;
+#if defined(SECP256K1_WIDEMUL_INT64)
+            s_tamper.x.n[BK_FE_WORDS - 1] |= ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1)));
+#else
+            s_tamper.x.n[BK_FE_WORDS - 1] |= ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1)));
+#endif
+            sum_bad = sum; memcpy(&sum_bad.data[5], &s_tamper, sizeof(s_tamper));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc x|2^K sum pk returns 0", 0);
+
+            s_tamper = s_orig;
+#if defined(SECP256K1_WIDEMUL_INT64)
+            s_tamper.y.n[BK_FE_WORDS - 1] |= ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1)));
+#else
+            s_tamper.y.n[BK_FE_WORDS - 1] |= ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1)));
+#endif
+            sum_bad = sum; memcpy(&sum_bad.data[5], &s_tamper, sizeof(s_tamper));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc y|2^K sum pk returns 0", 0);
+
+            /* Construct a real on-curve point with x < BK_FE_C, then store x + p < 2^K. */
+            for (k = 1; k < 64; k++) {
+                secp256k1_fe_set_int_unchecked(&fx, k);
+                if (secp256k1_ge_set_xo_var(&pt_small, &fx, 0)) {
+                    secp256k1_fe_normalize_var(&pt_small.x);
+                    secp256k1_fe_normalize_var(&pt_small.y);
+                    break;
+                }
+            }
+            CHECK_T(k < 64, "sp small-x point found", 0);
+            secp256k1_ge_to_storage(&s_tamper, &pt_small);
+            {
+                unsigned int small_x = (unsigned int)s_tamper.x.n[0];
+#if defined(SECP256K1_WIDEMUL_INT64)
+                for (k = 0; k < BK_FE_WORDS - 1; k++) s_tamper.x.n[k] = 0xffffffffUL;
+                s_tamper.x.n[BK_FE_WORDS - 1] = ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1))) - 1;
+                s_tamper.x.n[0] -= (uint32_t)(BK_FE_C - 1 - small_x);
+#else
+                for (k = 0; k < BK_FE_WORDS - 1; k++) s_tamper.x.n[k] = UINT64_MAX;
+                s_tamper.x.n[BK_FE_WORDS - 1] = ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1))) - 1;
+                s_tamper.x.n[0] -= (uint64_t)(BK_FE_C - 1 - small_x);
+#endif
+            }
+            sum_bad = sum; memcpy(&sum_bad.data[5], &s_tamper, sizeof(s_tamper));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc x+p alias sum pk returns 0", 0);
+
+            /* Also test non-canonical y == p and y == p + 1 (< 2^K). */
+            s_tamper = s_orig;
+#if defined(SECP256K1_WIDEMUL_INT64)
+            for (k = 0; k < BK_FE_WORDS - 1; k++) s_tamper.y.n[k] = 0xffffffffUL;
+            s_tamper.y.n[BK_FE_WORDS - 1] = ((uint32_t)1 << (BK_FE_K - 32 * (BK_FE_WORDS - 1))) - 1;
+            s_tamper.y.n[0] -= (uint32_t)(BK_FE_C - 1);
+#else
+            for (k = 0; k < BK_FE_WORDS - 1; k++) s_tamper.y.n[k] = UINT64_MAX;
+            s_tamper.y.n[BK_FE_WORDS - 1] = ((uint64_t)1 << (BK_FE_K - 64 * (BK_FE_WORDS - 1))) - 1;
+            s_tamper.y.n[0] -= (uint64_t)(BK_FE_C - 1);
+#endif
+            sum_bad = sum; memcpy(&sum_bad.data[5], &s_tamper, sizeof(s_tamper));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc y==p sum pk returns 0", 0);
+            s_tamper.y.n[0] += 1;
+            sum_bad = sum; memcpy(&sum_bad.data[5], &s_tamper, sizeof(s_tamper));
+            CHECK_T(BK_FN(silentpayments_recipient_scan_outputs)(ctx, fp, &nf, tx_outs, 1, b_scan, &sum_bad, &pk_b_spend, NULL, NULL) == 0 && ecount == 50, "sc y==p+1 sum pk returns 0", 0);
+        }
 
         /* Deterministic zero-hash tests for the negligible-probability (< 2^-190)
          * hash-to-scalar failure cleanup paths via a local mock SHA-256 context. */
@@ -5363,14 +5233,14 @@ static void test_glv_hgcd_stress(void) {
         secp256k1_ge pk_ge, r_ge;
         secp256k1_scalar sk_d, s_val, e_sc, v_sc, w_sc;
         uint64_t v1[3], v2[3], u1[3], u2[3];
-        int tc;
+        int tc, struct_ok = 0, struct_fail = 0;
 
         secp256k1_gej_set_ge(&gj, &secp256k1_ge_const_g);
         test_rand_scalar_nonzero(&sk_d);
         secp256k1_ecmult(&pj, &gj, &secp256k1_scalar_zero, &sk_d);
         secp256k1_ge_set_gej_var(&pk_ge, &pj);
 
-        for (tc = 0; tc < 16 + test_count * 4; tc++) {
+        for (tc = 0; tc < 16 + 32 + test_count * 4; tc++) {
             secp256k1_scalar k_nonce, r1, r2, check_k;
             uint64_t ma[BK_SC_HALF_WORDS], mb[BK_SC_HALF_WORDS];
             int sa = 0, sb = 0;
@@ -5419,6 +5289,28 @@ static void test_glv_hgcd_stress(void) {
                 test_rand_scalar_nonzero(&e_sc);
                 e_sc.d[0] = 0;
                 if (secp256k1_scalar_is_zero(&e_sc)) e_sc.d[1] = 1;
+            } else if (tc < 48) {
+                /* Structured power-of-two / Eisenstein-aligned scalars (M-4/T-01):
+                 * 2^j, 3*2^j, lam*2^j, -2^j, lam*2^j + 12345 to exercise both
+                 * HGCD success and HGCD fallback paths deterministically. */
+                int idx = tc - 16;
+                int bit = (idx * 11) % (BK_SC_BITS - 4);
+                int kind = idx % 5;
+                e_sc.d[bit / 64] = (uint64_t)1 << (bit % 64);
+                if (kind == 1) {
+                    secp256k1_scalar three;
+                    secp256k1_scalar_set_int(&three, 3);
+                    secp256k1_scalar_mul(&e_sc, &e_sc, &three);
+                } else if (kind == 2) {
+                    secp256k1_scalar_mul(&e_sc, &e_sc, &lam);
+                } else if (kind == 3) {
+                    secp256k1_scalar_negate(&e_sc, &e_sc);
+                } else if (kind == 4) {
+                    secp256k1_scalar c12345;
+                    secp256k1_scalar_mul(&e_sc, &e_sc, &lam);
+                    secp256k1_scalar_set_int(&c12345, 12345);
+                    secp256k1_scalar_add(&e_sc, &e_sc, &c12345);
+                }
             } else {
                 test_rand_scalar_nonzero(&e_sc);
                 if ((tc & 7) == 0) {
@@ -5447,21 +5339,23 @@ static void test_glv_hgcd_stress(void) {
             secp256k1_scalar_add(&s_val, &s_val, &k_nonce);
 
             if (bk_scalar_eisenstein_hgcd(v1, v2, u1, u2, &v_sc, &e_sc)) {
+                if (tc < 48) struct_ok++;
                 secp256k1_scalar_mul(&w_sc, &v_sc, &s_val);
                 secp256k1_scalar_negate(&w_sc, &w_sc);
                 CHECK_T(bk_ecmult_verify_4d(&r_ge, &pk_ge, v1, v2, u1, u2, &w_sc) == 1, "verify_4d word-aligned ok", tc);
+            } else {
+                if (tc < 48) struct_fail++;
+#ifdef ENABLE_MODULE_SCHNORRSIG
+                CHECK_T(bk_schnorr_verify_2d(&r_ge, &pk_ge, &e_sc, &s_val) == 1, "verify_2d hgcd fallback ok", tc);
+#endif
             }
         }
+        CHECK_T(struct_ok > 0 && struct_fail > 0, "structured hgcd scalars hit both 4D and 2D fallback", struct_fail);
     }
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1) {
-        test_count = (int)strtol(argv[1], NULL, 0);
-        if (test_count < 1) {
-            test_count = 1;
-        }
-    }
+    test_count = bk_testrand_parse_iters(argc, argv, 32);
     bk_testrand_init(argc > 2 ? argv[2] : NULL);
 
     BK_FN(selftest)();

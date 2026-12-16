@@ -18,7 +18,8 @@ typedef struct {
 } secp256k1_modinv32_signed30;
 
 typedef struct {
-    /* The modulus in signed30 notation, must be odd and fit in BK_MODINV32_LIMBS-1 limbs plus 28 bits. */
+    /* The modulus in signed30 notation; must be odd and < 2^BK_FE_K (as
+     * BK_MODINV32_CT_ITERS is calibrated for bit length <= BK_FE_K). */
     secp256k1_modinv32_signed30 modulus;
 
     /* modulus^{-1} mod 2^30 */

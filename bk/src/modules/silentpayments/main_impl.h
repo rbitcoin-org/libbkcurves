@@ -603,7 +603,9 @@ int BK_FN(silentpayments_recipient_scan_outputs)(
     if (prevouts_summary->data[4] != 0) {
         return 0;
     }
-    secp256k1_ge_from_bytes(&prevouts_pubkey_sum_ge, &prevouts_summary->data[5]);
+    if (!bk_ge_from_bytes_checked(&prevouts_pubkey_sum_ge, &prevouts_summary->data[5])) {
+        return 0;
+    }
     if (secp256k1_fe_is_zero(&prevouts_pubkey_sum_ge.x) || !secp256k1_ge_is_valid_var(&prevouts_pubkey_sum_ge)) {
         return 0;
     }

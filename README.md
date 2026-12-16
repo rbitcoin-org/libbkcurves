@@ -1,3 +1,10 @@
+> **Research Fork (`libbkcurves`):** This repository extends upstream
+> `bitcoin-core/secp256k1` (unmodified under `src/` and `include/`) with
+> experimental implementations of the `bk383` and `bk511` curves under
+> [`bk/`](bk/README.md). The `bk/` code implements draft specifications and
+> **has not been audited — do not use `bk/` with real keys, real funds, or in
+> consensus code.** See [`SECURITY.md`](SECURITY.md) before reporting issues.
+
 libsecp256k1
 ============
 

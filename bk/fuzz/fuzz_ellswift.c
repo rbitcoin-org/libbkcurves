@@ -57,21 +57,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         FUZZ_CHECK(BK_FN(ellswift_create)(ctx, ell2, sk2, NULL) == 1);
         FUZZ_CHECK(BK_FN(ellswift_decode)(ctx, &dec1, ell1) == 1);
 
-        /* Decoded x-coordinate must match pk1's x-coordinate (parity may differ). */
+        /* Decoded full (x, y) point must match pk1 exactly (including y-parity). */
         len = BK_L;
         FUZZ_CHECK(BK_FN(ec_pubkey_serialize)(ctx, ser_pk, &len, &pk1, BK_EC_COMPRESSED) == 1);
         len = BK_L;
         FUZZ_CHECK(BK_FN(ec_pubkey_serialize)(ctx, ser_dec, &len, &dec1, BK_EC_COMPRESSED) == 1);
-        ser_pk[0] &= 0x7f;
-        ser_dec[0] &= 0x7f;
         FUZZ_CHECK(memcmp(ser_pk, ser_dec, BK_L) == 0);
 
-        /* ellswift_encode(pk1) must also decode to +-pk1. */
+        /* ellswift_encode(pk1) must also decode to exact pk1 (including y-parity). */
         FUZZ_CHECK(BK_FN(ellswift_encode)(ctx, ell_enc, &pk1, aux32) == 1);
         FUZZ_CHECK(BK_FN(ellswift_decode)(ctx, &dec_enc, ell_enc) == 1);
         len = BK_L;
         FUZZ_CHECK(BK_FN(ec_pubkey_serialize)(ctx, ser_dec, &len, &dec_enc, BK_EC_COMPRESSED) == 1);
-        ser_dec[0] &= 0x7f;
         FUZZ_CHECK(memcmp(ser_pk, ser_dec, BK_L) == 0);
 
         /* Symmetric XDH (party 0 vs party 1). */

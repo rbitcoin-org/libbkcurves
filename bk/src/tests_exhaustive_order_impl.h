@@ -196,7 +196,7 @@ static void ex_test_group(const secp256k1_ge *group, const secp256k1_gej *groupj
                 secp256k1_gej_add_ge_var(&tmpj, &groupj[i], &group[j], NULL);
                 CHECK_EX(secp256k1_gej_eq_ge_var(&tmpj, &group[sum]), "ex gej_add_ge_var", i * EXHAUSTIVE_TEST_ORDER + j);
 
-                secp256k1_fe_set_int(&z, (unsigned int)(j + 3));
+                secp256k1_fe_set_int_unchecked(&z, (int)(j + 3));
                 tmp = group[j];
                 secp256k1_gej_add_zinv_var(&tmpj, &groupj[i], &tmp, &secp256k1_fe_one);
                 CHECK_EX(secp256k1_gej_eq_ge_var(&tmpj, &group[sum]), "ex gej_add_zinv_var", i * EXHAUSTIVE_TEST_ORDER + j);
@@ -212,7 +212,7 @@ static void ex_test_group(const secp256k1_ge *group, const secp256k1_gej *groupj
         for (x_try = 1; x_try < 200; x_try++) {
             secp256k1_fe fx;
             secp256k1_ge cand;
-            secp256k1_fe_set_int(&fx, x_try);
+            secp256k1_fe_set_int_unchecked(&fx, x_try);
             if (secp256k1_ge_set_xo_var(&cand, &fx, 0)) {
                 int in_sub = secp256k1_ge_is_in_correct_subgroup(&cand);
                 int found = 0;
@@ -767,7 +767,7 @@ int main(void) {
     CHECK_EX(BK_FN(context_randomize)(ctx, seed32) == 1, "ex ctx randomize", 0);
     for (i = 1; i < EXHAUSTIVE_TEST_ORDER; i++) {
         secp256k1_fe z;
-        secp256k1_fe_set_int(&z, (unsigned int)(i * 17 + 3));
+        secp256k1_fe_set_int_unchecked(&z, (int)(i * 17 + 3));
         secp256k1_gej_rescale(&groupj[i], &z);
     }
     ex_test_group(group, groupj);

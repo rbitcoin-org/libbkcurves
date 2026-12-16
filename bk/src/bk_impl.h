@@ -73,6 +73,7 @@
 
 #include <string.h>
 
+#include "assumptions.h"
 #include "bk_curve.h"
 #include "checkmem.h"
 #include "util.h"
@@ -90,7 +91,7 @@
 #include "selftest.h"
 #include "hsort_impl.h"
 
-#if !defined(BK_FIELD_H) || !defined(BK_SCALAR_H) || !defined(BK_GROUP_H) || !defined(BK_ECMULT_H)
+#if !defined(BK_FIELD_H) || !defined(BK_SCALAR_H) || !defined(BK_GROUP_H) || !defined(BK_ECMULT_H) || !defined(BK_SCRATCH_H)
 #error "bk/src must precede ../src in the include search path (-Isrc -I../src)"
 #endif
 
@@ -650,8 +651,10 @@ static int secp256k1_ecdsa_sign_inner(const BK_CONTEXT *ctx, secp256k1_scalar *r
             memset(nonce, sentinel, sizeof(nonce));
             ret = !!noncefp(nonce, msg_bytes, seckey, NULL, (void *)noncedata, count);
             ret &= bk_custom_nonce_sentinel_ok_ct(nonce, sentinel);
-            /* Whether the custom nonce callback failed or left a region untouched
-             * (probability < 2^-128 for a full-width nonce) is public. */
+            /* Whether the custom nonce callback failed or left either
+             * (BK_L - 32)-byte sentinel region untouched (16 bytes for bk383,
+             * 32 bytes for bk511; probability < 2^-127 / < 2^-255 for a
+             * uniform full-width nonce) is public. */
             secp256k1_declassify(ctx, &ret, sizeof(ret));
         }
 

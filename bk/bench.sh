@@ -45,7 +45,10 @@ make check >/dev/null
     echo "cpu:      $cpu"
     echo "os:       $(uname -srm)"
     echo "compiler: $($CC --version 2>/dev/null | head -1)"
-    echo "flags:    $CFLAGS"
+    echo "flags:    $CFLAGS${CPPFLAGS:+ (CPPFLAGS=$CPPFLAGS)}"
+    echo "config:   ECMULT_WINDOW_SIZE=${ECMULT_WINDOW_SIZE:-15} BK_MODULES=${BK_MODULES-all}"
+    dirty_status=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+    echo "dirty:    ${dirty_status} file(s)"
     echo "pinned:   ${pin:-no}"
     echo "tests:    passed"
     echo

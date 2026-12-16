@@ -76,17 +76,6 @@ SECP256K1_INLINE static void bk_fe_fold_carry(uint64_t *t) {
     }
 }
 
-/* Input of magnitude <= 32. Output limbs canonical and value below 2^K
- * (not necessarily below p). */
-SECP256K1_INLINE static void bk_fe_reduce_below_2k(uint64_t *t) {
-    bk_fe_fold_carry(t);
-    /* The first pass leaves at most a small carry above bit K; a second pass
-     * removes it. If it folds anything, the top limb was just cleared to a
-     * small value, so the carry chain cannot overflow it again. */
-    bk_fe_fold_carry(t);
-    VERIFY_CHECK(t[BK_FE_N - 1] >> BK_FE_TOP == 0);
-}
-
 static void secp256k1_fe_impl_normalize(secp256k1_fe *r) {
     uint64_t t[BK_FE_N], x, m;
     int i;
@@ -387,7 +376,7 @@ SECP256K1_INLINE static void secp256k1_fe_impl_sub2(secp256k1_fe *r, const secp2
 
 #define BK_FE_HAS_TIGHT_OPS 1
 
-/* r = a + 2*p - b for fresh mul/sqr b (limbs <= M+256, top <= TOPM+256). */
+/* r = a + 2*p - b for fresh mul/sqr b (limbs <= M+256, top <= TOPM+BK_FE_FRESH_TOP_EXCESS). */
 SECP256K1_INLINE static void bk_fe_impl_sub_m1_tight(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
     r->n[0] = a->n[0] + (2 * bk_fe_p[0] - b->n[0]);
 #define BK_OP(i) r->n[i] = a->n[i] + (2 * BK_FE_M - b->n[i])
@@ -396,7 +385,7 @@ SECP256K1_INLINE static void bk_fe_impl_sub_m1_tight(secp256k1_fe *r, const secp
     r->n[BK_FE_N - 1] = a->n[BK_FE_N - 1] + (2 * BK_FE_TOPM - b->n[BK_FE_N - 1]);
 }
 
-/* r = 2*p - a for fresh mul/sqr a (limbs <= M+256, top <= TOPM+256). */
+/* r = 2*p - a for fresh mul/sqr a (limbs <= M+256, top <= TOPM+BK_FE_FRESH_TOP_EXCESS). */
 SECP256K1_INLINE static void bk_fe_impl_neg_m1_tight(secp256k1_fe *r, const secp256k1_fe *a) {
     r->n[0] = 2 * bk_fe_p[0] - a->n[0];
 #define BK_OP(i) r->n[i] = 2 * BK_FE_M - a->n[i]
@@ -427,7 +416,7 @@ SECP256K1_INLINE static void bk_fe_impl_add_reduce_par(secp256k1_fe *r, const se
     bk_fe_impl_store_par_reduce(r, t);
 }
 
-/* r = parallel_reduce(a + 2*p - b) for fresh mul/sqr b (limbs <= M+256, top <= TOPM+256). */
+/* r = parallel_reduce(a + 2*p - b) for fresh mul/sqr b (limbs <= M+256, top <= TOPM+BK_FE_FRESH_TOP_EXCESS). */
 SECP256K1_INLINE static void bk_fe_impl_sub_m1_reduce_par(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe *b) {
     uint64_t t[BK_FE_N];
     t[0] = a->n[0] + (2 * bk_fe_p[0] - b->n[0]);
@@ -438,9 +427,9 @@ SECP256K1_INLINE static void bk_fe_impl_sub_m1_reduce_par(secp256k1_fe *r, const
     bk_fe_impl_store_par_reduce(r, t);
 }
 
-/* Fused doubling step for fresh l2=L^2 and t=X1*S (limbs <= M+256, top <= TOPM+256):
+/* Fused doubling step for fresh l2=L^2 and t=X1*S (limbs <= M+256, top <= TOPM+BK_FE_FRESH_TOP_EXCESS):
  *   rx = parallel_reduce(l2 + 4*p - 2*t)  (limbs <= M+17, top <= TOPM+16, mag 1)
- *   t  = 3*t + 2*p - l2                   (limbs <= 5*M+512, mag <= 3; equals T - X3 mod p). */
+ *   t  = 3*t + 2*p - l2                   (limbs <= 5*M+768, top <= 5*TOPM+3*BK_FE_FRESH_TOP_EXCESS, mag <= 3; equals T - X3 mod p). */
 SECP256K1_INLINE static void bk_fe_impl_double_x_t(secp256k1_fe *rx, secp256k1_fe *t) {
     uint64_t x[BK_FE_N];
     uint64_t l2_i, t_i;
@@ -460,7 +449,7 @@ SECP256K1_INLINE static void bk_fe_impl_double_x_t(secp256k1_fe *rx, secp256k1_f
     bk_fe_impl_store_par_reduce(rx, x);
 }
 
-/* Fused addition step for fresh i2=I^2, t=U1*H^2, h3=H^3 (limbs <= M+256, top <= TOPM+256):
+/* Fused addition step for fresh i2=I^2, t=U1*H^2, h3=H^3 (limbs <= M+256, top <= TOPM+BK_FE_FRESH_TOP_EXCESS):
  *   rx = parallel_reduce(i2 + 4*p - 2*t - h3)  (limbs <= M+17, top <= TOPM+16, mag 1)
  *   t  = i2 + 6*p - 3*t - h3                   (limbs <= 7*M+256, mag <= 4; equals X3 - T mod p). */
 SECP256K1_INLINE static void bk_fe_impl_add_x_t(secp256k1_fe *rx, secp256k1_fe *t, const secp256k1_fe *h3) {
@@ -562,6 +551,22 @@ static SECP256K1_INLINE void secp256k1_fe_impl_from_storage(secp256k1_fe *r, con
     r->n[BK_FE_N - 1] &= BK_FE_TOPM;
 }
 
+static int secp256k1_fe_impl_from_storage_checked(secp256k1_fe *r, const secp256k1_fe_storage *a) {
+    int i;
+#if BK_FE_K < 64 * BK_FE_WORDS
+    if ((a->n[BK_FE_WORDS - 1] >> (BK_FE_K - 64 * (BK_FE_WORDS - 1))) != 0) {
+        return 0;
+    }
+#endif
+    bk_fe_limbs_from_words(r->n, a->n);
+    for (i = BK_FE_N - 1; i >= 0; i--) {
+        if (r->n[i] != bk_fe_p[i]) {
+            return r->n[i] < bk_fe_p[i];
+        }
+    }
+    return 0;
+}
+
 /* a^e for e = (2^ones - 1) * 2^lowbits + low. The exponent is public. */
 static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones, int lowbits, uint64_t low) {
     secp256k1_fe x, t, a2, odd[4];
@@ -576,50 +581,23 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
         bk_fe_mul_low(&odd[2], &odd[1], &a2);     /* a^5 */
         bk_fe_sqr_low(&t, &odd[1]);
         secp256k1_fe_mul(&odd[3], &t, a);         /* x3 = a^7 */
-        t = odd[3]; bk_fe_sqr_n_inner(&t, 2);
-#ifdef VERIFY
-        t.magnitude = 1; t.normalized = 0;
-#endif
+        t = odd[3]; bk_fe_sqr_n(&t, 2);
         bk_fe_mul_low(&x5, &t, &odd[1]);          /* x5 = a^(2^5 - 1) */
-        t = x5; bk_fe_sqr_n_inner(&t, 5);
-#ifdef VERIFY
-        t.magnitude = 1; t.normalized = 0;
-#endif
+        t = x5; bk_fe_sqr_n(&t, 5);
         bk_fe_mul_low(&x, &t, &x5);               /* x10 */
-        t = x; bk_fe_sqr_n_inner(&t, 5);
-#ifdef VERIFY
-        t.magnitude = 1; t.normalized = 0;
-#endif
+        t = x; bk_fe_sqr_n(&t, 5);
         bk_fe_mul_low(&x, &t, &x5);               /* x15 */
-        t = x; bk_fe_sqr_n_inner(&t, 15);
-#ifdef VERIFY
-        t.magnitude = 1; t.normalized = 0;
-#endif
+        t = x; bk_fe_sqr_n(&t, 15);
         bk_fe_mul_low(&x, &x, &t);                /* x30 */
-        t = x; bk_fe_sqr_n_inner(&t, 30);
-#ifdef VERIFY
-        t.magnitude = 1; t.normalized = 0;
-#endif
+        t = x; bk_fe_sqr_n(&t, 30);
         bk_fe_mul_low(&x, &x, &t);                /* x60 */
-        t = x; bk_fe_sqr_n_inner(&t, 60);
-#ifdef VERIFY
-        t.magnitude = 1; t.normalized = 0;
-#endif
+        t = x; bk_fe_sqr_n(&t, 60);
         bk_fe_mul_low(&x, &x, &t);                /* x120 */
-        t = x; bk_fe_sqr_n_inner(&t, 120);
-#ifdef VERIFY
-        t.magnitude = 1; t.normalized = 0;
-#endif
+        t = x; bk_fe_sqr_n(&t, 120);
         bk_fe_mul_low(&x, &x, &t);                /* x240 */
-        t = x; bk_fe_sqr_n_inner(&t, 240);
-#ifdef VERIFY
-        t.magnitude = 1; t.normalized = 0;
-#endif
+        t = x; bk_fe_sqr_n(&t, 240);
         bk_fe_mul_low(&x, &x, &t);                /* x480 */
-        bk_fe_sqr_n_inner(&x, 5);
-#ifdef VERIFY
-        x.magnitude = 1; x.normalized = 0;
-#endif
+        bk_fe_sqr_n(&x, 5);
         bk_fe_mul_low(&x, &x, &x5);               /* x485 */
     } else {
         int j = 1, b, top;
@@ -641,11 +619,7 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
         for (b = top - 2; b >= 0; b--) {
             /* x = a^(2^j - 1) -> a^(2^(2j) - 1) */
             t = x;
-            bk_fe_sqr_n_inner(&t, j);
-#ifdef VERIFY
-            t.magnitude = 1;
-            t.normalized = 0;
-#endif
+            bk_fe_sqr_n(&t, j);
             secp256k1_fe_mul(&x, &x, &t);
             j *= 2;
             if ((ones >> b) & 1) {
@@ -662,11 +636,7 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
         if (!((low >> i) & 1)) {
             int zeros = 1;
             while (i - zeros >= 0 && !((low >> (i - zeros)) & 1)) zeros++;
-            bk_fe_sqr_n_inner(&x, zeros);
-#ifdef VERIFY
-            x.magnitude = 1;
-            x.normalized = 0;
-#endif
+            bk_fe_sqr_n(&x, zeros);
             i -= zeros;
         } else {
             int wlen = i >= 2 ? 3 : (i + 1);
@@ -675,11 +645,7 @@ static void bk_fe_pow_schedule(secp256k1_fe *r, const secp256k1_fe *a, int ones,
                 w >>= 1;
                 wlen--;
             }
-            bk_fe_sqr_n_inner(&x, wlen);
-#ifdef VERIFY
-            x.magnitude = 1;
-            x.normalized = 0;
-#endif
+            bk_fe_sqr_n(&x, wlen);
             if (w == 1) {
                 secp256k1_fe_mul(&x, &x, &odd[0]);
             } else {

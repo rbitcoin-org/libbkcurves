@@ -80,7 +80,9 @@ BK383_API const bk383_nonce_function_hardened bk383_nonce_function_bkschnorr;
  *      magic: set to BK383_SCHNORRSIG_EXTRAPARAMS_MAGIC at initialization and
  *             has no other function than making sure the object is initialized.
  *    noncefp: pointer to a nonce generation function. If NULL,
- *             bk383_nonce_function_bkschnorr is used.
+ *             bk383_nonce_function_bkschnorr is used. A custom noncefp must
+ *             write all 48 bytes; leaving the first or last 16 bytes equal to
+ *             0xA5 is rejected as a truncated callback.
  *      ndata: pointer to arbitrary data used by the nonce generation function
  *             (can be NULL). If it is non-NULL and
  *             bk383_nonce_function_bkschnorr is used, then ndata must be a

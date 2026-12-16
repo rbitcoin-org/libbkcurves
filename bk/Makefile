@@ -194,7 +194,7 @@ fuzz-libfuzzer: $(B)/.dir
 	@echo "fuzz-libfuzzer: built 14 libFuzzer targets in $(B)/fuzz-lf/"
 
 $(B)/test_link: src/test_link.c include/*.h ../include/secp256k1.h $(B)/libbk383.a $(B)/libbk511.a $(B)/.flags
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) -DBK383_STATIC -DBK511_STATIC -Iinclude -I../include src/test_link.c $(B)/libbk383.a $(B)/libbk511.a -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(WARN) $(BK_MODULES) -DBK383_STATIC -DBK511_STATIC -Iinclude -I../include src/test_link.c $(B)/libbk383.a $(B)/libbk511.a -o $@
 
 check: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
@@ -216,7 +216,7 @@ $(B)/vb383.o: perf/verify_bench_one.c perf/bench_timer.h $(BK_DEPS) $(B)/.flags
 	$(CC) $(CFLAGS) $(CPPFLAGS) -DBK_CURVE=383 -c perf/verify_bench_one.c -o $@
 $(B)/vb511.o: perf/verify_bench_one.c perf/bench_timer.h $(BK_DEPS) $(B)/.flags
 	$(CC) $(CFLAGS) $(CPPFLAGS) -DBK_CURVE=511 -c perf/verify_bench_one.c -o $@
-$(B)/vbsecp.o: perf/verify_bench_secp.c perf/bench_timer.h ../include/secp256k1.h $(B)/.flags
+$(B)/vbsecp.o: perf/verify_bench_secp.c perf/bench_timer.h $(SECP_DEPS) $(B)/.flags
 	$(CC) $(CFLAGS) $(CPPFLAGS) -I../include -c perf/verify_bench_secp.c -o $@
 VB_OBJS = $(B)/vb383.o $(B)/vb511.o $(B)/vbsecp.o $(B)/bk383.o $(B)/bk511.o $(BK383_PRE_OBJS) $(BK511_PRE_OBJS)
 $(B)/verify_bench: perf/verify_bench_main.c $(VB_OBJS) $(SECP_OBJS) $(B)/.flags

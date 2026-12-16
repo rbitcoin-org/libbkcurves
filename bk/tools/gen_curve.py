@@ -9,6 +9,7 @@ rbitcoin-org/bips) and checked here before it is written. Run from anywhere:
 The output is deterministic; CI can regenerate and diff it.
 """
 
+from fractions import Fraction
 import math
 import os
 import random
@@ -209,8 +210,11 @@ def emit_mulsqr(lay, K, c, fold, sqr):
     assert cc.v < 2**64
     # Output magnitude 1: the top limb is at most 2 * (2^TOP - 1).
     assert cc.v <= 2 * (2**TOP - 1), "top limb exceeds magnitude 1"
+    # Tight ops (bk_fe_add_x_t, bk_fe_double_x_t) require top excess <= TOPM // 3.
+    topm = 2**TOP - 1
+    assert cc.v <= topm + topm // 3, "top limb excess exceeds TOPM // 3"
     w("    r->n[%d] = secp256k1_u128_to_u64(&c);" % (N - 1))
-    return "\n".join(out)
+    return "\n".join(out), cc.v - topm
 
 
 def emit_mul_kara3_9(lay, K, c, fold, pipelined=False):
@@ -781,13 +785,13 @@ def emit_mul_kara3_compact(lay, K, c, fold):
     return "\n".join(o)
 
 
-def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_split=0, kill_m2=False):
+def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_split=0, kill_m2=False, top_excess=256):
     """Carry-free 2-way split 3-way Karatsuba (64 muls, or 46 muls with
     use_3x3=True) for bk511 (N=9) covering two regimes:
       (1) a[0..7] <= M+256, a[8] <= 2*TOPM; b[0..7] <= 15*M+256, b[8] <= 15*TOPM+256
-      (2) a[0..7] <= 5*M/2+256, a[8] <= 5*TOPM/2+256; b[0..7] <= 5*M+512, b[8] <= 5*TOPM+512
+      (2) a[0..7] <= 5*M/2+256, a[8] <= 5*TOPM/2+256; b[0..7] <= 5*M+768, b[8] <= 5*TOPM+3*top_excess
     Defers M2_2..4 to drain (no p14..p16) and writes r->n[3..7] immediately.
-    leaf_split=1..3 inserts unreachable leaf BB splits to reduce LLVM 18 spills."""
+    leaf_split=1..3 splits live-range scheduling to reduce LLVM 18 spills."""
     N, R = lay["N"], lay["R"]
     assert N == 9
     TOP = K - R * (N - 1)
@@ -796,7 +800,7 @@ def emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, use_3x3=False, leaf_s
     TOPM = 2**TOP - 1
     regimes = [
         ([M + 256] * (N - 1) + [2 * TOPM], [15 * M + 256] * (N - 1) + [15 * TOPM + 256]),
-        ([(5 * M) // 2 + 256] * (N - 1) + [(5 * TOPM) // 2 + 256], [5 * M + 512] * (N - 1) + [5 * TOPM + 512]),
+        ([(5 * M) // 2 + 256] * (N - 1) + [(5 * TOPM) // 2 + 256], [5 * M + 768] * (N - 1) + [5 * TOPM + 3 * top_excess]),
     ]
     for la, lb in regimes:
         if use_3x3:
@@ -1388,8 +1392,11 @@ def emit_mulsqr_32(lay, K, c_const, fold, sqr):
         cc.add_expr(fold_rem_expr("d"), d.v * fold)
     cc.add_expr("tn1", TOPM)
     if cc.v <= 2 * TOPM:
+        out_top_excess = max(0, cc.v - TOPM)
+        assert out_top_excess <= TOPM // 3, "32-bit top limb excess exceeds TOPM // 3"
         w("    r->n[%d] = (uint32_t)c;" % (N - 1))
     else:
+        out_top_excess = 0
         tx_max = cc.v >> TOP
         assert tx_max < 2**32
         f0_max = M + tx_max * c_const
@@ -1415,7 +1422,7 @@ def emit_mulsqr_32(lay, K, c_const, fold, sqr):
     if d.hi_used:
         u64s.append("d_hi")
     decls.append("    uint64_t " + ", ".join(u64s) + ";")
-    return "\n".join(decls + body)
+    return "\n".join(decls + body), out_top_excess
 
 
 def _mul_col_32(a_arr, b_arr, n, k, is_sqr=False):
@@ -1440,14 +1447,14 @@ def _mul5_arr_32(pa, pb_arr, pb_off, k):
     )
 
 
-def emit_mul_low_32_20(lay, K, c_const, fold):
+def emit_mul_low_32_20(lay, K, c_const, fold, top_excess=256):
     """Streaming 2x2 Karatsuba low-magnitude multiplication for 20x26 bk511:
     225 product muls + 20 32x32->64 fold muls (vs 421 schoolbook), using
     two parallel carry accumulators (c, d), no mid[19] array, and write-once
     lo[19] / hi[19] blocks with 5-limb inner register scopes.
     Asserts both low-mag regimes:
       (1) a <= M+256, a_top <= 2*TOPM; b <= 15*M+256, b_top <= 15*TOPM+256
-      (2) a <= 5*M/2+256, a_top <= 5*TOPM/2+256; b <= 5*M+512, b_top <= 5*TOPM+512"""
+      (2) a <= 5*M/2+256, a_top <= 5*TOPM/2+256; b <= 5*M+768, b_top <= 5*TOPM+3*top_excess"""
     N, R = lay["N"], lay["R"]
     assert N == 20 and R == 26
     TOP = K - R * (N - 1)
@@ -1457,7 +1464,7 @@ def emit_mul_low_32_20(lay, K, c_const, fold):
     assert c_const < 2**32 and fold == (c_const << SHIFT)
     for la, lb, lat, lbt in (
         (M + 256, 15 * M + 256, 2 * TOPM, 15 * TOPM + 256),
-        ((5 * M) // 2 + 256, 5 * M + 512, (5 * TOPM) // 2 + 256, 5 * TOPM + 512),
+        ((5 * M) // 2 + 256, 5 * M + 768, (5 * TOPM) // 2 + 256, 5 * TOPM + 3 * top_excess),
     ):
         assert 4 * la < 2**32 and 4 * lb < 2**32
         assert 5 * (4 * la) * (4 * lb) < 2**64
@@ -1644,7 +1651,7 @@ def emit_sqr_low_32_20(lay, K, c_const, fold):
     return "\n".join(o)
 
 
-def emit_mul_low_32_15(lay, K, c_const, fold):
+def emit_mul_low_32_15(lay, K, c_const, fold, top_excess=256):
     """3-way Karatsuba low-magnitude multiplication for 15x26 bk383 (15 = 5+5+5,
     150 product muls + 15 32x32->64 fold muls, vs 241 schoolbook)."""
     N, R = lay["N"], lay["R"]
@@ -1655,7 +1662,7 @@ def emit_mul_low_32_15(lay, K, c_const, fold):
     assert fold < 2**32 and c_const < 2**32
     for la, lb, lat, lbt in (
         (M + 256, 15 * M + 256, 2 * TOPM, 15 * TOPM + 256),
-        ((5 * M) // 2 + 256, 5 * M + 512, (5 * TOPM) // 2 + 256, 5 * TOPM + 512),
+        ((5 * M) // 2 + 256, 5 * M + 768, (5 * TOPM) // 2 + 256, 5 * TOPM + 3 * top_excess),
     ):
         assert 2 * la < 2**32 and 2 * lb < 2**32
         assert 5 * (2 * la) * (2 * lb) < 2**64
@@ -1711,6 +1718,12 @@ def emit_field_mul_header(name, lay, lay32, p):
     c = 2**K - p
     fold = (2 ** (lay["R"] * lay["N"])) % p
     fold32 = (2 ** (lay32["R"] * lay32["N"])) % p
+    sqr_body, sqr_top_excess = emit_mulsqr(lay, K, c, fold, True)
+    mul_school_body, mul_top_excess = emit_mulsqr(lay, K, c, fold, False)
+    top_excess64 = max(256, sqr_top_excess, mul_top_excess)
+    mul32_body, mul32_top_excess = emit_mulsqr_32(lay32, K, c, fold32, False)
+    sqr32_body, sqr32_top_excess = emit_mulsqr_32(lay32, K, c, fold32, True)
+    top_excess32 = max(256, mul32_top_excess, sqr32_top_excess)
     sqr_n_loop = "    int i;\n    for (i = 0; i < n; i++) {\n        bk_fe_sqr_body(r, r);\n    }"
     if lay["N"] == 9:
         mul_body = "\n".join([
@@ -1734,11 +1747,11 @@ def emit_field_mul_header(name, lay, lay32, p):
             "#define BK_FE_HAS_MUL_LOW 1",
             "static void bk_fe_mul_low_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
             "#if defined(__aarch64__) && defined(__clang__) && !defined(__APPLE__)",
-            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, leaf_split=3, kill_m2=True),
+            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, leaf_split=3, kill_m2=True, top_excess=top_excess64),
             "#elif defined(__aarch64__)",
-            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False),
+            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=False, top_excess=top_excess64),
             "#else",
-            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=True),
+            emit_mul_kara3_lowpar(lay, K, c, fold, serial_s=True, top_excess=top_excess64),
             "#endif",
             "}",
             "#endif",
@@ -1758,7 +1771,7 @@ def emit_field_mul_header(name, lay, lay32, p):
             "",
         ]
     elif lay["N"] == 7:
-        mul_body = emit_mulsqr(lay, K, c, fold, False)
+        mul_body = mul_school_body
         sqr_inner_body = "    bk_fe_sqr_body(r, a);"
         sqr_low_block = [
             "#if defined(SECP256K1_INT128_NATIVE) && defined(__aarch64__)",
@@ -1770,7 +1783,7 @@ def emit_field_mul_header(name, lay, lay32, p):
             "",
         ]
     else:
-        mul_body = emit_mulsqr(lay, K, c, fold, False)
+        mul_body = mul_school_body
         sqr_inner_body = "    bk_fe_sqr_body(r, a);"
         sqr_low_block = []
     if lay["N"] in (7, 9):
@@ -1791,7 +1804,7 @@ def emit_field_mul_header(name, lay, lay32, p):
         low32_block = [
             "#define BK_FE_HAS_MUL_LOW 1",
             "static void bk_fe_mul_low_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
-            emit_mul_low_32_20(lay32, K, c, fold32),
+            emit_mul_low_32_20(lay32, K, c, fold32, top_excess=top_excess32),
             "}",
             "",
             "#define BK_FE_HAS_SQR_LOW 1",
@@ -1809,11 +1822,11 @@ def emit_field_mul_header(name, lay, lay32, p):
         low32_block = [
             "#define BK_FE_HAS_MUL_LOW 1",
             "static void bk_fe_mul_low_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
-            emit_mul_low_32_15(lay32, K, c, fold32),
+            emit_mul_low_32_15(lay32, K, c, fold32, top_excess=top_excess32),
             "}",
             "",
             "SECP256K1_FORCE_INLINE static void bk_fe_sqr_32_body(secp256k1_fe *r, const secp256k1_fe *a) {",
-            emit_mulsqr_32(lay32, K, c, fold32, True),
+            sqr32_body,
             "}",
             "",
         ]
@@ -1830,11 +1843,11 @@ def emit_field_mul_header(name, lay, lay32, p):
          "#if defined(SECP256K1_WIDEMUL_INT64)",
          "",
          "static void bk_fe_mul_inner(secp256k1_fe *r, const secp256k1_fe *a, const secp256k1_fe * SECP256K1_RESTRICT b) {",
-         emit_mulsqr_32(lay32, K, c, fold32, False),
+         mul32_body,
          "}",
          "",
          "static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
-         emit_mulsqr_32(lay32, K, c, fold32, True),
+         sqr32_body,
          "}",
          ""] + low32_block + [
          "static void bk_fe_sqr_n_inner(secp256k1_fe *r, int n) {",
@@ -1853,7 +1866,7 @@ def emit_field_mul_header(name, lay, lay32, p):
          "}",
          "",
          "SECP256K1_FORCE_INLINE static void bk_fe_sqr_body(secp256k1_fe *r, const secp256k1_fe *a) {",
-         emit_mulsqr(lay, K, c, fold, True),
+         sqr_body,
          "}",
          "",
          "static void bk_fe_sqr_inner(secp256k1_fe *r, const secp256k1_fe *a) {",
@@ -1913,9 +1926,10 @@ def glv_checks(C, g):
     # Recompute g1, g2 as round(2^shift * b2 / n) and round(2^shift * (-b1) / n).
     assert g["g1"] == (2**shift * g["b2"] + n // 2) // n
     assert g["g2"] == (2**shift * -g["b1"] + n // 2) // n
-    eps = n / 2**shift
-    b_k1 = int((abs(g["a1"]) + abs(g["a2"])) * (0.5 + eps)) + 2
-    b_k2 = int((abs(g["b1"]) + abs(g["b2"])) * (0.5 + eps)) + 2
+    eps = Fraction(n, 1 << shift)
+    half_plus_eps = Fraction(1, 2) + eps
+    b_k1 = math.floor((abs(g["a1"]) + abs(g["a2"])) * half_plus_eps) + 2
+    b_k2 = math.floor((abs(g["b1"]) + abs(g["b2"])) * half_plus_eps) + 2
     half_bits = max(b_k1.bit_length(), b_k2.bit_length())
     minus_b1 = -g["b1"] % n
     minus_b2 = -g["b2"] % n
@@ -1936,11 +1950,39 @@ def glv_checks(C, g):
     return half_bits, minus_b1, minus_b2, minus_lam
 
 
+def is_probable_prime(m):
+    """20-base deterministic Miller-Rabin check (full ECPP certs live in bip-bk-curves/certs/)."""
+    if m <= 3 or (m & 1) == 0:
+        return False
+    d_mr, s_mr = m - 1, 0
+    while (d_mr & 1) == 0:
+        d_mr >>= 1
+        s_mr += 1
+    for base in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71):
+        x_mr = pow(base, d_mr, m)
+        if x_mr != 1 and x_mr != m - 1:
+            for _ in range(s_mr - 1):
+                x_mr = (x_mr * x_mr) % m
+                if x_mr == m - 1:
+                    break
+            else:
+                return False
+    return True
+
+
 def gen(name, C, lay, lay32, glv):
     p = C.p
+    assert is_probable_prime(p), "field modulus p failed Miller-Rabin primality test"
     K, c, TOP, fold = check_field_layout(name, p, lay)
     K32, c32, TOP32, fold32, neg_borrow32 = check_field_layout_32(name, p, lay32)
     assert K == K32 and c == c32
+    _, sqr_top_excess = emit_mulsqr(lay, K, c, fold, True)
+    _, mul_top_excess = emit_mulsqr(lay, K, c, fold, False)
+    top_excess64 = max(256, sqr_top_excess, mul_top_excess)
+    _, sqr32_top_excess = emit_mulsqr_32(lay32, K32, c32, fold32, True)
+    _, mul32_top_excess = emit_mulsqr_32(lay32, K32, c32, fold32, False)
+    top_excess32 = max(256, sqr32_top_excess, mul32_top_excess)
+    assert top_excess32 <= (2**TOP32 - 1) // 3, "32-bit BK_FE_FRESH_TOP_EXCESS exceeds TOPM // 3"
     N, R = lay["N"], lay["R"]
     N32, R32 = lay32["N"], lay32["R"]
     fe_bytes = C.size
@@ -1963,7 +2005,7 @@ def gen(name, C, lay, lay32, glv):
     w("")
     # Proven upper bound on half-delta divsteps for 0 <= g <= f <= 2^K:
     # floor((45907 * K + 26313) / 19929) from sipa/safegcd-bounds/genproofhd.md
-    # (formally verified in Coq for all M). Exact convex-hull thresholds from
+    # (proven by convex-hull analysis). Exact convex-hull thresholds from
     # sipa/safegcd-bounds/half_delta_output.txt:
     #   K=256:  590 (exact threshold 2^256.010, matches upstream libsecp256k1)
     #   K=383:  883 (exact threshold 2^383.190; 15*59 = 885, 30*30 = 900)
@@ -1971,10 +2013,12 @@ def gen(name, C, lay, lay32, glv):
     hd_bound = 590 if K == 256 else (45907 * K + 26313) // 19929
     ct_iters32 = (hd_bound + 29) // 30
     ct_iters64 = (hd_bound + 58) // 59
+    assert ct_iters32 * 30 >= hd_bound and ct_iters64 * 59 >= hd_bound
     w("#if defined(SECP256K1_WIDEMUL_INT64)")
     w("#define BK_FE_N %d" % N32)
     w("#define BK_FE_R %d" % R32)
     w("#define BK_FE_TOP %d" % TOP32)
+    w("#define BK_FE_FRESH_TOP_EXCESS %dUL" % top_excess32)
     w("#define BK_FE_FOLD 0x%xULL /* 2^(R*N) mod p */" % fold32)
     w("#define BK_FE_WORDS %d" % fe_words32)
     w("#define BK_FE_NEG_BORROW %d" % neg_borrow32)
@@ -1992,6 +2036,7 @@ def gen(name, C, lay, lay32, glv):
     w("#define BK_FE_N %d" % N)
     w("#define BK_FE_R %d" % R)
     w("#define BK_FE_TOP %d" % TOP)
+    w("#define BK_FE_FRESH_TOP_EXCESS %dULL" % top_excess64)
     w("#define BK_FE_FOLD 0x%xULL /* 2^(R*N) mod p */" % fold)
     w("#define BK_FE_WORDS %d" % fe_words)
     w("#define BK_FE_P_LIMBS %s" % c_array(P_limbs))
@@ -2020,20 +2065,7 @@ def gen(name, C, lay, lay32, glv):
         # G != O and n*G == O; verifying n is prime (20-base Miller-Rabin here;
         # full ECPP certificates live in bip-bk-curves/certs/) forces ord(G) = n
         # so n | #E(F_p), and 2*n > p + 1 + floor(2*sqrt(p)) forces #E(F_p) = n.
-        assert n > 3 and (n & 1) == 1
-        d_mr, s_mr = n - 1, 0
-        while (d_mr & 1) == 0:
-            d_mr >>= 1
-            s_mr += 1
-        for base in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71):
-            x_mr = pow(base, d_mr, n)
-            if x_mr != 1 and x_mr != n - 1:
-                for _ in range(s_mr - 1):
-                    x_mr = (x_mr * x_mr) % n
-                    if x_mr == n - 1:
-                        break
-                else:
-                    assert False, "n failed Miller-Rabin primality test"
+        assert is_probable_prime(n), "n failed Miller-Rabin primality test"
         hasse = math.isqrt(4 * p)
         assert abs(p + 1 - n) <= hasse and 2 * n > p + 1 + hasse
         # Verify -b is not a cube mod p (so x^3 + b == 0 has no roots in F_p,

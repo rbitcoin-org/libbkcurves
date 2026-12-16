@@ -39,6 +39,7 @@ mkdir %B% || exit /b 1
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %INC% /DBK_CURVE=256 src\tests.c /Fe%B%\test_field_256.exe /Fo%B%\ || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %INC% /DBK_CURVE=383 src\tests.c /Fe%B%\test_field_383_v.exe /Fo%B%\ || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %INC% /DBK_CURVE=511 src\tests.c /Fe%B%\test_field_511_v.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %INC% /DBK_CURVE=256 src\tests.c /Fe%B%\test_field_256_v.exe /Fo%B%\ || goto fail
 
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /c src\precomputed_ecmult_bk383.c /Fo%B%\precomputed_ecmult_bk383.obj || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /c src\precomputed_ecmult_bk511.c /Fo%B%\precomputed_ecmult_bk511.obj || goto fail
@@ -49,14 +50,20 @@ mkdir %B% || exit /b 1
 
 lib.exe /nologo /OUT:%B%\bk383.lib %B%\bk383.obj %B%\precomputed_ecmult_bk383.obj %B%\precomputed_ecmult_gen_bk383.obj || goto fail
 lib.exe /nologo /OUT:%B%\bk511.lib %B%\bk511.obj %B%\precomputed_ecmult_bk511.obj %B%\precomputed_ecmult_gen_bk511.obj || goto fail
-%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DBK383_STATIC /DBK511_STATIC /Iinclude /I..\include src\test_link.c %B%\bk383.lib %B%\bk511.lib /Fe%B%\test_link.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% /DBK383_STATIC /DBK511_STATIC /Iinclude /I..\include src\test_link.c %B%\bk383.lib %B%\bk511.lib /Fe%B%\test_link.exe /Fo%B%\ || goto fail
 
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DBK_CURVE=383 src\test_verify.c %B%\precomputed_ecmult_bk383.obj %B%\precomputed_ecmult_gen_bk383.obj /Fe%B%\test_verify_383.exe /Fo%B%\ || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DBK_CURVE=511 src\test_verify.c %B%\precomputed_ecmult_bk511.obj %B%\precomputed_ecmult_gen_bk511.obj /Fe%B%\test_verify_511.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %MODS% %INC% /DBK_CURVE=383 src\test_verify.c %B%\precomputed_ecmult_bk383.obj %B%\precomputed_ecmult_gen_bk383.obj /Fe%B%\test_verify_383_v.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %MODS% %INC% /DBK_CURVE=511 src\test_verify.c %B%\precomputed_ecmult_bk511.obj %B%\precomputed_ecmult_gen_bk511.obj /Fe%B%\test_verify_511_v.exe /Fo%B%\ || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DBK_CURVE=383 src\tests_exhaustive.c %B%\precomputed_ecmult_bk383.obj %B%\precomputed_ecmult_gen_bk383.obj /Fe%B%\test_exhaustive_383.exe /Fo%B%\ || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DBK_CURVE=511 src\tests_exhaustive.c %B%\precomputed_ecmult_bk511.obj %B%\precomputed_ecmult_gen_bk511.obj /Fe%B%\test_exhaustive_511.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %MODS% %INC% /DBK_CURVE=383 src\tests_exhaustive.c %B%\precomputed_ecmult_bk383.obj %B%\precomputed_ecmult_gen_bk383.obj /Fe%B%\test_exhaustive_383_v.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %MODS% %INC% /DBK_CURVE=511 src\tests_exhaustive.c %B%\precomputed_ecmult_bk511.obj %B%\precomputed_ecmult_gen_bk511.obj /Fe%B%\test_exhaustive_511_v.exe /Fo%B%\ || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DBK_CURVE=383 /DEXHAUSTIVE_TEST_ORDER=19 src\tests_exhaustive.c /Fe%B%\test_exhaustive_order_383.exe /Fo%B%\ || goto fail
 %CC% /nologo /O2 %WARN% %EXTRA_FLAGS% %MODS% %INC% /DBK_CURVE=511 /DEXHAUSTIVE_TEST_ORDER=19 src\tests_exhaustive.c /Fe%B%\test_exhaustive_order_511.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %MODS% %INC% /DBK_CURVE=383 /DEXHAUSTIVE_TEST_ORDER=19 src\tests_exhaustive.c /Fe%B%\test_exhaustive_order_383_v.exe /Fo%B%\ || goto fail
+%CC% /nologo /O2 %WARN% %EXTRA_FLAGS% /DVERIFY %MODS% %INC% /DBK_CURVE=511 /DEXHAUSTIVE_TEST_ORDER=19 src\tests_exhaustive.c /Fe%B%\test_exhaustive_order_511_v.exe /Fo%B%\ || goto fail
 
 %B%\test_link.exe || goto fail
 %B%\test_field_383.exe || goto fail
@@ -64,12 +71,19 @@ lib.exe /nologo /OUT:%B%\bk511.lib %B%\bk511.obj %B%\precomputed_ecmult_bk511.ob
 %B%\test_field_256.exe || goto fail
 %B%\test_field_383_v.exe || goto fail
 %B%\test_field_511_v.exe || goto fail
+%B%\test_field_256_v.exe || goto fail
 %B%\test_verify_383.exe || goto fail
 %B%\test_verify_511.exe || goto fail
+%B%\test_verify_383_v.exe || goto fail
+%B%\test_verify_511_v.exe || goto fail
 %B%\test_exhaustive_383.exe || goto fail
 %B%\test_exhaustive_511.exe || goto fail
+%B%\test_exhaustive_383_v.exe || goto fail
+%B%\test_exhaustive_511_v.exe || goto fail
 %B%\test_exhaustive_order_383.exe || goto fail
 %B%\test_exhaustive_order_511.exe || goto fail
+%B%\test_exhaustive_order_383_v.exe || goto fail
+%B%\test_exhaustive_order_511_v.exe || goto fail
 
 rmdir /s /q %B%
 echo bk\ci\ci_win.bat: all checks passed

@@ -78,7 +78,7 @@ static const secp256k1_fe secp256k1_const_beta = BK_FE_CONST(BK_FE_BETA_INIT);
 #  define secp256k1_fe_normalize_var secp256k1_fe_impl_normalize_var
 #  define secp256k1_fe_normalizes_to_zero secp256k1_fe_impl_normalizes_to_zero
 #  define secp256k1_fe_normalizes_to_zero_var secp256k1_fe_impl_normalizes_to_zero_var
-#  define secp256k1_fe_set_int secp256k1_fe_impl_set_int
+#  define secp256k1_fe_set_int_unchecked secp256k1_fe_impl_set_int
 #  define secp256k1_fe_is_zero secp256k1_fe_impl_is_zero
 #  define secp256k1_fe_is_odd secp256k1_fe_impl_is_odd
 #  define secp256k1_fe_cmp_var secp256k1_fe_impl_cmp_var
@@ -136,10 +136,17 @@ static int secp256k1_fe_normalizes_to_zero_var(const secp256k1_fe *r);
 
 /** Set a field element to an integer in range [0,0x7FFF].
  *
- * On input, r does not need to be initialized, a must be in [0,0x7FFF].
+ * On input, r does not need to be initialized, and a must be an integer
+ * constant expression in [0,0x7FFF].
  * On output, r represents value a, is normalized and has magnitude (a!=0).
  */
-static void secp256k1_fe_set_int(secp256k1_fe *r, int a);
+#define secp256k1_fe_set_int(r, a) ASSERT_INT_CONST_AND_DO(a, secp256k1_fe_set_int_unchecked(r, a))
+
+/** Like secp256k1_fe_set_int but a is not checked to be an integer constant expression.
+ *
+ * Should not be called directly outside of tests.
+ */
+static void secp256k1_fe_set_int_unchecked(secp256k1_fe *r, int a);
 
 /** Clear a field element to prevent leaking sensitive information. */
 static void secp256k1_fe_clear(secp256k1_fe *a);
@@ -208,7 +215,7 @@ static void secp256k1_fe_get_bytes(unsigned char *r, const secp256k1_fe *a);
  */
 #define secp256k1_fe_negate(r, a, m) ASSERT_INT_CONST_AND_DO(m, secp256k1_fe_negate_unchecked(r, a, m))
 
-/** Like secp256k1_fe_negate_unchecked but m is not checked to be an integer constant expression.
+/** Like secp256k1_fe_negate but m is not checked to be an integer constant expression.
  *
  * Should not be called directly outside of tests.
  */
@@ -301,7 +308,8 @@ static void secp256k1_fe_sqr(secp256k1_fe *r, const secp256k1_fe *a);
  * On input, a must be a valid field element with magnitude<=8; r need not be initialized.
  * If sqrt(a) exists, performs {r = sqrt(a)} and returns 1.
  * Otherwise, sqrt(-a) exists. The function performs {r = sqrt(-a)} and returns 0.
- * The resulting value represented by r will be a square itself.
+ * Note: for bk383 and bk511 (p = 3 mod 8), (p+1)/4 is odd, so on return 0 the
+ * resulting value r need not itself be a square (unlike secp256k1).
  * Variables r and a must not point to the same object.
  * On output, r will have magnitude 1 but will not be normalized.
  */
@@ -387,5 +395,14 @@ static void bk_fe_mul_low(secp256k1_fe *r, const secp256k1_fe *a, const secp256k
 /** Fast squaring when a has limbs <= 3*M+256 (top <= 4*TOPM). Falls back to
  *  secp256k1_fe_sqr on layouts/backends without a specialized implementation. */
 static void bk_fe_sqr_low(secp256k1_fe *r, const secp256k1_fe *a);
+
+/** Repeated squaring r = r^(2^n) (n >= 1) for low-magnitude inputs (same limb
+ *  bounds as bk_fe_sqr_low). */
+static void bk_fe_sqr_n(secp256k1_fe *r, int n);
+
+/** Checked conversion from untrusted secp256k1_fe_storage. Returns 1 and sets
+ *  normalized r iff all padding bits above BK_FE_K are zero and the decoded
+ *  integer is strictly less than p; returns 0 otherwise without aborting. */
+static int bk_fe_from_storage_checked(secp256k1_fe *r, const secp256k1_fe_storage *a);
 
 #endif /* SECP256K1_FIELD_H */

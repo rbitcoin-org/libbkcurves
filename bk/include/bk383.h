@@ -583,7 +583,9 @@ BK383_API const bk383_nonce_function bk383_nonce_function_default;
  *  In:   msghash48: the 48-byte message hash being signed.
  *        seckey:    pointer to a 48-byte secret key.
  *        noncefp:   pointer to a nonce generation function (NULL uses
- *                   bk383_nonce_function_default).
+ *                   bk383_nonce_function_default). A custom noncefp must write
+ *                   all 48 bytes; leaving the first or last 16 bytes equal to
+ *                   0xA5 is rejected as a truncated callback.
  *        ndata:     pointer to arbitrary data for noncefp (can be NULL; if
  *                   non-NULL with default noncefp, must point to 32 bytes).
  *
