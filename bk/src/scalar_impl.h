@@ -553,6 +553,7 @@ static int secp256k1_scalar_cond_negate(secp256k1_scalar *r, int flag) {
     SECP256K1_SCALAR_VERIFY(r);
     secp256k1_scalar_negate(&neg, r);
     secp256k1_scalar_cmov(r, &neg, flag);
+    secp256k1_scalar_clear(&neg);
 #if defined(SECP256K1_WIDEMUL_INT128)
     return 2 * (flag == 0) - 1;
 #else
@@ -623,6 +624,7 @@ static void bk_scalar_mul_shift_half(uint64_t r[BK_SC_HALF_WORDS], const secp256
         cy = bk_u64_add_carry(x, cy, s);
         r[i] = s;
     }
+    secp256k1_memclear_explicit(w, sizeof(w));
 }
 
 /* Signed two's-complement width for Eisenstein GLV arithmetic:
@@ -679,6 +681,10 @@ static void bk_scalar_split_lambda_signed(uint64_t r1[BK_EIS_W], uint64_t r2[BK_
         bw = bk_u64_sub_borrow(ki, p1[i], d) | bk_u64_sub_borrow(d, bw, d2);
         r1[i] = d2;
     }
+    secp256k1_memclear_explicit(c1, sizeof(c1));
+    secp256k1_memclear_explicit(c2, sizeof(c2));
+    secp256k1_memclear_explicit(p1, sizeof(p1));
+    secp256k1_memclear_explicit(p2, sizeof(p2));
 }
 
 /* Convert a signed BK_EIS_W-word integer with |x| < 2^BK_SC_HALF_BITS to a scalar mod n (constant time). */
@@ -719,6 +725,8 @@ static void secp256k1_scalar_split_lambda(secp256k1_scalar * SECP256K1_RESTRICT 
     bk_scalar_split_lambda_signed(s1, s2, k);
     bk_si_half_to_scalar(r1, s1);
     bk_si_half_to_scalar(r2, s2);
+    secp256k1_memclear_explicit(s1, sizeof(s1));
+    secp256k1_memclear_explicit(s2, sizeof(s2));
 }
 
 /* Split scalar k into 2 unsigned <= BK_SC_HALF_BITS-bit magnitudes + 2 signs:
