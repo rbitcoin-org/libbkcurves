@@ -1050,13 +1050,13 @@ static void test_scalar(void) {
 
 static void test_group_bytes(void) {
     secp256k1_ge g = secp256k1_ge_const_g;
-    secp256k1_ge inf = SECP256K1_GE_CONST_INFINITY;
-    secp256k1_ge p, neg_g;
+    secp256k1_ge inf, p, neg_g;
     secp256k1_gej gj = SECP256K1_GEJ_CONST_INFINITY;
     unsigned char buf[2 * BK_FE_BYTES];
     int i;
 
-    CHECK_T(secp256k1_ge_is_infinity(&inf), "GE_CONST_INFINITY", 0);
+    secp256k1_ge_set_infinity(&inf);
+    CHECK_T(secp256k1_ge_is_infinity(&inf), "ge_set_infinity", 0);
     CHECK_T(secp256k1_gej_is_infinity(&gj), "GEJ_CONST_INFINITY", 0);
     CHECK_T(secp256k1_ge_is_in_correct_subgroup(&g), "G in correct subgroup", 0);
 

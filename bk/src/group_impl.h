@@ -127,9 +127,8 @@ static void secp256k1_ge_set_gej(secp256k1_ge *r, secp256k1_gej *a) {
     SECP256K1_GE_VERIFY(r);
 }
 
-static void secp256k1_ge_set_gej_var(secp256k1_ge *r, secp256k1_gej *a) {
+SECP256K1_INLINE static void secp256k1_ge_impl_set_gej_var(secp256k1_ge *r, secp256k1_gej *a) {
     secp256k1_fe z2, z3;
-    SECP256K1_GEJ_VERIFY(a);
 
     if (secp256k1_gej_is_infinity(a)) {
         secp256k1_ge_set_infinity(r);
@@ -143,20 +142,17 @@ static void secp256k1_ge_set_gej_var(secp256k1_ge *r, secp256k1_gej *a) {
     secp256k1_fe_mul(&a->y, &a->y, &z3);
     secp256k1_fe_set_int(&a->z, 1);
     secp256k1_ge_set_xy(r, &a->x, &a->y);
-
+}
+static void secp256k1_ge_set_gej_var(secp256k1_ge *r, secp256k1_gej *a) {
+    SECP256K1_GEJ_VERIFY(a);
+    secp256k1_ge_impl_set_gej_var(r, a);
     SECP256K1_GEJ_VERIFY(a);
     SECP256K1_GE_VERIFY(r);
 }
 
-static void secp256k1_ge_set_all_gej(secp256k1_ge *r, const secp256k1_gej *a, size_t len) {
+SECP256K1_INLINE static void secp256k1_ge_impl_set_all_gej(secp256k1_ge *r, const secp256k1_gej *a, size_t len) {
     secp256k1_fe u;
     size_t i;
-#ifdef VERIFY
-    for (i = 0; i < len; i++) {
-        SECP256K1_GEJ_VERIFY(&a[i]);
-        VERIFY_CHECK(!secp256k1_gej_is_infinity(&a[i]));
-    }
-#endif
 
     if (len == 0) {
         return;
@@ -178,7 +174,16 @@ static void secp256k1_ge_set_all_gej(secp256k1_ge *r, const secp256k1_gej *a, si
     for (i = 0; i < len; i++) {
         secp256k1_ge_set_gej_zinv(&r[i], &a[i], &r[i].x);
     }
-
+}
+static void secp256k1_ge_set_all_gej(secp256k1_ge *r, const secp256k1_gej *a, size_t len) {
+#ifdef VERIFY
+    size_t i;
+    for (i = 0; i < len; i++) {
+        SECP256K1_GEJ_VERIFY(&a[i]);
+        VERIFY_CHECK(!secp256k1_gej_is_infinity(&a[i]));
+    }
+#endif
+    secp256k1_ge_impl_set_all_gej(r, a, len);
 #ifdef VERIFY
     for (i = 0; i < len; i++) {
         SECP256K1_GE_VERIFY(&r[i]);
@@ -186,15 +191,10 @@ static void secp256k1_ge_set_all_gej(secp256k1_ge *r, const secp256k1_gej *a, si
 #endif
 }
 
-static void secp256k1_ge_set_all_gej_var(secp256k1_ge *r, const secp256k1_gej *a, size_t len) {
+SECP256K1_INLINE static void secp256k1_ge_impl_set_all_gej_var(secp256k1_ge *r, const secp256k1_gej *a, size_t len) {
     secp256k1_fe u;
     size_t i;
     size_t last_i = SIZE_MAX;
-#ifdef VERIFY
-    for (i = 0; i < len; i++) {
-        SECP256K1_GEJ_VERIFY(&a[i]);
-    }
-#endif
 
     for (i = 0; i < len; i++) {
         if (a[i].infinity) {
@@ -231,7 +231,15 @@ static void secp256k1_ge_set_all_gej_var(secp256k1_ge *r, const secp256k1_gej *a
             secp256k1_ge_set_gej_zinv(&r[i], &a[i], &r[i].x);
         }
     }
-
+}
+static void secp256k1_ge_set_all_gej_var(secp256k1_ge *r, const secp256k1_gej *a, size_t len) {
+#ifdef VERIFY
+    size_t i;
+    for (i = 0; i < len; i++) {
+        SECP256K1_GEJ_VERIFY(&a[i]);
+    }
+#endif
+    secp256k1_ge_impl_set_all_gej_var(r, a, len);
 #ifdef VERIFY
     for (i = 0; i < len; i++) {
         SECP256K1_GE_VERIFY(&r[i]);
@@ -473,9 +481,7 @@ static SECP256K1_INLINE void bk_gej_double_low(secp256k1_gej *r, const secp256k1
     SECP256K1_GEJ_VERIFY(r);
 }
 
-static void secp256k1_gej_double_var(secp256k1_gej *r, const secp256k1_gej *a, secp256k1_fe *rzr) {
-    SECP256K1_GEJ_VERIFY(a);
-
+SECP256K1_INLINE static void secp256k1_gej_impl_double_var(secp256k1_gej *r, const secp256k1_gej *a, secp256k1_fe *rzr) {
     /** For bk383 and bk511, 2Q is infinity if and only if Q is infinity. This is because if 2Q = infinity,
      *  Q must equal -Q, or that Q.y == -(Q.y), or Q.y is 0. A point with y = 0 has order 2, and
      *  the group order is an odd prime, so no such point exists on y^2 = x^3 + B.
@@ -500,16 +506,17 @@ static void secp256k1_gej_double_var(secp256k1_gej *r, const secp256k1_gej *a, s
     }
 
     secp256k1_gej_double(r, a);
-
+}
+static void secp256k1_gej_double_var(secp256k1_gej *r, const secp256k1_gej *a, secp256k1_fe *rzr) {
+    SECP256K1_GEJ_VERIFY(a);
+    secp256k1_gej_impl_double_var(r, a, rzr);
     SECP256K1_GEJ_VERIFY(r);
     if (rzr != NULL) SECP256K1_FE_VERIFY(rzr);
 }
 
-static void secp256k1_gej_add_var(secp256k1_gej *r, const secp256k1_gej *a, const secp256k1_gej *b, secp256k1_fe *rzr) {
+SECP256K1_INLINE static void secp256k1_gej_impl_add_var(secp256k1_gej *r, const secp256k1_gej *a, const secp256k1_gej *b, secp256k1_fe *rzr) {
     /* 12 mul, 4 sqr, 11 add/negate/normalizes_to_zero (ignoring special cases) */
     secp256k1_fe z22, z12, u1, u2, s1, s2, h, i, h2, h3, t;
-    SECP256K1_GEJ_VERIFY(a);
-    SECP256K1_GEJ_VERIFY(b);
 
     if (a->infinity) {
         VERIFY_CHECK(rzr == NULL);
@@ -565,16 +572,18 @@ static void secp256k1_gej_add_var(secp256k1_gej *r, const secp256k1_gej *a, cons
     secp256k1_fe_mul(&r->y, &t, &i);
     secp256k1_fe_mul(&h3, &h3, &s1);
     secp256k1_fe_sub(&r->y, &r->y, &h3, 1);    /* Y3 = (X3 - T)*I - H3*S1 (3) */
-
+}
+static void secp256k1_gej_add_var(secp256k1_gej *r, const secp256k1_gej *a, const secp256k1_gej *b, secp256k1_fe *rzr) {
+    SECP256K1_GEJ_VERIFY(a);
+    SECP256K1_GEJ_VERIFY(b);
+    secp256k1_gej_impl_add_var(r, a, b, rzr);
     SECP256K1_GEJ_VERIFY(r);
     if (rzr != NULL) SECP256K1_FE_VERIFY(rzr);
 }
 
-static void secp256k1_gej_add_ge_var(secp256k1_gej *r, const secp256k1_gej *a, const secp256k1_ge *b, secp256k1_fe *rzr) {
+SECP256K1_INLINE static void secp256k1_gej_impl_add_ge_var(secp256k1_gej *r, const secp256k1_gej *a, const secp256k1_ge *b, secp256k1_fe *rzr) {
     /* Operations: 8 mul, 3 sqr, 11 add/negate/normalizes_to_zero (ignoring special cases) */
     secp256k1_fe z12, u2, s2, h, i, h2, h3, t;
-    SECP256K1_GEJ_VERIFY(a);
-    SECP256K1_GE_VERIFY(b);
 
     if (a->infinity) {
         VERIFY_CHECK(rzr == NULL);
@@ -627,17 +636,18 @@ static void secp256k1_gej_add_ge_var(secp256k1_gej *r, const secp256k1_gej *a, c
     secp256k1_fe_mul(&h3, &h3, &a->y);         /* H3*S1 (1) */
     secp256k1_fe_mul(&r->y, &t, &i);
     secp256k1_fe_sub(&r->y, &r->y, &h3, 1);    /* Y3 = (X3 - T)*I - H3*S1 (3) */
-
+}
+static void secp256k1_gej_add_ge_var(secp256k1_gej *r, const secp256k1_gej *a, const secp256k1_ge *b, secp256k1_fe *rzr) {
+    SECP256K1_GEJ_VERIFY(a);
+    SECP256K1_GE_VERIFY(b);
+    secp256k1_gej_impl_add_ge_var(r, a, b, rzr);
     SECP256K1_GEJ_VERIFY(r);
     if (rzr != NULL) SECP256K1_FE_VERIFY(rzr);
 }
 
-static void secp256k1_gej_add_zinv_var(secp256k1_gej *r, const secp256k1_gej *a, const secp256k1_ge *b, const secp256k1_fe *bzinv) {
+SECP256K1_INLINE static void secp256k1_gej_impl_add_zinv_var(secp256k1_gej *r, const secp256k1_gej *a, const secp256k1_ge *b, const secp256k1_fe *bzinv) {
     /* Operations: 9 mul, 3 sqr, 11 add/negate/normalizes_to_zero (ignoring special cases) */
     secp256k1_fe az, z12, u2, s2, h, i, h2, h3, t;
-    SECP256K1_GEJ_VERIFY(a);
-    SECP256K1_GE_VERIFY(b);
-    SECP256K1_FE_VERIFY(bzinv);
 
     if (a->infinity) {
         secp256k1_fe bzinv2, bzinv3;
@@ -647,7 +657,6 @@ static void secp256k1_gej_add_zinv_var(secp256k1_gej *r, const secp256k1_gej *a,
         secp256k1_fe_mul(&r->x, &b->x, &bzinv2);
         secp256k1_fe_mul(&r->y, &b->y, &bzinv3);
         secp256k1_fe_set_int(&r->z, 1);
-        SECP256K1_GEJ_VERIFY(r);
         return;
     }
     if (b->infinity) {
@@ -696,17 +705,19 @@ static void secp256k1_gej_add_zinv_var(secp256k1_gej *r, const secp256k1_gej *a,
     secp256k1_fe_mul(&h3, &h3, &a->y);         /* H3*S1 (1) */
     secp256k1_fe_mul(&r->y, &t, &i);
     secp256k1_fe_sub(&r->y, &r->y, &h3, 1);    /* Y3 = (X3 - T)*I - H3*S1 (3) */
-
+}
+static void secp256k1_gej_add_zinv_var(secp256k1_gej *r, const secp256k1_gej *a, const secp256k1_ge *b, const secp256k1_fe *bzinv) {
+    SECP256K1_GEJ_VERIFY(a);
+    SECP256K1_GE_VERIFY(b);
+    SECP256K1_FE_VERIFY(bzinv);
+    secp256k1_gej_impl_add_zinv_var(r, a, b, bzinv);
     SECP256K1_GEJ_VERIFY(r);
 }
 
 /* Specialized in-place mixed addition r += (bx, neg_y ? -by : by) for 4D verify.
  * Avoids copying b into a temporary secp256k1_ge and handles neg_y via fe_add. */
-static BK_NOINLINE void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const secp256k1_fe *by, int neg_y) {
+SECP256K1_INLINE static void bk_gej_impl_add_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const secp256k1_fe *by, int neg_y) {
     secp256k1_fe z12, u2, s2, h, i, h2, h3, t;
-    SECP256K1_GEJ_VERIFY(r);
-    SECP256K1_FE_VERIFY(bx);
-    SECP256K1_FE_VERIFY(by);
 
     if (EXPECT(r->infinity, 0)) {
         r->infinity = 0;
@@ -714,7 +725,6 @@ static BK_NOINLINE void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *
         r->y = *by;
         if (neg_y) bk_fe_neg_m1_tight(&r->y, &r->y);
         secp256k1_fe_set_int(&r->z, 1);
-        SECP256K1_GEJ_VERIFY(r);
         return;
     }
 
@@ -751,16 +761,18 @@ static BK_NOINLINE void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *
     bk_fe_mul_low(&h3, &h3, &r->y);
     bk_fe_mul_low(&r->y, &i, &t);
     bk_fe_sub_m1_tight(&r->y, &r->y, &h3);
+}
+static BK_NOINLINE void bk_gej_add_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const secp256k1_fe *by, int neg_y) {
+    SECP256K1_GEJ_VERIFY(r);
+    SECP256K1_FE_VERIFY(bx);
+    SECP256K1_FE_VERIFY(by);
+    bk_gej_impl_add_xy_var(r, bx, by, neg_y);
     SECP256K1_GEJ_VERIFY(r);
 }
 
 /* Specialized in-place zinv addition r += (bx, neg_y ? -by : by, 1/bzinv) for 4D verify. */
-static BK_NOINLINE void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const secp256k1_fe *by, int neg_y, const secp256k1_fe *bzinv) {
+SECP256K1_INLINE static void bk_gej_impl_add_zinv_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const secp256k1_fe *by, int neg_y, const secp256k1_fe *bzinv) {
     secp256k1_fe az, z12, u2, s2, h, i, h2, h3, t;
-    SECP256K1_GEJ_VERIFY(r);
-    SECP256K1_FE_VERIFY(bx);
-    SECP256K1_FE_VERIFY(by);
-    SECP256K1_FE_VERIFY(bzinv);
 
     if (EXPECT(r->infinity, 0)) {
         secp256k1_fe bzinv2, bzinv3;
@@ -771,7 +783,6 @@ static BK_NOINLINE void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1
         secp256k1_fe_mul(&r->y, by, &bzinv3);
         if (neg_y) bk_fe_neg_m1_tight(&r->y, &r->y);
         secp256k1_fe_set_int(&r->z, 1);
-        SECP256K1_GEJ_VERIFY(r);
         return;
     }
 
@@ -809,6 +820,13 @@ static BK_NOINLINE void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1
     bk_fe_mul_low(&h3, &h3, &r->y);
     bk_fe_mul_low(&r->y, &i, &t);
     bk_fe_sub_m1_tight(&r->y, &r->y, &h3);
+}
+static BK_NOINLINE void bk_gej_add_zinv_xy_var(secp256k1_gej *r, const secp256k1_fe *bx, const secp256k1_fe *by, int neg_y, const secp256k1_fe *bzinv) {
+    SECP256K1_GEJ_VERIFY(r);
+    SECP256K1_FE_VERIFY(bx);
+    SECP256K1_FE_VERIFY(by);
+    SECP256K1_FE_VERIFY(bzinv);
+    bk_gej_impl_add_zinv_xy_var(r, bx, by, neg_y, bzinv);
     SECP256K1_GEJ_VERIFY(r);
 }
 
@@ -1039,49 +1057,66 @@ static int secp256k1_ge_is_in_correct_subgroup(const secp256k1_ge *ge) {
 #endif
 }
 
-static int secp256k1_ge_x_on_curve_var(const secp256k1_fe *x) {
+SECP256K1_INLINE static int secp256k1_ge_impl_x_on_curve_var(const secp256k1_fe *x) {
     secp256k1_fe c;
     secp256k1_fe_sqr(&c, x);
     secp256k1_fe_mul(&c, &c, x);
     secp256k1_fe_add_int(&c, SECP256K1_B);
     return secp256k1_fe_is_square_var(&c);
 }
+static int secp256k1_ge_x_on_curve_var(const secp256k1_fe *x) {
+    SECP256K1_FE_VERIFY(x);
+    return secp256k1_ge_impl_x_on_curve_var(x);
+}
 
-static int secp256k1_ge_x_frac_on_curve_var(const secp256k1_fe *xn, const secp256k1_fe *xd) {
+SECP256K1_INLINE static int secp256k1_ge_impl_x_frac_on_curve_var(const secp256k1_fe *xn, const secp256k1_fe *xd) {
     /* We want to determine whether (xn/xd) is on the curve.
      *
      * (xn/xd)^3 + B is square <=> xd*xn^3 + B*xd^4 is square (multiplying by xd^4, a square).
      */
-     secp256k1_fe r, t;
-     VERIFY_CHECK(!secp256k1_fe_normalizes_to_zero_var(xd));
+    secp256k1_fe r, t;
+    VERIFY_CHECK(!secp256k1_fe_normalizes_to_zero_var(xd));
 
-     secp256k1_fe_mul(&r, xd, xn); /* r = xd*xn */
-     secp256k1_fe_sqr(&t, xn); /* t = xn^2 */
-     secp256k1_fe_mul(&r, &r, &t); /* r = xd*xn^3 */
-     secp256k1_fe_sqr(&t, xd); /* t = xd^2 */
-     secp256k1_fe_sqr(&t, &t); /* t = xd^4 */
-     VERIFY_CHECK(SECP256K1_B <= 31);
-     secp256k1_fe_mul_int(&t, SECP256K1_B); /* t = B*xd^4 */
-     secp256k1_fe_add(&r, &t); /* r = xd*xn^3 + B*xd^4 */
-     return secp256k1_fe_is_square_var(&r);
+    secp256k1_fe_mul(&r, xd, xn); /* r = xd*xn */
+    secp256k1_fe_sqr(&t, xn); /* t = xn^2 */
+    secp256k1_fe_mul(&r, &r, &t); /* r = xd*xn^3 */
+    secp256k1_fe_sqr(&t, xd); /* t = xd^2 */
+    secp256k1_fe_sqr(&t, &t); /* t = xd^4 */
+    VERIFY_CHECK(SECP256K1_B <= 31);
+    secp256k1_fe_mul_int(&t, SECP256K1_B); /* t = B*xd^4 */
+    secp256k1_fe_add(&r, &t); /* r = xd*xn^3 + B*xd^4 */
+    return secp256k1_fe_is_square_var(&r);
+}
+static int secp256k1_ge_x_frac_on_curve_var(const secp256k1_fe *xn, const secp256k1_fe *xd) {
+    SECP256K1_FE_VERIFY(xn);
+    SECP256K1_FE_VERIFY(xd);
+    return secp256k1_ge_impl_x_frac_on_curve_var(xn, xd);
 }
 
-static void secp256k1_ge_to_bytes(unsigned char *buf, const secp256k1_ge *a) {
+SECP256K1_INLINE static void secp256k1_ge_impl_to_bytes(unsigned char *buf, const secp256k1_ge *a) {
     secp256k1_ge_storage s;
 
     /* We require that secp256k1_ge_storage has no padding (exactly 2 * BK_FE_BYTES). */
     STATIC_ASSERT(sizeof(secp256k1_ge_storage) == 2 * BK_FE_BYTES);
-    VERIFY_CHECK(!secp256k1_ge_is_infinity(a));
+    VERIFY_CHECK(!a->infinity);
     secp256k1_ge_to_storage(&s, a);
     memcpy(buf, &s, 2 * BK_FE_BYTES);
 }
+static void secp256k1_ge_to_bytes(unsigned char *buf, const secp256k1_ge *a) {
+    SECP256K1_GE_VERIFY(a);
+    secp256k1_ge_impl_to_bytes(buf, a);
+}
 
-static void secp256k1_ge_from_bytes(secp256k1_ge *r, const unsigned char *buf) {
+SECP256K1_INLINE static void secp256k1_ge_impl_from_bytes(secp256k1_ge *r, const unsigned char *buf) {
     secp256k1_ge_storage s;
 
     STATIC_ASSERT(sizeof(secp256k1_ge_storage) == 2 * BK_FE_BYTES);
     memcpy(&s, buf, 2 * BK_FE_BYTES);
     secp256k1_ge_from_storage(r, &s);
+}
+static void secp256k1_ge_from_bytes(secp256k1_ge *r, const unsigned char *buf) {
+    secp256k1_ge_impl_from_bytes(r, buf);
+    SECP256K1_GE_VERIFY(r);
 }
 
 static int bk_ge_from_bytes_checked(secp256k1_ge *r, const unsigned char *buf) {
@@ -1097,21 +1132,29 @@ static int bk_ge_from_bytes_checked(secp256k1_ge *r, const unsigned char *buf) {
     return 1;
 }
 
-static void secp256k1_ge_to_bytes_ext(unsigned char *data, const secp256k1_ge *ge) {
-    if (secp256k1_ge_is_infinity(ge)) {
+SECP256K1_INLINE static void secp256k1_ge_impl_to_bytes_ext(unsigned char *data, const secp256k1_ge *ge) {
+    if (ge->infinity) {
         memset(data, 0, 2 * BK_FE_BYTES);
     } else {
         secp256k1_ge_to_bytes(data, ge);
     }
 }
+static void secp256k1_ge_to_bytes_ext(unsigned char *data, const secp256k1_ge *ge) {
+    SECP256K1_GE_VERIFY(ge);
+    secp256k1_ge_impl_to_bytes_ext(data, ge);
+}
 
-static void secp256k1_ge_from_bytes_ext(secp256k1_ge *ge, const unsigned char *data) {
+SECP256K1_INLINE static void secp256k1_ge_impl_from_bytes_ext(secp256k1_ge *ge, const unsigned char *data) {
     static const unsigned char zeros[2 * BK_FE_BYTES] = { 0 };
     if (memcmp(data, zeros, sizeof(zeros)) == 0) {
         secp256k1_ge_set_infinity(ge);
     } else {
         secp256k1_ge_from_bytes(ge, data);
     }
+}
+static void secp256k1_ge_from_bytes_ext(secp256k1_ge *ge, const unsigned char *data) {
+    secp256k1_ge_impl_from_bytes_ext(ge, data);
+    SECP256K1_GE_VERIFY(ge);
 }
 
 #endif /* SECP256K1_GROUP_IMPL_H */
